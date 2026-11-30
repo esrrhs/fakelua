@@ -26,7 +26,7 @@ This release covers the work after v2.0.0. The public ABI stays at `SOVERSION` 2
 
 - `CMAKE_BUILD_TYPE=Debug` compiles with assertions enabled and `-O0`. Other configurations, including an unset build type, stay `-O3 -DNDEBUG`. The Linux `debug` CI job passes `Debug`.
 - The AddressSanitizer CI job reports leaks at process exit.
-- `src/compile/c_runtime_cov.h` is the only runtime body. CMake generates the embedded string used by the JIT and by coverage line mapping.
+- `src/compile/c_runtime_cov.h` is the only runtime body. CMake generates the embedded string used by the JIT and by coverage line mapping. Configure needs `python3`, and the Windows jobs install it.
 - TinyCC is pinned to commit `0fb54300b56512754221d80adda85ddb9815bceb`.
 - Fuzz targets compile and, for the differential target, execute the interpreter as well as GCC.
 - The Windows ccache key no longer includes the commit SHA, so later commits on the same branch can reuse it.
