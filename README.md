@@ -91,7 +91,7 @@ static CVar fib_dispatcher(CVar n_var) {
 }
 ```
 
-With recursive Fibonacci (n=32) as an example, the GCC backend is **36.6x** faster than Lua 5.4, and the TCC backend is **11.2x** faster (see [benchmark/README.md](benchmark/README.md) / [中文](benchmark/README.zh.md)).
+With recursive Fibonacci (n=32) as an example, the GCC backend is **53.5x** faster than Lua 5.4 on the 2026-11-30 run, and the TCC backend is **1.3x** faster (see [benchmark/README.md](benchmark/README.md) / [中文](benchmark/README.zh.md)).
 
 ### Table Struct Specialization
 
@@ -357,14 +357,14 @@ Comparing Lua 5.4, FakeLua TCC, FakeLua GCC across 11 algorithms (Release `-O3` 
 
 | Algorithm (typical params) | Lua 5.4 | FakeLua TCC | FakeLua GCC |
 |---|---|---|---|
-| Fibonacci n=32 | 297.9 ms | 26.7 ms (**11.2x**↑) | 6.8 ms (**36.6x**↑) |
-| Sum n=5000000 | 33.9 ms | 18.4 ms (**1.8x**↑) | 1.1 ms (**30.4x**↑) |
-| Popcount n=100000 | 18.2 ms | 3.1 ms (**5.9x**↑) | 488.0 μs (**37.3x**↑) |
-| BubbleSort n=200 | 1.5 ms | 3.3 ms (0.45x) | 738.8 μs (**1.9x**↑) |
-| Sieve n=5000 | 353.4 μs | 1.0 ms (0.34x) | 219.3 μs (**1.8x**↑) |
-| FloatPoly n=1000000 | — | — | **34.9x**↑ (浮点特化，GCC 2x 快于 C++) |
+| Fibonacci n=32 | 290.1 ms | 222.4 ms (**1.3x**) | 5.4 ms (**53.5x**) |
+| Sum n=5000000 | 33.8 ms | 16.2 ms (**2.1x**) | 2.0 ms (**16.7x**) |
+| Popcount n=100000 | 17.5 ms | 3.2 ms (**5.6x**) | 1.0 ms (**16.9x**) |
+| BubbleSort n=200 | 1.5 ms | 1.5 ms (1.0x) | 159.7 μs (**9.6x**) |
+| Sieve n=5000 | 334.1 μs | 467.2 μs (0.72x) | 62.9 μs (**5.3x**) |
+| FloatPoly n=1000000 | 91.2 ms | 13.8 ms (**6.6x**) | 3.7 ms (**24.4x**, matches C++) |
 
-> TCC is generally faster than Lua for pure computation; in Table-operation-heavy scenarios, Table struct specialization gives both GCC and TCC a significant boost. Full data available in [benchmark/README.md](benchmark/README.md) / [中文](benchmark/README.zh.md).
+> On this 2026-11-30 run TCC is only slightly ahead of Lua on Fibonacci and slower on Sieve. GCC still leads the numeric cases, and FloatPoly matches handwritten C++. Full data is in [benchmark/README.md](benchmark/README.md) / [中文](benchmark/README.zh.md).
 
 ## C++ API Reference
 

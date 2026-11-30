@@ -57,7 +57,12 @@ if (NOT FAKELUA_TINYCC_BUILD_JOBS GREATER 0)
 endif ()
 
 set(FAKELUA_TINYCC_GIT_URL "https://github.com/TinyCC/tinycc.git" CACHE STRING "TinyCC git repository URL")
-set(FAKELUA_TINYCC_GIT_TAG "mob" CACHE STRING "TinyCC git branch/tag/commit")
+# Pin the previously floating "mob" tip. A caller can still override the tag;
+# an old cache that still says "mob" is moved onto this commit.
+set(FAKELUA_TINYCC_GIT_TAG "0fb54300b56512754221d80adda85ddb9815bceb" CACHE STRING "TinyCC git branch/tag/commit")
+if (FAKELUA_TINYCC_GIT_TAG STREQUAL "mob")
+    set(FAKELUA_TINYCC_GIT_TAG "0fb54300b56512754221d80adda85ddb9815bceb" CACHE STRING "TinyCC git branch/tag/commit" FORCE)
+endif ()
 CPMAddPackage(
         NAME tinycc_src
         GIT_REPOSITORY ${FAKELUA_TINYCC_GIT_URL}
@@ -602,7 +607,7 @@ target_include_directories(fakelua PUBLIC
 )
 
 set_target_properties(fakelua PROPERTIES
-    VERSION 2.0.0
+    VERSION 2.1.0
     SOVERSION 2
     INSTALL_NAME_DIR "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}"
 )

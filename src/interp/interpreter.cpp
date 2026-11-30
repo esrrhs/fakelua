@@ -31,6 +31,49 @@ std::string_view ConstToName(const CVar &c) {
     return {};
 }
 
+struct NamedCallTarget {
+    FuncProto *proto = nullptr;
+    bool direct = false;
+};
+
+// 文件级命名调用的调用点缓存。命中且实参个数精确、非变参、末参不是 Multi 时 direct 为真，
+// 调用方直接进入解释器帧，不再查 local_funcs / VmFunction。
+NamedCallTarget ResolveNamedCall(State *s, FuncProto *caller, const Inst *ip_after, const Inst &inst, int nargs, const CVar *args) {
+    NamedCallTarget out;
+    if (caller == nullptr || ip_after == nullptr || caller->code.empty() || caller->call_cache.empty()) {
+        return out;
+    }
+    const ptrdiff_t off = ip_after - caller->code.data() - 1;
+    if (off < 0 || static_cast<size_t>(off) >= caller->call_cache.size()) {
+        return out;
+    }
+    InterpCallCache &slot = caller->call_cache[static_cast<size_t>(off)];
+    const uint64_t ver = *s->GetVM().VersionPtr();
+    if (slot.vm_version != ver) {
+        const std::string_view name = ConstToName(caller->constants[static_cast<size_t>(inst.sbx)]);
+        FuncProto *found = nullptr;
+        if ((inst.c & kCallLocalUnit) != 0 && caller->unit != nullptr) {
+            if (const auto it = caller->unit->local_funcs.find(name); it != caller->unit->local_funcs.end() && it->second) {
+                found = it->second;
+            }
+        }
+        if (found == nullptr) {
+            if (const VmFunction *fn = s->GetVM().FindFunction(name)) {
+                if (void *addr = fn->GetAddr(JIT_INTERP)) {
+                    found = AsInterpProto(addr);
+                }
+            }
+        }
+        slot.proto = found;
+        slot.vm_version = ver;
+    }
+    out.proto = slot.proto;
+    const bool last_multi = nargs > 0 && args != nullptr && args[nargs - 1].type_ == static_cast<int>(VarType::Multi);
+    out.direct = out.proto != nullptr && !out.proto->is_vararg && !last_multi && nargs == out.proto->param_count &&
+                 nargs <= static_cast<int>(kMaxFunctionInputParams);
+    return out;
+}
+
 CVar LookupGlobal(FuncProto *proto, std::string_view name) {
     if (name == "_VERSION") {
         CVar v{};
@@ -394,6 +437,9 @@ bool InterpDoTailName(State *s, FuncProto *&proto, VarClosure *&cl, CVar *const 
     }
     for (int i = 0; i < nargs; ++i) {
         raw[i] = interp_rt::VmSlot<HasBoxes>(stk, boxp, inst.a + i);
+    }
+    if (const NamedCallTarget hit = ResolveNamedCall(s, proto, ip, inst, nargs, raw); hit.direct) {
+        return ApplyInterpTail<HasBoxes>(s, proto, cl, stk, boxp, saved, ip, hit.proto, nullptr, raw, nargs, ret);
     }
     if ((inst.c & kCallLocalUnit) != 0 && proto->unit) {
         if (const auto it = proto->unit->local_funcs.find(name); it != proto->unit->local_funcs.end() && it->second) {
@@ -843,25 +889,26 @@ CVar InterpreterExecuteT(State *s, FuncProto *proto, const CVar *args, int arg_c
             // std::string；报错走 std::format 的 string_view，仅在 CallByNameImpl 的失败路径
             // 才可能分配。
             {
-                const std::string_view name = ConstToName(proto->constants[static_cast<size_t>(inst.sbx)]);
                 CVar call_args[kMaxFunctionInputParams];
                 const int nargs = inst.b;
                 if (nargs < 0 || nargs > static_cast<int>(kMaxFunctionInputParams)) {
+                    const std::string_view name = ConstToName(proto->constants[static_cast<size_t>(inst.sbx)]);
                     ThrowFakeluaException(std::format("interpreter: too many arguments ({}) passed for function '{}', max is {}", nargs, name, kMaxFunctionInputParams));
                 }
                 for (int i = 0; i < nargs; ++i) {
                     call_args[i] = VM_R(inst.a + i);
                 }
                 CVar ret;
-                bool handled = false;
-                if ((inst.c & kCallLocalUnit) != 0 && proto->unit) {
-                    if (const auto it = proto->unit->local_funcs.find(name); it != proto->unit->local_funcs.end() && it->second) {
-                        ret = CallUnitLocalProto(s, name, it->second, call_args, nargs);
-                        handled = true;
+                const NamedCallTarget hit = ResolveNamedCall(s, proto, ip, inst, nargs, call_args);
+                if (hit.direct) {
+                    ret = InterpExecuteInContext(s, hit.proto, nargs == 0 ? nullptr : call_args, nargs, nullptr);
+                } else {
+                    const std::string_view name = ConstToName(proto->constants[static_cast<size_t>(inst.sbx)]);
+                    if (hit.proto) {
+                        ret = CallUnitLocalProto(s, name, hit.proto, call_args, nargs);
+                    } else if (!TryInterpNamedCall(s, name, call_args, nargs, ret)) {
+                        ret = CallByNameArgs(s, JIT_INTERP, name, nargs, call_args);
                     }
-                }
-                if (!handled && !TryInterpNamedCall(s, name, call_args, nargs, ret)) {
-                    ret = CallByNameArgs(s, JIT_INTERP, name, nargs, call_args);
                 }
                 VM_W(inst.a, (inst.c & 1) == 0 ? ret : interp_rt::UnboxMulti(ret, 0));
             }
@@ -922,7 +969,18 @@ CVar InterpreterExecuteT(State *s, FuncProto *proto, const CVar *args, int arg_c
             {
                 FuncProto *child = proto->child_protos[static_cast<size_t>(inst.sbx)];
                 const int nup = static_cast<int>(child->upvalues.size());
-                std::vector<CVar *> upbufs(static_cast<size_t>(nup), nullptr);
+                constexpr int kStackUpvalues = 16;
+                CVar *stack_up[kStackUpvalues];
+                std::vector<CVar *> heap_up;
+                CVar **upbufs = nullptr;
+                if (nup > 0) {
+                    if (nup <= kStackUpvalues) {
+                        upbufs = stack_up;
+                    } else {
+                        heap_up.assign(static_cast<size_t>(nup), nullptr);
+                        upbufs = heap_up.data();
+                    }
+                }
                 for (int i = 0; i < nup; ++i) {
                     const auto &uv = child->upvalues[static_cast<size_t>(i)];
                     if (uv.in_stack) {
@@ -945,7 +1003,7 @@ CVar InterpreterExecuteT(State *s, FuncProto *proto, const CVar *args, int arg_c
                         upbufs[i] = (cl && uv.idx < static_cast<uint16_t>(cl->upvalue_count)) ? cl->upvalues[uv.idx] : nullptr;
                     }
                 }
-                VM_W(inst.a, interp_rt::MakeClosure(s, TagInterpProto(child), nup, child->param_count, child->is_vararg, upbufs.empty() ? nullptr : upbufs.data()));
+                VM_W(inst.a, interp_rt::MakeClosure(s, TagInterpProto(child), nup, child->param_count, child->is_vararg, nup == 0 ? nullptr : upbufs));
             }
             VM_DISPATCH_NEXT();
         }

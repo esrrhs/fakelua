@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.5 FATAL_ERROR)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
-project(fakelua VERSION 2.0.0 LANGUAGES CXX)
+project(fakelua VERSION 2.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 
@@ -21,8 +21,20 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 
 set(ENV{FAKELUA_HOME} "${CMAKE_CURRENT_SOURCE_DIR}/")
 
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wno-unused-local-typedefs -Wno-unused-function -DNDEBUG -g3 -ggdb3 -fPIC")
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -DNDEBUG -g3 -ggdb3 -fPIC")
+# Debug keeps assertions (no NDEBUG) and -O0. Every other configuration,
+# including an unset CMAKE_BUILD_TYPE, stays -O3 -DNDEBUG so local and CI
+# release/asan builds do not change. Coverage also forces -O0.
+set(FAKELUA_DEBUG_BUILD OFF)
+if (CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(FAKELUA_DEBUG_BUILD ON)
+endif ()
+
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wno-unused-local-typedefs -Wno-unused-function -g3 -ggdb3 -fPIC")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -g3 -ggdb3 -fPIC")
+if (NOT FAKELUA_DEBUG_BUILD)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DNDEBUG")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DNDEBUG")
+endif ()
 
 option(USE_ASAN "use asan" OFF)
 if (USE_ASAN)
@@ -37,24 +49,30 @@ if (USE_COV)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fprofile-arcs -ftest-coverage -fprofile-update=atomic")
 endif ()
 
-IF (APPLE)
-    if (USE_COV)
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O0 -Wno-non-pod-varargs")
-        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O0")
-    else ()
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -Wno-non-pod-varargs")
-        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3")
-    endif ()
-ELSE ()
-    # Windows (MinGW) and Linux share the same policy: -O0 only for coverage builds.
-    if (USE_COV)
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O0")
-        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O0")
-    else ()
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3")
-        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3")
-    endif ()
-ENDIF ()
+if (APPLE)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-non-pod-varargs")
+endif ()
+
+if (FAKELUA_DEBUG_BUILD OR USE_COV)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O0")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O0")
+else ()
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3")
+endif ()
+
+find_program(FAKELUA_PYTHON NAMES python3 python REQUIRED)
+set(FAKELUA_RUNTIME_EMBED_INC "${CMAKE_BINARY_DIR}/generated/c_runtime_embed.inc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/compile/c_runtime_cov.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/gen_c_runtime_embed.py")
+execute_process(
+        COMMAND "${FAKELUA_PYTHON}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/gen_c_runtime_embed.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/compile/c_runtime_cov.h"
+        "${FAKELUA_RUNTIME_EMBED_INC}"
+        COMMAND_ERROR_IS_FATAL ANY)
+include_directories("${CMAKE_BINARY_DIR}/generated")
 
 find_program(CCACHE_PROGRAM ccache)
 if (CCACHE_PROGRAM)

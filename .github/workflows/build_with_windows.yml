@@ -22,9 +22,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/ccache
-          key: windows-ccache-${{ github.ref }}-${{ github.sha }}
+          key: windows-ccache-${{ github.ref }}
           restore-keys: |
-            windows-ccache-${{ github.ref }}-
             windows-ccache-
 
       - name: Cache CPM dependencies

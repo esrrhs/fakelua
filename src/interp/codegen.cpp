@@ -758,6 +758,10 @@ void InterpCodegen::CompileFunction(FuncInfo *func) {
         Emit(Op::RETURN, r, 1);
     }
 
+    if (!check_only_ && func->proto) {
+        func->proto->call_cache.assign(func->proto->code.size(), {});
+    }
+
     check_ip_ = prev_check_ip;
     cur_func_ = prev_func;
     cur_proto_ = prev_proto;
