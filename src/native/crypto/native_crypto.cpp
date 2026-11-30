@@ -11,10 +11,12 @@
 #include <boost/uuid.hpp>
 #include <climits>
 #include <cstdint>
+#include <cstdlib>
 #include <format>
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/opensslv.h>
 #include <string>
@@ -544,6 +546,31 @@ static CVar CryptoDecryptEvp(State *s, CVar *args, int n) {
     return inter::NativeToFakeluaString(s, std::string(out.begin(), out.end()));
 }
 
+#if OPENSSL_VERSION_MAJOR >= 3
+namespace {
+
+OSSL_PROVIDER *g_legacy_provider = nullptr;
+OSSL_PROVIDER *g_default_provider = nullptr;
+
+// LeakSanitizer runs from an atexit handler installed at process start, so it
+// observes whatever OpenSSL has not freed yet and then replaces the process
+// exit code. flua's set_exit / update return value is that exit code. Unload
+// the providers we loaded before the check runs.
+void ReleaseCryptoProviders() {
+    if (g_legacy_provider != nullptr) {
+        OSSL_PROVIDER_unload(g_legacy_provider);
+        g_legacy_provider = nullptr;
+    }
+    if (g_default_provider != nullptr) {
+        OSSL_PROVIDER_unload(g_default_provider);
+        g_default_provider = nullptr;
+    }
+    OPENSSL_cleanup();
+}
+
+}// namespace
+#endif
+
 void RegisterCryptoLibraryApi(State *s) {
     if (!s) return;
 
@@ -554,7 +581,8 @@ void RegisterCryptoLibraryApi(State *s) {
     static std::once_flag legacy_provider_init;
     std::call_once(legacy_provider_init, [s]() {
 #if OPENSSL_VERSION_MAJOR >= 3
-        if (OSSL_PROVIDER_load(nullptr, "legacy") == nullptr) {
+        g_legacy_provider = OSSL_PROVIDER_load(nullptr, "legacy");
+        if (g_legacy_provider == nullptr) {
             // Most common cause: libcrypto cannot find its provider modules
             // (ossl-modules/legacy), e.g. a static OpenSSL whose MODULESDIR is wrong.
             LOG_WARN(s, "crypto",
@@ -562,7 +590,8 @@ void RegisterCryptoLibraryApi(State *s) {
                      "and the matching crypto.encrypt/decrypt algorithms will fail. "
                      "check OPENSSL_MODULES or the OpenSSL modules directory");
         }
-        OSSL_PROVIDER_load(nullptr, "default");
+        g_default_provider = OSSL_PROVIDER_load(nullptr, "default");
+        std::atexit(ReleaseCryptoProviders);
 #endif
     });
 
