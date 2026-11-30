@@ -209,7 +209,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/ccache
-          key: windows-release-ccache-${{ github.sha }}
+          key: windows-release-ccache
           restore-keys: |
             windows-release-ccache-
             windows-ccache-

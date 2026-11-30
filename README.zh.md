@@ -91,7 +91,7 @@ static CVar fib_dispatcher(CVar n_var) {
 }
 ```
 
-以递归 Fibonacci（n=32）为例，GCC 后端比 Lua 5.4 快 **36.6x**，TCC 后端快 **11.2x**（详见 [benchmark/README.zh.md](benchmark/README.zh.md) / [English](benchmark/README.md)）。
+以递归 Fibonacci（n=32）为例，2026-11-30 这次测量里 GCC 后端比 Lua 5.4 快 **53.5x**，TCC 后端快 **1.3x**（详见 [benchmark/README.zh.md](benchmark/README.zh.md) / [English](benchmark/README.md)）。
 
 ### Table 结构体特化（Table Specialization）
 
@@ -355,14 +355,14 @@ FakeLua 还会同时安装 `fakelua.pc`，支持通过 `pkg-config` 使用。
 
 | 算法（典型参数） | Lua 5.4 | FakeLua TCC | FakeLua GCC |
 |---|---|---|---|
-| Fibonacci n=32 | 297.9 ms | 26.7 ms（**11.2x**↑） | 6.8 ms（**36.6x**↑） |
-| Sum n=5000000 | 33.9 ms | 18.4 ms（**1.8x**↑） | 1.1 ms（**30.4x**↑） |
-| Popcount n=100000 | 18.2 ms | 3.1 ms（**5.9x**↑） | 488.0 μs（**37.3x**↑） |
-| BubbleSort n=200 | 1.5 ms | 3.3 ms（0.45x） | 738.8 μs（**1.9x**↑） |
-| Sieve n=5000 | 353.4 μs | 1.0 ms（0.34x） | 219.3 μs（**1.8x**↑） |
-| FloatPoly n=1000000 | — | — | **34.9x**↑（浮点特化，GCC 2x 快于 C++） |
+| Fibonacci n=32 | 290.1 ms | 222.4 ms（**1.3x**） | 5.4 ms（**53.5x**） |
+| Sum n=5000000 | 33.8 ms | 16.2 ms（**2.1x**） | 2.0 ms（**16.7x**） |
+| Popcount n=100000 | 17.5 ms | 3.2 ms（**5.6x**） | 1.0 ms（**16.9x**） |
+| BubbleSort n=200 | 1.5 ms | 1.5 ms（1.0x） | 159.7 μs（**9.6x**） |
+| Sieve n=5000 | 334.1 μs | 467.2 μs（0.72x） | 62.9 μs（**5.3x**） |
+| FloatPoly n=1000000 | 91.2 ms | 13.8 ms（**6.6x**） | 3.7 ms（**24.4x**，与 C++ 持平） |
 
-> TCC 纯计算类场景普遍快于 Lua；在包含 Table 操作的场景下，Table 结构体特化使 GCC 与 TCC 的 Table 读写性能均大幅提升。完整数据见 [benchmark/README.zh.md](benchmark/README.zh.md) / [English](benchmark/README.md)。
+> 2026-11-30 这次测量里，TCC 在 Fibonacci 上只比 Lua 略快，Sieve 反而更慢。GCC 仍然领先数值场景，FloatPoly 与手写 C++ 持平。完整数据见 [benchmark/README.zh.md](benchmark/README.zh.md) / [English](benchmark/README.md)。
 
 ## C++ API 详细文档
 

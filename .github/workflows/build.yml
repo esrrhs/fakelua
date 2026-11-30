@@ -86,8 +86,10 @@ jobs:
       - name: Setup TCC
         if: matrix.build_type == 'asan' || matrix.build_type == 'cov'
         run: |
-          git clone https://github.com/TinyCC/tinycc.git
+          git clone --filter=blob:none --no-checkout https://github.com/TinyCC/tinycc.git
           cd tinycc
+          git fetch --depth 1 origin 0fb54300b56512754221d80adda85ddb9815bceb
+          git checkout --detach 0fb54300b56512754221d80adda85ddb9815bceb
           ./configure --extra-cflags="-fPIC"
           make -j$(nproc)
           sudo make install
@@ -158,14 +160,14 @@ jobs:
           # Select CMake flags based on build type
           case "${{ matrix.build_type }}" in
             debug)
-              CMAKE_FLAGS=""
+              CMAKE_FLAGS="-DCMAKE_BUILD_TYPE=Debug"
               ;;
             release)
               CMAKE_FLAGS="-DCMAKE_BUILD_TYPE=Release"
               ;;
             asan)
               CMAKE_FLAGS="-DUSE_ASAN=ON"
-              export ASAN_OPTIONS=detect_leaks=0
+              export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
               ;;
             cov)
               CMAKE_FLAGS="-DUSE_COV=ON"
@@ -184,7 +186,7 @@ jobs:
           # Step-local exports from Build do not carry over to this step.
           export CPM_SOURCE_CACHE=$HOME/.cache/CPM
           if [ "${{ matrix.build_type }}" = asan ]; then
-            export ASAN_OPTIONS=detect_leaks=0
+            export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
           fi
           # Run all tests (including MySQL / Redis integration tests)
           # Must run from test/lua so relative Lua file paths resolve correctly

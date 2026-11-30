@@ -41,6 +41,13 @@ struct InterpUnit final : JITHandle {
     std::string file_name;
 };
 
+// 命名调用点缓存。vm_version 与 Vm::VersionPtr 一致时 proto 仍然有效；
+// RegisterFunction 改变版本号后下一次调用重新解析。proto 为空表示目标不是解释器原型。
+struct InterpCallCache {
+    FuncProto *proto = nullptr;
+    uint64_t vm_version = 0;
+};
+
 struct FuncProto {
     InterpUnit *unit = nullptr;
     std::string name;
@@ -57,6 +64,8 @@ struct FuncProto {
     std::vector<FuncProto *> child_protos;
     // 与 code 一一对应的 Lua 源码行号，0 表示未知（运行期报错时据此定位）。
     std::vector<int> lineinfo;
+    // 与 code 等长。CALLNAME / TAILNAME 按指令下标缓存解析结果，避免每次调用查哈希表。
+    std::vector<InterpCallCache> call_cache;
 };
 
 inline const char *const kInterpClosureMagic = reinterpret_cast<const char *>(static_cast<uintptr_t>(1));

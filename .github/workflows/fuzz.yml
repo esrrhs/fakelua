@@ -85,7 +85,9 @@ jobs:
           ok=0
           for i in 1 2 3 4 5; do
             rm -rf tinycc
-            if git clone --depth 1 https://github.com/TinyCC/tinycc.git; then ok=1; break; fi
+            if git clone --filter=blob:none --no-checkout https://github.com/TinyCC/tinycc.git &&
+              git -C tinycc fetch --depth 1 origin 0fb54300b56512754221d80adda85ddb9815bceb &&
+              git -C tinycc checkout --detach 0fb54300b56512754221d80adda85ddb9815bceb; then ok=1; break; fi
             echo "git clone tinycc failed (attempt $i), retrying..."
             sleep $((i * 8))
           done

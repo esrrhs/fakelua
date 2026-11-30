@@ -620,7 +620,7 @@ void CGen::GenerateHeader() {
     Out() << "static void * fl_temp_heap;\n";
     Out() << "static void * fl_const_heap;\n";
 
-    // C 运行时类型定义、宏 and 函数（从 c_runtime_header.h 提取，便于独立维护）
+    // C 运行时类型定义、宏 and 函数。正文只维护 c_runtime_cov.h，由 CMake 生成嵌入串。
     Out() << "static const char *fl_lua_file;\n";
 
     // Attribute the pasted Fl* runtime to the checked-in view header so USE_COV

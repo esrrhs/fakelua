@@ -28,6 +28,12 @@ int fuzz_fakelua_compile_string_executable(void *s, const char *src, int len);
 // Returns 1 on success, 0 on expected failure, aborts on unexpected failure.
 int fuzz_fakelua_call_int(void *s, const char *name, int64_t *out);
 
+// Interpreter-only counterparts. GCC and TCC are disabled so the input
+// exercises bytecode codegen and the VM, not the C JIT.
+int fuzz_fakelua_compile_string_interp(void *s, const char *src, int len);
+int fuzz_fakelua_compile_string_interp_executable(void *s, const char *src, int len);
+int fuzz_fakelua_call_int_interp(void *s, const char *name, int64_t *out);
+
 #ifdef __cplusplus
 }
 #endif

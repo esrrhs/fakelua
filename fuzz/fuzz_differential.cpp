@@ -89,50 +89,57 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
     }
 
-    // ---- Compare compilation results ----
-    // Lua-accepted + fakelua-rejected → expected (fakelua is a subset)
-    // fakelua-accepted + Lua-rejected → INTERESTING (potential bug)
-    if (flua_compiled && !lua_compiled) {
-        fprintf(stderr, "\n[DIFF FUZZ] fakelua compiled but Lua 5.4 rejected:\n%s\n", script.c_str());
-        std::abort();
-    }
-
-    // ---- If both compiled, compare execution ----
-    if (flua_compiled && lua_compiled) {
-        // fakelua call
-        int64_t flua_ret = -999;
-        int flua_called = fuzz_fakelua_call_int(flua, "fuzz_test", &flua_ret);
-
-        // Lua call
-        int64_t lua_ret = -999;
-        int lua_called = 0;
+    // Lua is called once. Both backends compare against that result; a second
+    // Lua call would disagree with a non-idempotent function.
+    int64_t lua_ret = -999;
+    int lua_called = 0;
+    if (lua_compiled) {
         lua_getglobal(L, "fuzz_test");
-        if (lua_isfunction(L, -1)) {
-            if (lua_pcall(L, 0, 1, 0) == LUA_OK) {
-                if (lua_isinteger(L, -1)) {
-                    lua_ret = static_cast<int64_t>(lua_tointeger(L, -1));
-                    lua_called = 1;
-                }
-            }
-        }
-
-        // Same asymmetry as the compilation check above: fakelua is a subset, so it
-        // may reject at runtime what Lua accepts (it has no implicit string→number
-        // coercion, for one). Only the other direction — fakelua succeeding where
-        // Lua raises an error — means fakelua is too permissive.
-        if (flua_called && !lua_called) {
-            fprintf(stderr, "\n[DIFF FUZZ] fakelua call succeeded but Lua 5.4 failed:\n%s\n", script.c_str());
-            std::abort();
-        }
-        if (flua_called && lua_called && flua_ret != lua_ret) {
-            fprintf(stderr, "\n[DIFF FUZZ] return mismatch: flua=%ld lua=%ld\n%s\n", (long) flua_ret, (long) lua_ret, script.c_str());
-            std::abort();
+        if (lua_isfunction(L, -1) && lua_pcall(L, 0, 1, 0) == LUA_OK && lua_isinteger(L, -1)) {
+            lua_ret = static_cast<int64_t>(lua_tointeger(L, -1));
+            lua_called = 1;
         }
     }
+
+    auto compare_backend = [&](const char *which, int compiled, int called, int64_t ret) {
+        if (compiled && !lua_compiled) {
+            fprintf(stderr, "\n[DIFF FUZZ] %s compiled but Lua 5.4 rejected:\n%s\n", which, script.c_str());
+            std::abort();
+        }
+        if (!(compiled && lua_compiled)) return;
+        if (called && !lua_called) {
+            fprintf(stderr, "\n[DIFF FUZZ] %s call succeeded but Lua 5.4 failed:\n%s\n", which, script.c_str());
+            std::abort();
+        }
+        if (called && lua_called && ret != lua_ret) {
+            fprintf(stderr, "\n[DIFF FUZZ] %s return mismatch: flua=%ld lua=%ld\n%s\n", which, (long) ret, (long) lua_ret, script.c_str());
+            std::abort();
+        }
+    };
+
+    int64_t flua_ret = -999;
+    int flua_called = 0;
+    if (flua_compiled && lua_compiled) {
+        flua_called = fuzz_fakelua_call_int(flua, "fuzz_test", &flua_ret);
+    }
+    compare_backend("gcc", flua_compiled, flua_called, flua_ret);
+
+    int interp_compiled = 0;
+    void *interp = fuzz_fakelua_new_state();
+    if (interp) {
+        interp_compiled = fuzz_fakelua_compile_string_interp_executable(interp, script.c_str(), static_cast<int>(script.size()));
+    }
+    int64_t interp_ret = -999;
+    int interp_called = 0;
+    if (interp_compiled && lua_compiled) {
+        interp_called = fuzz_fakelua_call_int_interp(interp, "fuzz_test", &interp_ret);
+    }
+    compare_backend("interpreter", interp_compiled, interp_called, interp_ret);
 
     // Cleanup
     if (L) lua_close(L);
     if (flua) fuzz_fakelua_delete_state(flua);
+    if (interp) fuzz_fakelua_delete_state(interp);
 
     return 0;
 }

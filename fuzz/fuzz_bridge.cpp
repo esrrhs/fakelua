@@ -59,6 +59,7 @@ int fuzz_fakelua_compile_string(void *s, const char *src, int len) {
     fakelua::CompileConfig cfg;
     cfg.debug_mode = false;
     cfg.disable_jit[fakelua::JIT_TCC] = true;
+    cfg.disable_jit[fakelua::JIT_INTERP] = true;
     return CompileWith(s, src, len, cfg);
 }
 
@@ -68,7 +69,24 @@ int fuzz_fakelua_compile_string_executable(void *s, const char *src, int len) {
     fakelua::CompileConfig cfg;
     cfg.debug_mode = false;
     cfg.disable_jit[fakelua::JIT_TCC] = true;
+    cfg.disable_jit[fakelua::JIT_INTERP] = true;
     return CompileWith(s, src, len, cfg);
+}
+
+static fakelua::CompileConfig InterpOnlyConfig() {
+    fakelua::CompileConfig cfg;
+    cfg.debug_mode = false;
+    cfg.disable_jit[fakelua::JIT_TCC] = true;
+    cfg.disable_jit[fakelua::JIT_GCC] = true;
+    return cfg;
+}
+
+int fuzz_fakelua_compile_string_interp(void *s, const char *src, int len) {
+    return CompileWith(s, src, len, InterpOnlyConfig());
+}
+
+int fuzz_fakelua_compile_string_interp_executable(void *s, const char *src, int len) {
+    return CompileWith(s, src, len, InterpOnlyConfig());
 }
 
 int fuzz_fakelua_call_int(void *s, const char *name, int64_t *out) {
@@ -81,6 +99,23 @@ int fuzz_fakelua_call_int(void *s, const char *name, int64_t *out) {
         return 1;// success
     } catch (const fakelua::FakeluaException &) {
         return 0;// expected runtime error
+    } catch (const std::exception &) {
+        std::abort();
+    } catch (...) {
+        std::abort();
+    }
+}
+
+int fuzz_fakelua_call_int_interp(void *s, const char *name, int64_t *out) {
+    if (!s || !name || !out) return 0;
+
+    auto *state = static_cast<fakelua::State *>(s);
+
+    try {
+        fakelua::Call(state, fakelua::JIT_INTERP, name, *out);
+        return 1;
+    } catch (const fakelua::FakeluaException &) {
+        return 0;
     } catch (const std::exception &) {
         std::abort();
     } catch (...) {

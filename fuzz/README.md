@@ -38,9 +38,9 @@ fuzz/
 
 ## Fuzz Target 说明
 
-### fuzz_compile — GCC 后端健壮性测试
+### fuzz_compile — GCC 与解释器健壮性测试
 
-测试 `CompileString()` 在生产路径（GCC 后端）下的健壮性。检测：
+测试 `CompileString()` 在生产路径（GCC 后端）和 `JIT_INTERP` 下的健壮性。两条路径使用各自独立的 State。检测：
 
 - Parser / Lexer / Compiler pipeline 中的 crash / segfault
 - GCC 编译生成代码、`__fakelua_init` 执行中的 crash / 内存错误
@@ -48,11 +48,11 @@ fuzz/
 - UBSan 检测的未定义行为（空指针解引用、整数溢出）
 - 非预期的异常类型
 
-**策略**：关闭 TCC，只走 GCC。对任意输入调用 `CompileString`，捕获 `FakeluaException`（预期行为），任何其他 crash 或异常都是 bug。
+**策略**：GCC 路径关闭 TCC 和解释器；解释器路径关闭 TCC 和 GCC。对任意输入调用 `CompileString`，捕获 `FakeluaException`（预期行为），任何其他 crash 或异常都是 bug。
 
 ### fuzz_differential — 差分测试（fakelua vs Lua 5.4）
 
-同一个 Lua 脚本分别在 fakelua（GCC 后端）和 Lua 5.4 中编译执行，对比结果：
+同一个 Lua 脚本分别在 fakelua GCC、fakelua 解释器和 Lua 5.4 中编译执行。Lua 只调用一次，两个后端都和这次结果对比：
 
 | 场景 | fakelua | Lua 5.4 | 判断 |
 |------|---------|---------|------|
