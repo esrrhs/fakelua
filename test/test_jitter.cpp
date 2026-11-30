@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -25,9 +26,10 @@
 
 using namespace fakelua;
 
-// Helper: convert CVar table to VarInterface* for test verification.
-static VarInterface *TableToVi(State *s, const CVar &cv) {
-    return inter::FakeluaToNativeObj(s, cv);
+// Helper: convert CVar table to an owned VarInterface for test verification.
+// FakeluaToNativeObj hands back a heap object; the caller has to delete it.
+static std::unique_ptr<VarInterface> TableToVi(State *s, const CVar &cv) {
+    return std::unique_ptr<VarInterface>(inter::FakeluaToNativeObj(s, cv));
 }
 
 // Helper: find value VarInterface* by int key in a VarInterface table.
@@ -70,6 +72,16 @@ static std::string ViTableGetStr(VarInterface *t, const std::string &key) {
 static std::string ViTableGetStr(VarInterface *t, int64_t key) {
     auto *v = ViFindVal(t, key);
     return v && v->ViGetType() == VarInterface::Type::STRING ? std::string(v->ViGetString()) : "";
+}
+
+template <typename Key>
+static int64_t ViTableGetInt(const std::unique_ptr<VarInterface> &t, const Key &key) {
+    return ViTableGetInt(t.get(), key);
+}
+
+template <typename Key>
+static std::string ViTableGetStr(const std::unique_ptr<VarInterface> &t, const Key &key) {
+    return ViTableGetStr(t.get(), key);
 }
 
 static void JitterRunHelper(const std::function<void(State *, JITType, bool)> &f) {
@@ -218,7 +230,7 @@ TEST(jitter, multi_return_table_expand) {
         CompileFile(s, "./jit/test_multi_return_table_expand.lua", {.debug_mode = debug_mode});
         CVar ret;
         Call(s, type, "test", ret);
-        VarInterface *t = TableToVi(s, ret);
+        auto t = TableToVi(s, ret);
         ASSERT_EQ(t->ViGetTableSize(), 4);
         ASSERT_EQ(ViTableGetInt(t, 1), 1);
         ASSERT_EQ(ViTableGetInt(t, 2), 2);
@@ -232,7 +244,7 @@ TEST(jitter, multi_return_table_truncate) {
         CompileFile(s, "./jit/test_multi_return_table_truncate.lua", {.debug_mode = debug_mode});
         CVar ret;
         Call(s, type, "test", ret);
-        VarInterface *t = TableToVi(s, ret);
+        auto t = TableToVi(s, ret);
         ASSERT_EQ(t->ViGetTableSize(), 4);
         ASSERT_EQ(ViTableGetInt(t, 1), 1);
         ASSERT_EQ(ViTableGetInt(t, 2), 2);
@@ -246,7 +258,7 @@ TEST(jitter, multi_return_table_keyed_val) {
         CompileFile(s, "./jit/test_multi_return_table_keyed_val.lua", {.debug_mode = debug_mode});
         CVar ret;
         Call(s, type, "test", ret);
-        VarInterface *t = TableToVi(s, ret);
+        auto t = TableToVi(s, ret);
         ASSERT_EQ(ViTableGetInt(t, "a"), 3);
         // key "b" not present → sentinel
         ASSERT_EQ(ViTableGetInt(t, "b"), INT64_MIN);
@@ -258,7 +270,7 @@ TEST(jitter, multi_return_table_keyed_exp) {
         CompileFile(s, "./jit/test_multi_return_table_keyed_exp.lua", {.debug_mode = debug_mode});
         CVar ret;
         Call(s, type, "test", ret);
-        VarInterface *t = TableToVi(s, ret);
+        auto t = TableToVi(s, ret);
         // Keys are integers: 3 -> "hello", 4 -> nil (not present)
         ASSERT_EQ(ViTableGetStr(t, 3), "hello");
         ASSERT_EQ(ViTableGetStr(t, 4), "");
@@ -274,7 +286,7 @@ TEST(jitter, multi_return_table_indexing) {
         ASSERT_EQ(ConstString::GetString(ret.data_.i), "val3");
 
         Call(s, type, "test_set", ret);
-        VarInterface *t = TableToVi(s, ret);
+        auto t = TableToVi(s, ret);
         // Keys are integers: 3 -> "inserted", 4 -> nil (not present)
         ASSERT_EQ(ViTableGetStr(t, 3), "inserted");
         ASSERT_EQ(ViTableGetStr(t, 4), "");
@@ -603,19 +615,19 @@ TEST(jitter, test_const_table) {
         VarMulti *m = ret.data_.m;
         ASSERT_EQ(m->GetCount(), 3);
 
-        VarInterface *t1 = TableToVi(s, m->GetVars()[0]);
+        auto t1 = TableToVi(s, m->GetVars()[0]);
         ASSERT_EQ(t1->ViGetTableSize(), 10);
         for (int i = 1; i <= 10; ++i) {
             ASSERT_EQ(ViTableGetInt(t1, static_cast<int64_t>(i)), i);
         }
 
-        VarInterface *t2 = TableToVi(s, m->GetVars()[1]);
+        auto t2 = TableToVi(s, m->GetVars()[1]);
         ASSERT_EQ(t2->ViGetTableSize(), 3);
         ASSERT_EQ(ViTableGetInt(t2, "a"), 1);
         ASSERT_EQ(ViTableGetInt(t2, "b"), 2);
         ASSERT_EQ(ViTableGetInt(t2, "c"), 3);
 
-        VarInterface *t3 = TableToVi(s, m->GetVars()[2]);
+        auto t3 = TableToVi(s, m->GetVars()[2]);
         ASSERT_EQ(t3->ViGetTableSize(), 5);
         ASSERT_EQ(ViTableGetInt(t3, 1), 1);
         ASSERT_EQ(ViTableGetInt(t3, 2), 3);
@@ -631,7 +643,7 @@ TEST(jitter, test_const_nested_table) {
         CVar ret;
         Call(s, type, "test", ret);
 
-        VarInterface *t = TableToVi(s, ret);
+        auto t = TableToVi(s, ret);
         ASSERT_EQ(t->ViGetType(), VarInterface::Type::TABLE);
 
         // Get nested "array" table
@@ -2016,7 +2028,7 @@ TEST(jitter, test_table_zero_key) {
         CompileFile(s, "./jit/test_table_zero_key.lua", {.debug_mode = debug_mode});
         CVar ret;
         Call(s, type, "test", ret);
-        VarInterface *t = TableToVi(s, ret);
+        auto t = TableToVi(s, ret);
         ASSERT_EQ(t->ViGetTableSize(), 1);
         ASSERT_EQ(ViTableGetInt(t, 0), 100);
     });
@@ -2822,7 +2834,7 @@ TEST(jitter, test_const_complex_expr) {
         ASSERT_EQ(m->GetVars()[2].data_.i, -20);
 
         // d = { val = -20 }
-        VarInterface *t = TableToVi(s, m->GetVars()[3]);
+        auto t = TableToVi(s, m->GetVars()[3]);
         ASSERT_EQ(t->ViGetTableSize(), 1);
         ASSERT_EQ(ViTableGetInt(t, "val"), -20);
     });

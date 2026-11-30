@@ -333,6 +333,11 @@ TEST(test_native, test_native_var_interface_table_result) {
 
                                   auto *res = new SimpleVarImpl();
                                   res->ViSetTable(kv);
+                                  // ViSetTable clones; the inputs stay owned by the callback.
+                                  for (auto &[k, v]: kv) {
+                                      delete k;
+                                      delete v;
+                                  }
                                   return res;
                               }));
 
