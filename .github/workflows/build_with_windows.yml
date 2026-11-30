@@ -129,6 +129,7 @@ jobs:
             mingw-w64-x86_64-ninja
             mingw-w64-x86_64-openssl
             mingw-w64-x86_64-ccache
+            mingw-w64-x86_64-python
 
       # MSYS2 没有 redis 包。Windows 用 tporadowski 的 Redis 移植版。
       - name: Install Redis
