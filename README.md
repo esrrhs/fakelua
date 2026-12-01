@@ -153,9 +153,65 @@ FL_SPEC(Table_Spec_1, point, x) = NativeAdd(FL_SPEC(Table_Spec_1, point, x), (CV
 - **Implicit type coercion**: No string→number conversion in arithmetic (`"10" + 1` errors).
 - **Implicit globals**: Local variables must be declared with `local`; implicit global declarations are rejected.
 - **File-level locals are const bindings**: no whole-slot reassign after init; tables from `__fakelua_init` are deep-const; use NativeObject / `new_global_obj` for mutable cross-frame state.
+- **File-level statements are declarations**: an optional package declaration (`package "Name"`, `package = "Name"`, or `package("Name")`) is the first statement when present. The other file-level forms are `local`, `local function`, and `function`. A top-level call, assignment, `return`, `if`, or `while` is a compile error (`unsupported file-level statement`). Omitting the package declaration is legal; `require` and `module` are not the module system. Cross-package calls are `pkg.func(...)`.
+- **Only `nil` and `false` are false**: `0` is true, and `not false` is true.
+- **Operator precedence matches Lua 5.4**. `^` and `..` are right-associative; every other binary operator is left-associative. `//` binds with `*` `/` `%`, so `a + b % 7` is `a + (b % 7)` and `a * b + c // d` is `(a * b) + (c // d)`.
+
+  | precedence | operators |
+  |---|---|
+  | 1 | `or` |
+  | 2 | `and` |
+  | 3 | `<` `>` `<=` `>=` `~=` `==` |
+  | 4 | `\|` |
+  | 5 | `~` |
+  | 6 | `&` |
+  | 7 | `<<` `>>` |
+  | 8 | `..` |
+  | 9 | `+` `-` |
+  | 10 | `*` `/` `//` `%` |
+  | 12 | `^` |
+
+- **String escapes match Lua, not C**: `\ddd` is a decimal byte, at most three digits, so `\033` is byte 33. `\xHH` is exactly two hex digits. ESC is `\x1b` or `\027`.
+- **Colon calls insert the receiver**: `obj:f(1)` passes the same two arguments as `obj.f(obj, 1)`. A direct call that does not supply every parameter is a compile error. A call resolved by name, including a cross-package `pkg.func(...)`, is rejected at runtime when the count differs. `function T:f(...)` method definitions are rejected (`Unsupported function name with method definition`).
 - **`json.encode` rejects array holes**: integer keys mean array intent, so a table whose keys are positive integers but not contiguous from 1 (`t[1]="a"; t[3]="c"`, or even `{[1001]=...}`) is an error instead of an object with `"1"`/`"3"` keys — the wire shape must not change silently. Keep protocol arrays gap-free (use `""` or `{}` placeholders, not nil), and use string keys (or `container.map`) for id-keyed maps. `#t` still stops at the first nil, like standard Lua; `serialize.encode/decode` keeps non-contiguous keys.
 - **Syntax diagnostics preserve their own source location**: filename, line and column remain attached to nested compilation errors; multiline strings and Lua newline forms are counted correctly, and unfinished short strings have a clear reason.
 - **Runtime errors carry the Lua source location and call stack**: `attempt to perform arithmetic on non-numeric value at main.lua:4` on all three backends, followed by `stack traceback:` (most recent call first, with file, line, and function name), including native errors raised as `FakeluaException`. Arbitrary C++ exceptions retain existing backend-specific propagation behavior. `stacktrace` remains the C++ stack. Interpreter tail calls reuse the current frame.
+
+### Kernel profile
+
+`CompileConfig::mode` selects the language profile. The default is `CompileMode::Default`. `flua --mode=kernel` sets `CompileMode::Kernel`.
+
+In kernel mode the compiler rejects:
+
+- floating-point literals, such as `3.14`, `1.0`, and `1e2`
+- the `/` operator; integer division is written `//`
+
+The diagnostics are `floating-point literal is forbidden in --mode=kernel` and `float division '/' is forbidden in --mode=kernel`. The same file still compiles `3.14` and `1 / 2` in the default profile. Float specialization and the `double` stored in `CVar` stay on that path. Kernel mode does not save XMM registers and does not turn the C backend into a bare-metal backend.
+
+### Host `CVar` is not a kernel value
+
+Every JIT translation unit embeds `src/compile/c_runtime_cov.h` (the string lives behind `src/compile/c_runtime_header.h`). That header is a host runtime: it starts with `#include <math.h>`, then a run of `FL_*` macros that depend on the host JIT and a frame-arena `State`. fakecc has no preprocessor and cannot compile this C++. Do not wire the header into a kernel.
+
+The value layout is 16 bytes, the union contains `double`, and a compile-time assert locks the size:
+
+```c
+typedef struct CVar {
+    int type_;
+    int flag_;
+    union {
+        bool b;
+        int64_t i;
+        double f;
+        VarString *s;
+        VarTable *t;
+        VarMulti *m;
+        VarClosure *cl;
+    } data_;
+} CVar;
+typedef char check_cvar_size[sizeof(CVar) == 16 ? 1 : -1];
+```
+
+Leave the size, the field order, and that assert in place. A kernel value is a different representation, defined by fakeos `flrt`: one register-width `u64` whose low 3 bits are a tag (`nil`, small int, full `i64`, bool, string, table, closure, multi-return), with no `double` in the union. The two representations stay separate.
 
 ## Built-in Standard Libraries
 

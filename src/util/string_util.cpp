@@ -27,8 +27,9 @@ void TrimInplace(std::string &str) {
     \": 在字符串中插入双引号而不被特殊解释。
     \': 在字符串中插入单引号而不被特殊解释。
     \z: 跳过后续的空格序列
-    \digit: 从缓冲区读取数字
- */
+    \ddd: 十进制字节，最多三位。\033 是 33，不是 C 的八进制 ESC。
+    \xHH: 十六进制字节，必须正好两位。ESC 写成 \x1b 或 \027。
+*/
 
 std::string ReplaceEscapeChars(const std::string &str) {
     std::string result;
@@ -54,7 +55,29 @@ std::string ReplaceEscapeChars(const std::string &str) {
             } else {
                 char esc = *it;
                 ++it;
-                switch (esc) {
+                if (esc == 'x') {
+                    int hex_val = 0;
+                    for (int i = 0; i < 2; ++i) {
+                        if (it == str.end()) {
+                            ThrowFakeluaException("ReplaceEscapeChars failed, invalid hexadecimal escape \\x");
+                        }
+                        const unsigned char h = static_cast<unsigned char>(*it);
+                        int digit = -1;
+                        if (h >= '0' && h <= '9') {
+                            digit = h - '0';
+                        } else if (h >= 'a' && h <= 'f') {
+                            digit = h - 'a' + 10;
+                        } else if (h >= 'A' && h <= 'F') {
+                            digit = h - 'A' + 10;
+                        }
+                        if (digit < 0) {
+                            ThrowFakeluaException("ReplaceEscapeChars failed, invalid hexadecimal escape \\x");
+                        }
+                        hex_val = hex_val * 16 + digit;
+                        ++it;
+                    }
+                    result += static_cast<char>(hex_val);
+                } else switch (esc) {
                     case 'a':
                         result += '\a';
                         break;

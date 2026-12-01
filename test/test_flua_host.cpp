@@ -221,6 +221,51 @@ end
     EXPECT_EQ(result.err.find("update must not run"), std::string::npos) << result.err;
 }
 
+TEST(flua_host, kernel_mode_rejects_float_division) {
+    const auto flua = FluaBinary();
+    ASSERT_TRUE(std::filesystem::exists(flua)) << flua;
+    const auto dir = std::filesystem::temp_directory_path() / "fakelua_flua_host";
+    const auto script = WriteScript(dir, "kernel_div.lua", R"(package "main"
+function init()
+    local x = 1 / 2
+    if x == 0.5 then return 0 end
+    return 1
+end
+function update()
+    return 0
+end
+function fini()
+    return 0
+end
+)");
+    const auto kernel = RunFlua(flua, {"--mode=kernel", "--once", "--jit_type=2", script.string()});
+    EXPECT_EQ(kernel.code, 1) << kernel.err;
+    EXPECT_NE(kernel.err.find("float division '/' is forbidden in --mode=kernel"), std::string::npos) << kernel.err;
+
+    const auto literal = WriteScript(dir, "kernel_lit.lua", R"(package "main"
+function init()
+    local x = 3.14
+    return 0
+end
+function update()
+    return 0
+end
+function fini()
+    return 0
+end
+)");
+    const auto lit = RunFlua(flua, {"--mode=kernel", "--once", "--jit_type=2", literal.string()});
+    EXPECT_EQ(lit.code, 1) << lit.err;
+    EXPECT_NE(lit.err.find("floating-point literal is forbidden in --mode=kernel"), std::string::npos) << lit.err;
+
+    const auto def = RunFlua(flua, {"--mode=default", "--once", "--jit_type=2", script.string()});
+    EXPECT_EQ(def.code, 0) << def.err;
+
+    const auto bad = RunFlua(flua, {"--mode=bare", "--once", "--jit_type=2", script.string()});
+    EXPECT_EQ(bad.code, 1) << bad.err;
+    EXPECT_NE(bad.err.find("invalid --mode="), std::string::npos) << bad.err;
+}
+
 TEST(flua_host, empty_directory_exits) {
     const auto flua = FluaBinary();
     ASSERT_TRUE(std::filesystem::exists(flua)) << flua;

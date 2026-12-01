@@ -21,6 +21,9 @@ public:
     // 之后就分辨不出哪些是用户写在文件级的语句、哪些是编译器生成的初始化赋值了。
     void CheckFileLevelStmts(const ParseResult &pr);
 
+    // CompileMode::Kernel：编译期拒绝浮点字面量和 `/`。Default 不调用。
+    void CheckKernelProfile(const SyntaxTreeInterfacePtr &chunk);
+
     // 运行语义分析
     AnalysisResult Analyze(const ParseResult &pr, const CompileConfig &cfg);
 
