@@ -29,8 +29,8 @@ struct Capture {
 
 struct MatchResult {
     const char *begin = nullptr;
-    const char *end = nullptr;// 尾后指针（零宽匹配时 end == begin）
-    int level = 0;            // 显式捕获个数
+    const char *end = nullptr; // 尾后指针（零宽匹配时 end == begin）
+    int level = 0;             // 显式捕获个数
     Capture caps[kMaxCaptures];// 仅前 level 项有效
 };
 
@@ -39,7 +39,8 @@ struct MatchResult {
 // leading_caret_is_anchor=false 时不剥除前导 '^'（gmatch 把 '^' 当普通字符）。
 bool MatchAt(const char *src, size_t slen, const char *pat, size_t plen, size_t start, MatchResult &out, bool leading_caret_is_anchor = true);
 
-// 从 src[start] 起逐位扫描（string.find 语义），含尾后位置；成功返回 true。
-bool Search(const char *src, size_t slen, const char *pat, size_t plen, size_t start, MatchResult &out);
+// 从 src[start] 起扫描（string.find 语义），含尾后位置；成功返回 true。
+// leading_caret_is_anchor=false 时不剥除前导 '^'（gmatch 把 '^' 当普通字符）。
+bool Search(const char *src, size_t slen, const char *pat, size_t plen, size_t start, MatchResult &out, bool leading_caret_is_anchor = true);
 
 }// namespace fakelua::string::lua_pattern

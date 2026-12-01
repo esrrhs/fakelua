@@ -236,6 +236,7 @@ struct GMatchState {
     std::string text;
     std::string pattern;
     size_t prev = std::numeric_limits<size_t>::max();
+    size_t pos = 0;// 下一次搜索起点（gmatch 可选 init 的 0-based 位置）
 };
 
 // string.pack / packsize / unpack 二进制序列化辅助
@@ -683,32 +684,38 @@ extern "C" CVar GMatchIterator(VarClosure *cl, CVar /*s*/, CVar /*var*/) {
 
     return GuardJitEntry(iter_state, [&]() -> CVar {
         const size_t slen = gs->text.size();
-        size_t pos = (gs->prev == std::numeric_limits<size_t>::max()) ? 0 : gs->prev;
+        size_t pos = gs->pos;
         // gmatch 不像 gsub/find 有锚定概念：模式里的 '^' 是普通字符。
+        // 复用 Search 的字面量 / 字符类前置快扫，避免逐字节 MatchAt 重复算 LiteralPrefixLen。
         const char *src = gs->text.data();
         const char *pat = gs->pattern.c_str();
+        const size_t plen = gs->pattern.size();
         while (pos <= slen) {
             lua_pattern::MatchResult m;
-            if (lua_pattern::MatchAt(src, slen, pat, gs->pattern.size(), pos, m, /*leading_caret_is_anchor=*/false)) {
-                const size_t mend = static_cast<size_t>(m.end - src);
-                // 零宽匹配只在「不是紧跟上一个产出位置」时产出，否则跳过一位，
-                // 避免重复空匹配（PUC-Rio gmatch_iter 语义）。
-                if (mend != pos || pos != gs->prev) {
-                    gs->prev = mend;
-                    CheckCapturesFinished(m);
-                    if (m.level > 0) {
-                        CVar multi = inter::AllocMultiCVar(iter_state, m.level);
-                        for (int i = 0; i < m.level; ++i) {
-                            inter::SetMultiCVarElement(multi, i, CaptureToCVar(iter_state, src, m, i));
-                        }
-                        return multi;
-                    }
-                    return inter::NativeToFakeluaStringView(iter_state, std::string_view(m.begin, static_cast<size_t>(m.end - m.begin)));
-                }
+            if (!lua_pattern::Search(src, slen, pat, plen, pos, m, /*leading_caret_is_anchor=*/false)) {
+                break;
             }
-            ++pos;
+            const size_t mst = static_cast<size_t>(m.begin - src);
+            const size_t mend = static_cast<size_t>(m.end - src);
+            // 零宽匹配只在「不是紧跟上一个产出位置」时产出，否则从下一位继续搜，
+            // 避免重复空匹配（PUC-Rio gmatch_iter 语义）。
+            if (mend != mst || mst != gs->prev) {
+                gs->prev = mend;
+                gs->pos = mend;
+                CheckCapturesFinished(m);
+                if (m.level > 0) {
+                    CVar multi = inter::AllocMultiCVar(iter_state, m.level);
+                    for (int i = 0; i < m.level; ++i) {
+                        inter::SetMultiCVarElement(multi, i, CaptureToCVar(iter_state, src, m, i));
+                    }
+                    return multi;
+                }
+                return inter::NativeToFakeluaStringView(iter_state, std::string_view(m.begin, static_cast<size_t>(m.end - m.begin)));
+            }
+            pos = mst + 1;
         }
         gs->prev = std::numeric_limits<size_t>::max();// 标记迭代结束
+        gs->pos = slen + 1;
         return inter::NativeToFakeluaNil(iter_state);
     });
 }
@@ -1400,15 +1407,21 @@ void RegisterStringLibraryApi(State *s) {
         bool plain = false;
         if (n >= 4) {
             CVar a3 = inter::GetNativeArg(state, args, n, 3);
-            plain = (a3.type_ == static_cast<int>(VarType::Bool) && a3.data_.b);
+            // Lua 5.4：plain 按真假值判定（仅 nil / false 为假；数字 1、0、非空串皆为真）。
+            plain = inter::CVarToBool(a3, false);
         }
 
-        std::string sub = std::string(sv.substr(static_cast<size_t>(init_pos - 1)));
+        // PUC-Rio nospecials：pattern 不含 SPECIALS "^$*+?.([%-"（不含 ')'）时走纯串查找。
+        // 因此 string.find("abc10)def", "10)") 返回 4,6，而不是 invalid pattern capture。
+        if (!plain && pat_view.find_first_of("^$*+?.([%-") == std::string_view::npos) {
+            plain = true;
+        }
 
         if (plain) {
-            // 纯子串查找
-            size_t pos = sub.find(std::string(pat_view));
-            if (pos == std::string::npos) return inter::NativeToFakeluaNil(state);
+            // 纯子串查找：对剩余主体做零拷贝 string_view::find。
+            const std::string_view sub = sv.substr(static_cast<size_t>(init_pos - 1));
+            const size_t pos = sub.find(pat_view);
+            if (pos == std::string_view::npos) return inter::NativeToFakeluaNil(state);
             int64_t start = init_pos + static_cast<int64_t>(pos);
             int64_t end = start + static_cast<int64_t>(pat_view.size()) - 1;
             CVar multi = inter::AllocMultiCVar(state, 2);
@@ -1472,10 +1485,11 @@ void RegisterStringLibraryApi(State *s) {
         return inter::NativeToFakeluaStringView(state, std::string_view(m.begin, static_cast<size_t>(m.end - m.begin)));
     });
 
-    // string.gmatch(s, pattern)
+    // string.gmatch(s, pattern [, init])
     // 返回一个迭代器闭包；每次调用返回下一个匹配（有捕获时返回捕获值）。
     // 模式惰性解析，非法模式在首次迭代时抛错（与 Lua 一致）。
-    RegisterNativeFunction(s, "string.gmatch", 2, false, [](State *state, CVar *args, int n) -> CVar {
+    // Lua 5.4：可选第 3 参 init 是起始位置（1-based，默认 1；显式 nil 与省略等价）。
+    RegisterNativeFunction(s, "string.gmatch", 2, true, [](State *state, CVar *args, int n) -> CVar {
         if (n < 1) ThrowBadArgument(1, "string.gmatch", "string expected");
         if (n < 2) ThrowBadArgument(2, "string.gmatch", "string expected");
         CVar a0 = inter::GetNativeArg(state, args, n, 0);
@@ -1485,6 +1499,17 @@ void RegisterStringLibraryApi(State *s) {
         std::string temp0, temp1;
         std::string text(GetStringArgView(a0, temp0));
         std::string pattern(GetStringArgView(a1, temp1));
+        const int64_t len = static_cast<int64_t>(text.size());
+
+        int64_t init_pos = 1;
+        if (n >= 3) {
+            CVar a2 = inter::GetNativeArg(state, args, n, 2);
+            if (a2.type_ != static_cast<int>(VarType::Nil)) {
+                init_pos = CheckIntegerArg(a2, 3, "string.gmatch");
+            }
+        }
+        init_pos = NormalizePos(init_pos, len);
+        if (init_pos < 1) init_pos = 1;
 
         // 模式语法惰性校验（与 Lua 一致：迭代时才解析），这里只持有副本。
         // arena 分配迭代器状态（text/pattern 自有副本）。
@@ -1492,6 +1517,11 @@ void RegisterStringLibraryApi(State *s) {
         GMatchState *gs = alloc.New<GMatchState>();
         gs->text = std::move(text);
         gs->pattern = std::move(pattern);
+        if (init_pos > len + 1) {
+            gs->pos = static_cast<size_t>(len) + 1;
+        } else {
+            gs->pos = static_cast<size_t>(init_pos - 1);
+        }
 
         // 使用共享辅助函数创建迭代器闭包
         return MakeIteratorClosure(state, reinterpret_cast<void *>(GMatchIterator), gs);
@@ -1535,8 +1565,8 @@ void RegisterStringLibraryApi(State *s) {
             if (repl_var.type_ == static_cast<int>(VarType::Bool)) {
                 ThrowFakeluaException("bad argument #3 to 'string.gsub' (string/function/table expected, got boolean)");
             }
-            if (repl_var.type_ != static_cast<int>(VarType::String) && repl_var.type_ != static_cast<int>(VarType::StringId) &&
-                repl_var.type_ != static_cast<int>(VarType::Int) && repl_var.type_ != static_cast<int>(VarType::Float)) {
+            if (repl_var.type_ != static_cast<int>(VarType::String) && repl_var.type_ != static_cast<int>(VarType::StringId) && repl_var.type_ != static_cast<int>(VarType::Int) &&
+                repl_var.type_ != static_cast<int>(VarType::Float)) {
                 ThrowFakeluaException("bad argument #3 to 'string.gsub' (string/function/table expected)");
             }
         }
@@ -1554,25 +1584,35 @@ void RegisterStringLibraryApi(State *s) {
         int64_t count = 0;
 
         while (count < max_replace && src <= slen) {
-            // 从 src 起逐位尝试；与 gmatch 相同的零宽规则：起点处的零宽匹配若紧跟上
+            // 从 src 起查找；与 gmatch 相同的零宽规则：起点处的零宽匹配若紧跟上
             // 一次产出匹配的尾后位置，则跳过该位继续找（避免相邻空匹配）。
+            // 无锚定时复用 Search 的字面量 / 字符类前置快扫。eff_pat 已剥掉锚定 '^'，
+            // 余下的 '^' 是字面量，故 leading_caret_is_anchor=false。
             lua_pattern::MatchResult m;
             bool found = false;
-            size_t trial = src;
-            const size_t trial_end = anchored ? src : slen;
-            for (; trial <= trial_end; ++trial) {
-                if (!lua_pattern::MatchAt(sv.data(), slen, eff_pat, eff_len, trial, m)) {
-                    if (anchored) break;
-                    continue;
+            if (anchored) {
+                if (lua_pattern::MatchAt(sv.data(), slen, eff_pat, eff_len, src, m, /*leading_caret_is_anchor=*/false)) {
+                    const size_t mst = static_cast<size_t>(m.begin - sv.data());
+                    const size_t men = static_cast<size_t>(m.end - sv.data());
+                    if (!(men == mst && mst == prev_end)) {
+                        found = true;
+                    }
                 }
-                const size_t mst = static_cast<size_t>(m.begin - sv.data());
-                const size_t men = static_cast<size_t>(m.end - sv.data());
-                if (men == mst && mst == prev_end) {
-                    if (anchored) break;
-                    continue;
+            } else {
+                size_t trial = src;
+                while (trial <= slen) {
+                    if (!lua_pattern::Search(sv.data(), slen, eff_pat, eff_len, trial, m, /*leading_caret_is_anchor=*/false)) {
+                        break;
+                    }
+                    const size_t mst = static_cast<size_t>(m.begin - sv.data());
+                    const size_t men = static_cast<size_t>(m.end - sv.data());
+                    if (men == mst && mst == prev_end) {
+                        trial = mst + 1;
+                        continue;
+                    }
+                    found = true;
+                    break;
                 }
-                found = true;
-                break;
             }
             if (!found) break;
             CheckCapturesFinished(m);
@@ -1656,10 +1696,16 @@ void RegisterStringLibraryApi(State *s) {
                         replacement.append(whole.data(), whole.size());
                     } else if (next >= '1' && next <= '9') {
                         const int idx = next - '1';
+                        // Lua 5.4：无捕获时 %1 与 %0 相同，返回整个匹配；%2 及以上仍报错。
                         if (idx >= m.level) {
-                            ThrowFakeluaException(std::format("invalid capture index %{}", idx + 1));
+                            if (idx == 0 && m.level == 0) {
+                                replacement.append(whole.data(), whole.size());
+                            } else {
+                                ThrowFakeluaException(std::format("invalid capture index %{}", idx + 1));
+                            }
+                        } else {
+                            replacement.append(CaptureToLuaString(sv.data(), m, idx));
                         }
-                        replacement.append(CaptureToLuaString(sv.data(), m, idx));
                     } else {
                         ThrowFakeluaException(std::format("invalid use of '%{}' in a replacement string", next));
                     }
@@ -2488,12 +2534,18 @@ extern "C" CVar FlEvalLoadClosure(State *state, VarClosure *cl, int arg_num, con
         out.reserve(sv.size() + 2);
         for (unsigned char ch: sv) {
             if (ch == '\\') out += "\\\\";
-            else if (ch == '"') out += "\\\"";
-            else if (ch == '\n') out += "\\n";
-            else if (ch == '\r') out += "\\r";
-            else if (ch == '\0') out += "\\000";
-            else if (ch < 32 || ch >= 127) out += std::format("\\{:03d}", static_cast<unsigned>(ch));
-            else out.push_back(static_cast<char>(ch));
+            else if (ch == '"')
+                out += "\\\"";
+            else if (ch == '\n')
+                out += "\\n";
+            else if (ch == '\r')
+                out += "\\r";
+            else if (ch == '\0')
+                out += "\\000";
+            else if (ch < 32 || ch >= 127)
+                out += std::format("\\{:03d}", static_cast<unsigned>(ch));
+            else
+                out.push_back(static_cast<char>(ch));
         }
         out.push_back('"');
         return out;
@@ -2543,4 +2595,30 @@ extern "C" CVar FlEvalLoadClosure(State *state, VarClosure *cl, int arg_num, con
     }
 }
 
+
 }// namespace fakelua::string
+
+// TCC JIT 没有 -O3，string.lower/upper/reverse 的逐字节循环会显著慢于解释器。
+// 这些宿主辅助函数由主机 -O3 编译，TCC 运行时通过 tcc_add_symbol 调用。
+extern "C" {
+
+void FlHostStringLower(char *dst, const char *src, int len) {
+    for (int i = 0; i < len; ++i) {
+        unsigned char c = static_cast<unsigned char>(src[i]);
+        dst[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : static_cast<char>(c);
+    }
+}
+
+void FlHostStringUpper(char *dst, const char *src, int len) {
+    for (int i = 0; i < len; ++i) {
+        unsigned char c = static_cast<unsigned char>(src[i]);
+        dst[i] = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : static_cast<char>(c);
+    }
+}
+
+void FlHostStringReverse(char *dst, const char *src, int len) {
+    for (int i = 0; i < len; ++i) {
+        dst[i] = src[len - 1 - i];
+    }
+}
+}
