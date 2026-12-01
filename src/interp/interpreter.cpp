@@ -38,6 +38,32 @@ struct NamedCallTarget {
     bool native_direct = false;
 };
 
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void RefillNamedCallCache(State *s, FuncProto *caller, const Inst &inst, InterpCallCache &slot, uint64_t ver) {
+    const std::string_view name = ConstToName(caller->constants[static_cast<size_t>(inst.sbx)]);
+    FuncProto *found_proto = nullptr;
+    const NativeFuncEntry *found_native = nullptr;
+    if ((inst.c & kCallLocalUnit) != 0 && caller->unit != nullptr) {
+        if (const auto it = caller->unit->local_funcs.find(name); it != caller->unit->local_funcs.end() && it->second) {
+            found_proto = it->second;
+        }
+    }
+    if (found_proto == nullptr) {
+        if (const VmFunction *fn = s->GetVM().FindFunction(name)) {
+            if (void *addr = fn->GetAddr(JIT_INTERP)) {
+                found_proto = AsInterpProto(addr);
+            }
+        } else {
+            found_native = s->GetVM().FindNativeFunction(name);
+        }
+    }
+    slot.proto = found_proto;
+    slot.native = found_native;
+    slot.vm_version = ver;
+}
+
 // 文件级命名调用的调用点缓存。命中且实参个数精确、非变参、末参不是 Multi 时 direct 为真；
 // 目标是原生函数且无 Multi 实参、满足定参/变参要求时 native_direct 为真，直接调回调不再查哈希表。
 NamedCallTarget ResolveNamedCall(State *s, FuncProto *caller, const Inst *ip_after, const Inst &inst, int nargs, const CVar *args) {
@@ -52,26 +78,7 @@ NamedCallTarget ResolveNamedCall(State *s, FuncProto *caller, const Inst *ip_aft
     InterpCallCache &slot = caller->call_cache[static_cast<size_t>(off)];
     const uint64_t ver = *s->GetVM().VersionPtr();
     if (FL_VM_UNLIKELY(slot.vm_version != ver)) {
-        const std::string_view name = ConstToName(caller->constants[static_cast<size_t>(inst.sbx)]);
-        FuncProto *found_proto = nullptr;
-        const NativeFuncEntry *found_native = nullptr;
-        if ((inst.c & kCallLocalUnit) != 0 && caller->unit != nullptr) {
-            if (const auto it = caller->unit->local_funcs.find(name); it != caller->unit->local_funcs.end() && it->second) {
-                found_proto = it->second;
-            }
-        }
-        if (found_proto == nullptr) {
-            if (const VmFunction *fn = s->GetVM().FindFunction(name)) {
-                if (void *addr = fn->GetAddr(JIT_INTERP)) {
-                    found_proto = AsInterpProto(addr);
-                }
-            } else {
-                found_native = s->GetVM().FindNativeFunction(name);
-            }
-        }
-        slot.proto = found_proto;
-        slot.native = found_native;
-        slot.vm_version = ver;
+        RefillNamedCallCache(s, caller, inst, slot, ver);
     }
     out.proto = slot.proto;
     out.native = slot.native;
@@ -182,6 +189,9 @@ inline CVar InterpCallNativeDirect(State *s, const NativeFuncEntry *native, CVar
 
 int FlattenByNameArgs(const CVar *raw, int arg_num, CVar *flat);
 
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
 CVar InterpCallNativeSlow(State *s, const NativeFuncEntry *native, std::string_view name, const CVar *raw, int nargs) {
     if (UNLIKELY(native->arg_count < 0 || native->arg_count > static_cast<int>(kMaxFunctionInputParams))) {
         ThrowFakeluaException(std::format("FakeluaCallByName: function '{}' declares too many parameters ({}), max is {}", name, native->arg_count, kMaxFunctionInputParams));

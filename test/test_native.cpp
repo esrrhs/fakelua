@@ -1379,19 +1379,24 @@ TEST(test_native, cached_native_error_location_and_stack_across_backends) {
         cfg.disable_jit[JIT_GCC] = (backend != JIT_GCC);
         cfg.disable_jit[JIT_INTERP] = (backend != JIT_INTERP);
 
+        // Compile inner and outer in separate modules so optimizing compilers (notably MinGW GCC
+        // on Windows PE/COFF, which lacks ELF symbol interposition) cannot inline inner into outer.
         CompileString(s, R"(
 function inner_direct(flag)
     local r = boom_on_flag(flag, 1, 2)
     return r + 1
 end
 
+function inner_tail(flag)
+    return boom_on_flag(flag, 1, 2)
+end
+)",
+                      cfg);
+
+        CompileString(s, R"(
 function outer_direct(flag)
     local v = inner_direct(flag)
     return v + 1
-end
-
-function inner_tail(flag)
-    return boom_on_flag(flag, 1, 2)
 end
 
 function outer_tail(flag)
@@ -1409,7 +1414,7 @@ end
         EXPECT_EQ(ok, 4);
 
         const std::string expected_direct_line = (backend == JIT_GCC) ? ":2" : ":3";
-        const std::string expected_tail_line = (backend == JIT_GCC) ? ":12" : ":13";
+        const std::string expected_tail_line = (backend == JIT_GCC) ? ":7" : ":8";
 
         // Second call throws through the cached native path and must keep exact loc + Lua stack.
         try {
