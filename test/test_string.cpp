@@ -1035,6 +1035,45 @@ TEST(test_string, dump_load_preserves_scalar_captures_and_loaded_error_handlers)
     }
 }
 
+TEST(test_string, decimal_and_hex_escapes_follow_lua) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    CompileConfig cfg;
+    cfg.debug_mode = false;
+    ASSERT_NO_THROW(CompileString(state.GetState(), R"(
+function escapes()
+    if string.byte("\033") ~= 33 then return 1 end
+    if string.byte("\027") ~= 27 then return 2 end
+    if string.byte("\x1b") ~= 27 then return 3 end
+    if string.byte("\x1B") ~= 27 then return 4 end
+    return 0
+end
+)", cfg));
+    for (auto backend: AllJitTypes()) {
+        int64_t result = -1;
+        Call(state.GetState(), backend, "escapes", result);
+        EXPECT_EQ(result, 0) << JitTypeName(backend);
+    }
+    for (const char *src: {"function f() return \"\\x\" end\n", "function f() return \"\\x1\" end\n", "function f() return \"\\xzz\" end\n"}) {
+        FakeluaStateGuard bad;
+        SetDebugLogLevel(bad.GetState(), LogLevel::Off);
+        try {
+            CompileString(bad.GetState(), src, cfg);
+            FAIL() << src;
+        } catch (const std::exception &e) {
+            EXPECT_NE(std::string(e.what()).find("invalid hexadecimal escape"), std::string::npos) << e.what();
+        }
+    }
+    FakeluaStateGuard decimal;
+    SetDebugLogLevel(decimal.GetState(), LogLevel::Off);
+    try {
+        CompileString(decimal.GetState(), "function f() return \"\\256\" end\n", cfg);
+        FAIL() << "\\256 should be too large";
+    } catch (const std::exception &e) {
+        EXPECT_NE(std::string(e.what()).find("decimal escape too large"), std::string::npos) << e.what();
+    }
+}
+
 TEST(test_string, alignment_lookahead_zero_hex_and_position_capture_replacements) {
     FakeluaStateGuard state;
     CompileFile(state.GetState(), "./string/test_string_binary_boundaries.lua", {});
