@@ -96,9 +96,8 @@ function bench_tostring(n)
     return tostring(n)
 end
 )";
-// NOTE: "[0-9]+" is used instead of "%d+" because fakelua's string library matches
-// with ECMAScript regex while vanilla Lua uses Lua patterns. A bracket class means
-// the same thing to both engines, so both runtimes do identical work here.
+// NOTE: "[0-9]+" means the same thing in fakelua and vanilla Lua (both match with
+// Lua 5.4 patterns), so both runtimes do identical work here.
 constexpr const char *kStringFindPatternScript = R"(
 function bench_string_find_pattern(n)
     local s = "abc123def456ghi789"
@@ -125,6 +124,18 @@ function bench_string_gmatch(n)
         end
     end
     return count
+end
+)";
+
+// 纯字面量模式查找（不带 plain=true）：两个引擎都按 Lua 模式语义找到同一位置，
+// 用来观察模式引擎的字面前缀快扫路径（与 plain=true 的 StringFind 对照）。
+constexpr const char *kStringFindLiteralScript = R"(
+function bench_string_find_literal(s, pat)
+    local pos = string.find(s, pat)
+    if pos then
+        return pos
+    end
+    return 0
 end
 )";
 
@@ -251,7 +262,7 @@ int64_t CppStringGmatch(const int64_t n) {
 
 const char *const kStringScripts[] = {
         kStringLenScript,    kStringSubScript,  kStringRepScript,  kStringReverseScript, kStringLowerScript, kStringUpperScript,       kStringByteScript,   kStringCharScript,
-        kStringFormatScript, kStringFindScript, kStringGsubScript, kToNumberScript,      kToStringScript,    kStringFindPatternScript, kStringGmatchScript,
+        kStringFormatScript, kStringFindScript, kStringGsubScript, kToNumberScript,      kToStringScript,    kStringFindPatternScript, kStringGmatchScript, kStringFindLiteralScript,
 };
 constexpr size_t kStringScriptCount = sizeof(kStringScripts) / sizeof(kStringScripts[0]);
 
@@ -290,6 +301,8 @@ struct Ctx : RuntimeContext {
         Call(flua, JIT_INTERP, "bench_string_find_pattern", warmup_int, 10);
         Call(flua, JIT_TCC, "bench_string_gmatch", warmup_int, 10);
         Call(flua, JIT_INTERP, "bench_string_gmatch", warmup_int, 10);
+        Call(flua, JIT_TCC, "bench_string_find_literal", warmup_int, test_s, std::string("aaa"));
+        Call(flua, JIT_INTERP, "bench_string_find_literal", warmup_int, test_s, std::string("aaa"));
     }
 
     ~Ctx() {
@@ -1075,6 +1088,76 @@ static void BM_FakeLua_StringGmatch_INTERP(benchmark::State &state) {
     }
 }
 
+// Benchmarks: string find with a literal pattern (pattern mode, not plain=true)
+
+static void BM_CPP_StringFindLiteral(benchmark::State &state) {
+    const int64_t len = state.range(0);
+    std::string s(static_cast<size_t>(len / 2), 'a');
+    s += "needle";
+    s += std::string(static_cast<size_t>(len / 2), 'a');
+    const int64_t expected = CppStringFind(s, "needle");
+    for (auto _: state) {
+        int64_t ret = CppStringFind(s, std::string("needle"));
+        benchmark::DoNotOptimize(ret);
+        VerifyEqual(ret, expected, "C++ string.find literal");
+    }
+}
+
+static void BM_Lua_StringFindLiteral(benchmark::State &state) {
+    const int64_t len = state.range(0);
+    std::string s(static_cast<size_t>(len / 2), 'a');
+    s += "needle";
+    s += std::string(static_cast<size_t>(len / 2), 'a');
+    const int64_t expected = CppStringFind(s, "needle");
+    for (auto _: state) {
+        int64_t ret = CallLuaInt(g_ctx.lua, "bench_string_find_literal", s, std::string("needle"));
+        benchmark::DoNotOptimize(ret);
+        VerifyEqual(ret, expected, "Lua string.find literal");
+    }
+}
+
+static void BM_FakeLua_StringFindLiteral_TCC(benchmark::State &state) {
+    const int64_t len = state.range(0);
+    std::string s(static_cast<size_t>(len / 2), 'a');
+    s += "needle";
+    s += std::string(static_cast<size_t>(len / 2), 'a');
+    const int64_t expected = CppStringFind(s, "needle");
+    for (auto _: state) {
+        int64_t ret = 0;
+        Call(g_ctx.flua, JIT_TCC, "bench_string_find_literal", ret, s, std::string("needle"));
+        benchmark::DoNotOptimize(ret);
+        VerifyEqual(ret, expected, "FakeLua TCC string.find literal");
+    }
+}
+
+static void BM_FakeLua_StringFindLiteral_GCC(benchmark::State &state) {
+    const int64_t len = state.range(0);
+    std::string s(static_cast<size_t>(len / 2), 'a');
+    s += "needle";
+    s += std::string(static_cast<size_t>(len / 2), 'a');
+    const int64_t expected = CppStringFind(s, "needle");
+    for (auto _: state) {
+        int64_t ret = 0;
+        Call(g_ctx.flua, JIT_GCC, "bench_string_find_literal", ret, s, std::string("needle"));
+        benchmark::DoNotOptimize(ret);
+        VerifyEqual(ret, expected, "FakeLua GCC string.find literal");
+    }
+}
+
+static void BM_FakeLua_StringFindLiteral_INTERP(benchmark::State &state) {
+    const int64_t len = state.range(0);
+    std::string s(static_cast<size_t>(len / 2), 'a');
+    s += "needle";
+    s += std::string(static_cast<size_t>(len / 2), 'a');
+    const int64_t expected = CppStringFind(s, "needle");
+    for (auto _: state) {
+        int64_t ret = 0;
+        Call(g_ctx.flua, JIT_INTERP, "bench_string_find_literal", ret, s, std::string("needle"));
+        benchmark::DoNotOptimize(ret);
+        VerifyEqual(ret, expected, "FakeLua INTERP string.find literal");
+    }
+}
+
 }// namespace
 
 // Benchmark registrations
@@ -1171,3 +1254,8 @@ BENCHMARK(BM_Lua_StringGmatch) STRING_GMATCH_ARGS;
 BENCHMARK(BM_FakeLua_StringGmatch_TCC) STRING_GMATCH_ARGS;
 BENCHMARK(BM_FakeLua_StringGmatch_GCC) STRING_GMATCH_ARGS;
 BENCHMARK(BM_FakeLua_StringGmatch_INTERP) STRING_GMATCH_ARGS;
+BENCHMARK(BM_CPP_StringFindLiteral) STRING_FIND_ARGS;
+BENCHMARK(BM_Lua_StringFindLiteral) STRING_FIND_ARGS;
+BENCHMARK(BM_FakeLua_StringFindLiteral_TCC) STRING_FIND_ARGS;
+BENCHMARK(BM_FakeLua_StringFindLiteral_GCC) STRING_FIND_ARGS;
+BENCHMARK(BM_FakeLua_StringFindLiteral_INTERP) STRING_FIND_ARGS;
