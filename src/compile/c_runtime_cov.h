@@ -970,17 +970,15 @@ static inline CVar FlCallClosure3Fn(State *state, CVar cl_var, CVar a0, CVar a1,
 #define FlCallClosure3(...) FlCallClosure3Fn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline CVar FlCallNamed0(State *state, const char *name, FlCallCache *cache) {
-    if (FAKELUA_JIT_TYPE == 1) {
-        if (LIKELY(cache->version == *fl_vm_version && !cache->is_vararg && cache->expected_args == 0)) {
-            if (cache->kind == 1) {
-                FlLuaLoc __fl_saved_loc = *fl_active_loc;
-                CVar __fl_ret = ((CVar (*)(VarClosure *))(cache->target))(NULL);
-                *fl_active_loc = __fl_saved_loc;
-                return __fl_ret;
-            }
-            if (cache->kind == 2) {
-                return FakeluaCallNativeCached(state, cache->target, 0, NULL);
-            }
+    if (LIKELY(cache->version == *fl_vm_version)) {
+        if (cache->kind == 2 && (cache->is_vararg || cache->expected_args == 0)) {
+            return FakeluaCallNativeCached(state, cache->target, 0, NULL);
+        }
+        if (cache->kind == 1 && !cache->is_vararg && cache->expected_args == 0) {
+            FlLuaLoc __fl_saved_loc = *fl_active_loc;
+            CVar __fl_ret = ((CVar (*)(VarClosure *))(cache->target))(NULL);
+            *fl_active_loc = __fl_saved_loc;
+            return __fl_ret;
         }
     }
     return FakeluaCallByNameCached(state, FAKELUA_JIT_TYPE, name, cache, 0);
@@ -988,18 +986,16 @@ static inline CVar FlCallNamed0(State *state, const char *name, FlCallCache *cac
 
 #define FL_DEF_CALL_NAMED(N, PARAMS, ARGS, CHK_MULTI, CTYPES)                                                                                                                                          \
     static inline CVar FlCallNamed##N(State *state, const char *name, FlCallCache *cache, PARAMS) {                                                                                                    \
-        if (FAKELUA_JIT_TYPE == 1) {                                                                                                                                                                   \
-            if (LIKELY(cache->version == *fl_vm_version && !cache->is_vararg && cache->expected_args == (N) && (CHK_MULTI))) {                                                                        \
-                if (cache->kind == 1) {                                                                                                                                                                \
-                    FlLuaLoc __fl_saved_loc = *fl_active_loc;                                                                                                                                          \
-                    CVar __fl_ret = ((CVar (*)(VarClosure *, CTYPES))(cache->target))(NULL, ARGS);                                                                                                     \
-                    *fl_active_loc = __fl_saved_loc;                                                                                                                                                   \
-                    return __fl_ret;                                                                                                                                                                   \
-                }                                                                                                                                                                                      \
-                if (cache->kind == 2) {                                                                                                                                                                \
-                    CVar __fl_args[N] = {ARGS};                                                                                                                                                        \
-                    return FakeluaCallNativeCached(state, cache->target, N, __fl_args);                                                                                                                \
-                }                                                                                                                                                                                      \
+        if (LIKELY(cache->version == *fl_vm_version && (CHK_MULTI))) {                                                                                                                                 \
+            if (cache->kind == 2 && (cache->is_vararg || cache->expected_args == (N))) {                                                                                                               \
+                CVar __fl_args[N] = {ARGS};                                                                                                                                                            \
+                return FakeluaCallNativeCached(state, cache->target, N, __fl_args);                                                                                                                    \
+            }                                                                                                                                                                                          \
+            if (cache->kind == 1 && !cache->is_vararg && cache->expected_args == (N)) {                                                                                                                \
+                FlLuaLoc __fl_saved_loc = *fl_active_loc;                                                                                                                                              \
+                CVar __fl_ret = ((CVar (*)(VarClosure *, CTYPES))(cache->target))(NULL, ARGS);                                                                                                         \
+                *fl_active_loc = __fl_saved_loc;                                                                                                                                                       \
+                return __fl_ret;                                                                                                                                                                       \
             }                                                                                                                                                                                          \
         }                                                                                                                                                                                              \
         return FakeluaCallByNameCached(state, FAKELUA_JIT_TYPE, name, cache, N, ARGS);                                                                                                                 \

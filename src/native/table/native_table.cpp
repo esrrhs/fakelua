@@ -1257,7 +1257,7 @@ void RegisterTableLibraryApi(State *s) {
                 CVar res{kNilType};
                 if (cl->func_ptr) {
                     CVar cmp_args[2] = {a, b};
-                    res = inter::DispatchCallClosure(state, cl, cmp_args, 2, JIT_TCC);
+                    res = inter::DispatchCallClosure(state, cl, cmp_args, 2, state->CurrentJit());
                 } else if (IsSourceLoadClosure(cl)) {
                     CVar args_arr[2] = {a, b};
                     res = FlEvalLoadClosure(state, cl, 2, args_arr);

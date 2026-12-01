@@ -145,37 +145,75 @@ extern "C" __attribute__((used)) CVar FakeluaCallByName(State *state, int jit_ty
     return GuardJitEntry(state, [&] { return CallByNameImpl(state, jit_type, name, arg_num, raw_arg_arr); });
 }
 
-static CVar CallByNameImpl(State *state, int jit_type, std::string_view name, int arg_num, const CVar *raw_arg_arr) {
-    // 记录"当前 Lua 调用方引擎"：native 函数内登记的异步回调据此派回同一引擎。
-    // 作用域覆盖整个函数（含嵌套的 Lua 回调），退出时恢复外层引擎。
+static CVar CallNativeEntry(State *state, int jit_type, std::string_view name, const NativeFuncEntry *native_entry, int arg_num, const CVar *raw_arg_arr) {
     State::JitContextScope jit_scope(state, static_cast<JITType>(jit_type));
+    const bool is_vararg = native_entry->is_vararg;
+    const int expected_arg_count = native_entry->arg_count;
+
+    if (UNLIKELY(arg_num < 0 || arg_num > static_cast<int>(kMaxFunctionInputParams))) {
+        ThrowFakeluaException(std::format("FakeluaCallByName: too many arguments ({}) passed for function '{}', max is {}", arg_num, name, kMaxFunctionInputParams));
+    }
+    if (UNLIKELY(expected_arg_count < 0 || expected_arg_count > static_cast<int>(kMaxFunctionInputParams))) {
+        ThrowFakeluaException(std::format("FakeluaCallByName: function '{}' declares too many parameters ({}), max is {}", name, expected_arg_count, kMaxFunctionInputParams));
+    }
+
+    CVar flat_args_buf[kMaxFunctionInputParams];
+    int flat_count = 0;
+    const bool last_is_multi = (arg_num > 0 && raw_arg_arr[arg_num - 1].type_ == static_cast<int>(VarType::Multi));
+    for (int i = 0; i < arg_num; ++i) {
+        if (i == arg_num - 1 && raw_arg_arr[i].type_ == static_cast<int>(VarType::Multi)) {
+            VarMulti *m = raw_arg_arr[i].data_.m;
+            const int extra = m ? static_cast<int>(m->GetCount()) : 0;
+            if (flat_count + extra > static_cast<int>(kMaxFunctionInputParams)) {
+                ThrowFakeluaException(std::format("FakeluaCallByName: too many arguments ({}), max is {}", flat_count + extra, kMaxFunctionInputParams));
+            }
+            if (m) {
+                for (uint32_t j = 0; j < m->GetCount(); ++j) {
+                    flat_args_buf[flat_count++] = m->GetVars()[j];
+                }
+            }
+        } else if (raw_arg_arr[i].type_ == static_cast<int>(VarType::Multi)) {
+            VarMulti *m = raw_arg_arr[i].data_.m;
+            if (flat_count >= static_cast<int>(kMaxFunctionInputParams)) {
+                ThrowFakeluaException(std::format("FakeluaCallByName: too many arguments, max is {}", kMaxFunctionInputParams));
+            }
+            flat_args_buf[flat_count++] = (m && m->GetCount() > 0) ? m->GetVars()[0] : (CVar) {static_cast<int>(VarType::Nil)};
+        } else {
+            if (flat_count >= static_cast<int>(kMaxFunctionInputParams)) {
+                ThrowFakeluaException(std::format("FakeluaCallByName: too many arguments, max is {}", kMaxFunctionInputParams));
+            }
+            flat_args_buf[flat_count++] = raw_arg_arr[i];
+        }
+    }
+
+    if (UNLIKELY(!is_vararg && !last_is_multi && flat_count != expected_arg_count)) {
+        ThrowFakeluaException(std::format("FakeluaCallByName: function '{}' expects {} argument(s), got {}", name, expected_arg_count, flat_count));
+    }
+    return native_entry->callback(state, flat_args_buf, flat_count);
+}
+
+static CVar CallByNameImpl(State *state, int jit_type, std::string_view name, int arg_num, const CVar *raw_arg_arr) {
     // 查找函数：优先 JIT，其次 C++ 原生。FindFunction 避免每次拷贝 VmFunction。
     const VmFunction *jit_func = state->GetVM().FindFunction(name);
-    const bool has_jit = jit_func != nullptr;
-
-    // 确定 is_vararg / expected_arg_count / fixed_arg_count，并提前取出 addr，
-    // 避免调用期间 RegisterFunction 触发 rehash 后仍持有 jit_func 指针。
-    bool is_vararg = false;
-    int expected_arg_count = 0;
-    int fixed_arg_count = 0;
-    const NativeFuncEntry *native_entry = nullptr;
-    void *jit_addr = nullptr;
-
-    if (has_jit) {
-        is_vararg = jit_func->IsVararg();
-        expected_arg_count = jit_func->GetArgCount();
-        fixed_arg_count = is_vararg ? std::max(0, expected_arg_count - 1) : expected_arg_count;
-        jit_addr = jit_func->GetAddr(static_cast<JITType>(jit_type));
-        jit_func = nullptr;
-    } else {
-        native_entry = state->GetVM().FindNativeFunction(name);
+    if (!jit_func) {
+        const NativeFuncEntry *native_entry = state->GetVM().FindNativeFunction(name);
         if (UNLIKELY(!native_entry)) {
             ThrowFakeluaException(std::format("FakeluaCallByName: function '{}' not found", name));
         }
-        is_vararg = native_entry->is_vararg;
-        expected_arg_count = native_entry->arg_count;
-        fixed_arg_count = is_vararg ? std::max(0, expected_arg_count - 1) : expected_arg_count;
+        return CallNativeEntry(state, jit_type, name, native_entry, arg_num, raw_arg_arr);
     }
+
+    // 记录"当前 Lua 调用方引擎"：native 函数内登记的异步回调据此派回同一引擎。
+    // 作用域覆盖整个函数（含嵌套的 Lua 回调），退出时恢复外层引擎。
+    State::JitContextScope jit_scope(state, static_cast<JITType>(jit_type));
+
+    // 确定 is_vararg / expected_arg_count / fixed_arg_count，并提前取出 addr，
+    // 避免调用期间 RegisterFunction 触发 rehash 后仍持有 jit_func 指针。
+    const bool is_vararg = jit_func->IsVararg();
+    const int expected_arg_count = jit_func->GetArgCount();
+    const int fixed_arg_count = is_vararg ? std::max(0, expected_arg_count - 1) : expected_arg_count;
+    void *const jit_addr = jit_func->GetAddr(static_cast<JITType>(jit_type));
+    jit_func = nullptr;
 
     if (UNLIKELY(arg_num > static_cast<int>(kMaxFunctionInputParams))) {
         ThrowFakeluaException(std::format("FakeluaCallByName: too many arguments ({}) passed for function '{}', max is {}", arg_num, name, kMaxFunctionInputParams));
@@ -249,40 +287,7 @@ static CVar CallByNameImpl(State *state, int jit_type, std::string_view name, in
         arg_arr = temp_arg_arr;
     }
 
-    // 分发
-    // 情形 1：C++ 原生函数
-    if (!has_jit) {
-        CVar flat_args_buf[kMaxFunctionInputParams];
-        int flat_count = 0;
-        for (int i = 0; i < arg_num; ++i) {
-            if (i == arg_num - 1 && raw_arg_arr[i].type_ == static_cast<int>(VarType::Multi)) {
-                VarMulti *m = raw_arg_arr[i].data_.m;
-                const int extra = m ? static_cast<int>(m->GetCount()) : 0;
-                if (flat_count + extra > static_cast<int>(kMaxFunctionInputParams)) {
-                    ThrowFakeluaException(std::format("FakeluaCallByName: too many arguments ({}), max is {}", flat_count + extra, kMaxFunctionInputParams));
-                }
-                if (m) {
-                    for (uint32_t j = 0; j < m->GetCount(); ++j) {
-                        flat_args_buf[flat_count++] = m->GetVars()[j];
-                    }
-                }
-            } else if (raw_arg_arr[i].type_ == static_cast<int>(VarType::Multi)) {
-                VarMulti *m = raw_arg_arr[i].data_.m;
-                if (flat_count >= static_cast<int>(kMaxFunctionInputParams)) {
-                    ThrowFakeluaException(std::format("FakeluaCallByName: too many arguments, max is {}", kMaxFunctionInputParams));
-                }
-                flat_args_buf[flat_count++] = (m && m->GetCount() > 0) ? m->GetVars()[0] : (CVar) {static_cast<int>(VarType::Nil)};
-            } else {
-                if (flat_count >= static_cast<int>(kMaxFunctionInputParams)) {
-                    ThrowFakeluaException(std::format("FakeluaCallByName: too many arguments, max is {}", kMaxFunctionInputParams));
-                }
-                flat_args_buf[flat_count++] = raw_arg_arr[i];
-            }
-        }
-        return native_entry->callback(state, flat_args_buf, flat_count);
-    }
-
-    // 情形 2：JIT 编译的 lua 函数
+    // 分发：JIT 编译的 lua 函数
     if (UNLIKELY(!jit_addr)) {
         ThrowFakeluaException(std::format("FakeluaCallByName: function '{}' has no address for jit_type {}", name, jit_type));
     }
@@ -323,23 +328,34 @@ extern "C" __attribute__((used)) CVar FakeluaCallByNameCached(State *state, int 
     }
 
     return GuardJitEntry(state, [&] {
-        if (cache && jit_type == JIT_GCC && name) {
+        if (cache && (jit_type == JIT_GCC || jit_type == JIT_TCC) && name) {
             const auto &vm = state->GetVM();
+            const uint64_t vm_ver = *vm.VersionPtr();
             const std::string_view sv(name);
-            if (const VmFunction *jf = vm.FindFunction(sv)) {
-                if (void *addr = jf->GetAddr(JIT_GCC)) {
-                    cache->target = addr;
-                    cache->expected_args = jf->GetArgCount();
-                    cache->is_vararg = jf->IsVararg() ? 1 : 0;
-                    cache->kind = 1;
-                    cache->version = *vm.VersionPtr();
+            if (cache->version == vm_ver && cache->kind == 2 && cache->target != nullptr) {
+                return CallNativeEntry(state, jit_type, sv, static_cast<const NativeFuncEntry *>(cache->target), arg_num, raw_arg_arr);
+            }
+            if (cache->version != vm_ver) {
+                if (const VmFunction *jf = vm.FindFunction(sv)) {
+                    if (void *addr = jf->GetAddr(static_cast<JITType>(jit_type))) {
+                        cache->target = addr;
+                        cache->expected_args = jf->GetArgCount();
+                        cache->is_vararg = jf->IsVararg() ? 1 : 0;
+                        cache->kind = 1;
+                        cache->version = vm_ver;
+                    } else {
+                        cache->version = 0;
+                    }
+                } else if (const NativeFuncEntry *ne = vm.FindNativeFunction(sv)) {
+                    cache->target = const_cast<NativeFuncEntry *>(ne);
+                    cache->expected_args = ne->arg_count;
+                    cache->is_vararg = ne->is_vararg ? 1 : 0;
+                    cache->kind = 2;
+                    cache->version = vm_ver;
+                    return CallNativeEntry(state, jit_type, sv, ne, arg_num, raw_arg_arr);
+                } else {
+                    cache->version = 0;
                 }
-            } else if (const NativeFuncEntry *ne = vm.FindNativeFunction(sv)) {
-                cache->target = const_cast<NativeFuncEntry *>(ne);
-                cache->expected_args = ne->arg_count;
-                cache->is_vararg = ne->is_vararg ? 1 : 0;
-                cache->kind = 2;
-                cache->version = *vm.VersionPtr();
             }
         }
         return CallByNameImpl(state, jit_type, name, arg_num, raw_arg_arr);

@@ -1260,3 +1260,336 @@ TEST(test_native, extracted_method_calls_and_destroyed_wrapper_contracts) {
     Call(state.GetState(), JIT_INTERP, "extracted_method_contracts", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_native, cached_vararg_native_and_multi_expansion_across_backends) {
+    for (auto backend: AllJitTypes()) {
+        SCOPED_TRACE(JitTypeName(backend));
+        FakeluaStateGuard guard;
+        State *s = guard.GetState();
+
+        RegisterNativeFunction(s, "vararg_sum", 0, true, [](State *st, CVar *args, int n) -> CVar {
+            int64_t sum = 0;
+            for (int i = 0; i < n; ++i) {
+                sum += inter::CVarToInteger(inter::GetNativeArg(st, args, n, i), 0);
+            }
+            return inter::NativeToFakeluaInt(st, sum);
+        });
+        RegisterNativeFunction(s, "fixed_pair", 2, false, [](State *st, CVar *args, int n) -> CVar {
+            return inter::NativeToFakeluaInt(st, inter::CVarToInteger(inter::GetNativeArg(st, args, n, 0), 0) * 100 + inter::CVarToInteger(inter::GetNativeArg(st, args, n, 1), 0));
+        });
+
+        CompileConfig cfg{};
+        cfg.debug_mode = false;
+        cfg.disable_jit[JIT_TCC] = (backend != JIT_TCC);
+        cfg.disable_jit[JIT_GCC] = (backend != JIT_GCC);
+        cfg.disable_jit[JIT_INTERP] = (backend != JIT_INTERP);
+
+        CompileString(s, R"(
+            local function two_vals()
+                return 3, 4
+            end
+
+            local function tail_vararg(a, b, c)
+                return vararg_sum(a, b, c)
+            end
+
+            local function boxed_multi_and_combine(...)
+                local captured = 5
+                local bump = function()
+                    captured = captured + 1
+                    return captured
+                end
+                local function emit_pair()
+                    return bump(), 20
+                end
+                local function emit_combined(...)
+                    return captured, ...
+                end
+                local p1, p2 = emit_pair()
+                local c1, c2, c3 = emit_combined(10, ...)
+                return p1 + p2 + c1 + c2 + c3
+            end
+
+            local function sum_select(...)
+                local n = select("#", ...)
+                local acc = 0
+                for i = 1, n do
+                    acc = acc + select(i, ...)
+                end
+                return acc
+            end
+
+            function run_native_fast_path()
+                local acc = 0
+                for i = 1, 5 do
+                    acc = acc + vararg_sum() + vararg_sum(i) + tail_vararg(1, 2, i)
+                end
+                local from_multi = vararg_sum(10, two_vals())
+                local non_last = fixed_pair(two_vals(), 7)
+                local from_pair_multi = fixed_pair(two_vals())
+                local sel = sum_select(2, 4, 6, 8)
+                local boxed = boxed_multi_and_combine(30)
+                return acc * 10000 + from_multi * 100 + non_last + from_pair_multi + sel + boxed
+            end
+
+            function call_fixed_bad_arity()
+                local ok = fixed_pair(1, 2)
+                return ok + fixed_pair(1, 2, 3)
+            end
+        )",
+                      cfg);
+
+        int64_t out = 0;
+        Call(s, backend, "run_native_fast_path", out);
+        // acc = sum_{i=1..5} (0 + i + (3 + i)) = 15 + 30 = 45
+        // from_multi = 10 + 3 + 4 = 17
+        // non_last = 3*100 + 7 = 307
+        // from_pair_multi = 3*100 + 4 = 304
+        // sel = 2 + 4 + 6 + 8 = 20
+        // boxed: captured starts 5 -> bump()->6, p1=6, p2=20, c1=6, c2=10, c3=30 => 72
+        EXPECT_EQ(out, 45 * 10000 + 17 * 100 + 307 + 304 + 20 + 72);
+
+        // Fixed-arity mismatch must still throw even when the call site uses native caching.
+        try {
+            int64_t bad = 0;
+            Call(s, backend, "call_fixed_bad_arity", bad);
+            FAIL() << "Expected arity error on " << JitTypeName(backend);
+        } catch (const FakeluaException &e) {
+            EXPECT_NE(std::string(e.what()).find("expects 2 argument(s), got 3"), std::string::npos) << e.what();
+        }
+    }
+}
+
+TEST(test_native, cached_native_error_location_and_stack_across_backends) {
+    for (auto backend: AllJitTypes()) {
+        SCOPED_TRACE(JitTypeName(backend));
+        FakeluaStateGuard guard;
+        State *s = guard.GetState();
+
+        RegisterNativeFunction(s, "boom_on_flag", 1, true, [](State *st, CVar *args, int n) -> CVar {
+            if (inter::CVarToInteger(inter::GetNativeArg(st, args, n, 0), 0) != 0) {
+                ThrowFakeluaException("cached_native_boom");
+            }
+            return inter::NativeToFakeluaInt(st, n);
+        });
+
+        CompileConfig cfg{};
+        cfg.debug_mode = false;
+        cfg.disable_jit[JIT_TCC] = (backend != JIT_TCC);
+        cfg.disable_jit[JIT_GCC] = (backend != JIT_GCC);
+        cfg.disable_jit[JIT_INTERP] = (backend != JIT_INTERP);
+
+        CompileString(s, R"(
+function inner_direct(flag)
+    local r = boom_on_flag(flag, 1, 2)
+    return r + 1
+end
+
+function outer_direct(flag)
+    local v = inner_direct(flag)
+    return v + 1
+end
+
+function inner_tail(flag)
+    return boom_on_flag(flag, 1, 2)
+end
+
+function outer_tail(flag)
+    local v = inner_tail(flag)
+    return v + 1
+end
+)",
+                      cfg);
+
+        // First call succeeds and populates the call-site cache.
+        int64_t ok = 0;
+        Call(s, backend, "outer_direct", ok, int64_t{0});
+        EXPECT_EQ(ok, 5);
+        Call(s, backend, "outer_tail", ok, int64_t{0});
+        EXPECT_EQ(ok, 4);
+
+        const std::string expected_direct_line = (backend == JIT_GCC) ? ":2" : ":3";
+        const std::string expected_tail_line = (backend == JIT_GCC) ? ":12" : ":13";
+
+        // Second call throws through the cached native path and must keep exact loc + Lua stack.
+        try {
+            Call(s, backend, "outer_direct", ok, int64_t{1});
+            FAIL() << "Expected exception on outer_direct";
+        } catch (const FakeluaException &e) {
+            EXPECT_EQ(e.Msg(), "cached_native_boom");
+            EXPECT_TRUE(e.HasLoc()) << e.what();
+            EXPECT_NE(e.Loc().find(expected_direct_line), std::string::npos) << "loc=" << e.Loc();
+            EXPECT_NE(e.LuaStack().find("inner_direct"), std::string::npos) << "stack=\n" << e.LuaStack();
+            EXPECT_NE(e.LuaStack().find("outer_direct"), std::string::npos) << "stack=\n" << e.LuaStack();
+        }
+
+        try {
+            Call(s, backend, "outer_tail", ok, int64_t{1});
+            FAIL() << "Expected exception on outer_tail";
+        } catch (const FakeluaException &e) {
+            EXPECT_EQ(e.Msg(), "cached_native_boom");
+            EXPECT_TRUE(e.HasLoc()) << e.what();
+            EXPECT_NE(e.Loc().find(expected_tail_line), std::string::npos) << "loc=" << e.Loc();
+            EXPECT_NE(e.LuaStack().find("inner_tail"), std::string::npos) << "stack=\n" << e.LuaStack();
+            EXPECT_NE(e.LuaStack().find("outer_tail"), std::string::npos) << "stack=\n" << e.LuaStack();
+        }
+    }
+}
+
+TEST(test_native, cached_native_invalidation_on_redefinition_across_backends) {
+    for (auto backend: AllJitTypes()) {
+        SCOPED_TRACE(JitTypeName(backend));
+        FakeluaStateGuard guard;
+        State *s = guard.GetState();
+
+        RegisterNativeFunction(s, "hot_target", 1, true, [](State *st, CVar *args, int n) -> CVar {
+            return inter::NativeToFakeluaInt(st, inter::CVarToInteger(inter::GetNativeArg(st, args, n, 0), 0) + 1);
+        });
+
+        CompileConfig cfg{};
+        cfg.debug_mode = false;
+        cfg.disable_jit[JIT_TCC] = (backend != JIT_TCC);
+        cfg.disable_jit[JIT_GCC] = (backend != JIT_GCC);
+        cfg.disable_jit[JIT_INTERP] = (backend != JIT_INTERP);
+
+        CompileString(s, R"(
+            function invoke_hot(x)
+                local a = hot_target(x)
+                local b = hot_target(x)
+                return a + b
+            end
+        )",
+                      cfg);
+
+        int64_t v = 0;
+        Call(s, backend, "invoke_hot", v, int64_t{5});
+        EXPECT_EQ(v, 12);
+
+        // Overwrite native callback: vm_version bump must invalidate cached native entry.
+        RegisterNativeFunction(s, "hot_target", 1, true, [](State *st, CVar *args, int n) -> CVar {
+            return inter::NativeToFakeluaInt(st, inter::CVarToInteger(inter::GetNativeArg(st, args, n, 0), 0) + 100);
+        });
+        Call(s, backend, "invoke_hot", v, int64_t{5});
+        EXPECT_EQ(v, 210);
+
+        // Shadow native with a Lua function: cached site must switch from native to Lua.
+        CompileString(s, "function hot_target(x) return x * 3 end", cfg);
+        Call(s, backend, "invoke_hot", v, int64_t{5});
+        EXPECT_EQ(v, 30);
+
+        // Redefine Lua function: cached site must pick up the new definition.
+        CompileString(s, "function hot_target(x) return x * 7 end", cfg);
+        Call(s, backend, "invoke_hot", v, int64_t{5});
+        EXPECT_EQ(v, 70);
+    }
+}
+
+TEST(test_native, table_sort_and_xpcall_current_jit_and_cross_backend_closures) {
+    for (auto backend: AllJitTypes()) {
+        SCOPED_TRACE(JitTypeName(backend));
+        FakeluaStateGuard guard;
+        State *s = guard.GetState();
+
+        CompileConfig cfg{};
+        cfg.debug_mode = false;
+        cfg.disable_jit[JIT_TCC] = (backend != JIT_TCC);
+        cfg.disable_jit[JIT_GCC] = (backend != JIT_GCC);
+        cfg.disable_jit[JIT_INTERP] = (backend != JIT_INTERP);
+
+        CompileString(s, R"(
+            function test_sort_and_xpcall()
+                local t = { 5, 1, 4, 2, 3 }
+                table.sort(t, function(a, b) return a > b end)
+                assert(t[1] == 5 and t[2] == 4 and t[3] == 3 and t[4] == 2 and t[5] == 1)
+
+                local sort_ok, sort_err = pcall(function()
+                    table.sort({ 3, 1, 2 }, function(a, b)
+                        error("cmp_boom")
+                    end)
+                end)
+                assert(not sort_ok and string.find(sort_err, "cmp_boom", 1, true) ~= nil)
+
+                local xok, xmsg = xpcall(function()
+                    error("xp_boom")
+                end, function(err)
+                    return "handled:" .. err
+                end)
+                assert(not xok and string.find(xmsg, "handled:", 1, true) == 1 and string.find(xmsg, "xp_boom", 1, true) ~= nil)
+                return 1
+            end
+        )",
+                      cfg);
+
+        int64_t ok = 0;
+        Call(s, backend, "test_sort_and_xpcall", ok);
+        EXPECT_EQ(ok, 1);
+    }
+
+    // Cross-backend safety: a TCC closure passed into GCC table.sort / xpcall must still
+    // run inside a JIT error boundary so throwing inside the TCC closure is caught cleanly.
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileConfig tcc_only{};
+    tcc_only.debug_mode = false;
+    tcc_only.disable_jit[JIT_GCC] = true;
+    tcc_only.disable_jit[JIT_INTERP] = true;
+    CompileString(s, R"(
+        function make_tcc_cmp(should_throw)
+            return function(a, b)
+                if should_throw then
+                    error("tcc_cmp_boom")
+                end
+                return a > b
+            end
+        end
+        function make_tcc_err_handler()
+            return function(err)
+                return "tcc_caught:" .. err
+            end
+        end
+    )",
+                  tcc_only);
+
+    CompileConfig gcc_only{};
+    gcc_only.debug_mode = false;
+    gcc_only.disable_jit[JIT_TCC] = true;
+    gcc_only.disable_jit[JIT_INTERP] = true;
+    RegisterNativeFunction(s, "get_tcc_cmp", 1, false, [](State *st, CVar *args, int n) -> CVar {
+        CVar a0 = inter::GetNativeArg(st, args, n, 0);
+        const VmFunction *fn = st->GetVM().FindFunction("make_tcc_cmp");
+        EXPECT_NE(fn, nullptr);
+        return inter::DispatchCall(st, fn->GetAddr(JIT_TCC), &a0, 1, JIT_TCC);
+    });
+    RegisterNativeFunction(s, "get_tcc_err_handler", 0, false, [](State *st, CVar *, int) -> CVar {
+        const VmFunction *fn = st->GetVM().FindFunction("make_tcc_err_handler");
+        EXPECT_NE(fn, nullptr);
+        return inter::DispatchCall(st, fn->GetAddr(JIT_TCC), nullptr, 0, JIT_TCC);
+    });
+    CompileString(s, R"(
+        function run_gcc_with_tcc_closures()
+            local cmp_ok = get_tcc_cmp(false)
+            local cmp_throw = get_tcc_cmp(true)
+            local err_handler = get_tcc_err_handler()
+
+            local t = { 2, 5, 1, 4, 3 }
+            table.sort(t, cmp_ok)
+            assert(t[1] == 5 and t[5] == 1)
+
+            local sok, serr = pcall(function()
+                table.sort({ 2, 1 }, cmp_throw)
+            end)
+            assert(not sok and string.find(serr, "tcc_cmp_boom", 1, true) ~= nil)
+
+            local xok, xmsg = xpcall(function()
+                error("gcc_origin_boom")
+            end, err_handler)
+            assert(not xok and string.find(xmsg, "tcc_caught:", 1, true) == 1 and string.find(xmsg, "gcc_origin_boom", 1, true) ~= nil)
+            return 1
+        end
+    )",
+                  gcc_only);
+
+    int64_t cross_ok = 0;
+    Call(s, JIT_GCC, "run_gcc_with_tcc_closures", cross_ok);
+    EXPECT_EQ(cross_ok, 1);
+}
