@@ -15,6 +15,80 @@ static inline unsigned char U(char c) {
     return static_cast<unsigned char>(c);
 }
 
+// 字符类成员关系表：kClassTables.cls[i] 是第 i 个类的 256 位位图，info[cl] 把
+// 类名字节（a/c/d/g/l/p/s/u/w/x/z 及大写取反形式）映射到 (类下标+1)<<1 | 取反位。
+// 启动时用与 PUC-Rio 相同的 ctype 判定填表（与此前逐字节调 ctype 的结果一致），
+// 热路径上一次位测试代替 switch + ctype 调用。
+constexpr int kNumClasses = 11;
+
+struct ClassTables {
+    uint64_t cls[kNumClasses][4]{};
+    uint8_t info[256]{};
+};
+
+inline ClassTables BuildClassTables() {
+    ClassTables t;
+    for (int c = 0; c < 256; ++c) {
+        auto set = [&t, c](int idx, bool in) {
+            if (in) t.cls[idx][c >> 6] |= (1ull << (c & 63));
+        };
+        set(0, std::isalpha(c) != 0);
+        set(1, std::iscntrl(c) != 0);
+        set(2, std::isdigit(c) != 0);
+        set(3, std::isgraph(c) != 0);
+        set(4, std::islower(c) != 0);
+        set(5, std::ispunct(c) != 0);
+        set(6, std::isspace(c) != 0);
+        set(7, std::isupper(c) != 0);
+        set(8, std::isalnum(c) != 0);
+        set(9, std::isxdigit(c) != 0);
+        set(10, c == 0);// %z：零字节（Lua 5.1/5.5 保留类）
+    }
+    const char *letters = "acdglpsuwxz";
+    for (int i = 0; i < kNumClasses; ++i) {
+        t.info[U(letters[i])] = static_cast<uint8_t>((i + 1) << 1);
+        t.info[U(static_cast<char>(std::toupper(U(letters[i]))))] = static_cast<uint8_t>(((i + 1) << 1) | 1);
+    }
+    return t;
+}
+
+inline const ClassTables kClassTables = BuildClassTables();
+
+// 字符类（%a/%d/... 大写取反）；非字母类名按字面量匹配（%e 匹配 'e'）。
+static bool MatchClass(int c, int cl) {
+    const uint8_t v = kClassTables.info[cl];
+    if (v == 0) return cl == c;
+    const bool res = (kClassTables.cls[(v >> 1) - 1][c >> 6] >> (c & 63)) & 1ull;
+    return (v & 1) ? !res : res;
+}
+
+// 单字节 item（字面量 / '.' / %类 / [集合]）编译出的 256 位位图：
+// 量词循环逐字节扫描时做一次位测试，不再逐字节重走集合解析与类分派。
+struct ItemBits {
+    uint64_t w[4] = {0, 0, 0, 0};
+
+    bool Test(int c) const {
+        return (w[c >> 6] >> (c & 63)) & 1ull;
+    }
+    void Set(int c) {
+        w[c >> 6] |= (1ull << (c & 63));
+    }
+    void AddClass(uint8_t v) {
+        const uint64_t *bits = kClassTables.cls[(v >> 1) - 1];
+        if (v & 1) {
+            for (int i = 0; i < 4; ++i) w[i] |= ~bits[i];
+        } else {
+            for (int i = 0; i < 4; ++i) w[i] |= bits[i];
+        }
+    }
+    void SetAll() {
+        for (auto &x : w) x = ~0ull;
+    }
+    void Invert() {
+        for (auto &x : w) x = ~x;
+    }
+};
+
 // Lua 5.4 lstrlib.c 模式匹配器的 C++ 移植。所有边界都用显式尾指针表示，
 // subject / pattern 中允许出现内嵌 '\0'。
 //
@@ -51,7 +125,7 @@ private:
     const char *pe_;
     int depth_ = 0;
     int level_ = 0;
-    Capture caps_[kMaxCaptures]{};
+    Capture caps_[kMaxCaptures];// 仅前 level_ 项被写入，读取不越界
 
     [[noreturn]] static void Fail(const std::string &msg) {
         ThrowFakeluaException(msg);
@@ -60,9 +134,20 @@ private:
     // 量词回溯时，一次 suffix 尝试可能开闭/回填捕获；失败后把全部捕获槽与
     // level 恢复到尝试前（end_capture 回填的是 caps_[level-1]，必须一并回滚，
     // 才能在新位置重新回填——与 Lua start/end_capture + max/min_expand 一致）。
+    // 只需拷贝前 snap_level 项：更高的槽位在 level_ 回退后不可达。
     void RestoreCaps(const Capture *snap, int snap_level) {
-        std::memcpy(caps_, snap, sizeof(caps_));
+        if (snap_level > 0) {
+            std::memcpy(caps_, snap, sizeof(Capture) * static_cast<size_t>(snap_level));
+        }
         level_ = snap_level;
+    }
+
+    // 把当前捕获槽的前 level_ 项存入快照（返回项数）。
+    int SaveCaps(Capture *snap) const {
+        if (level_ > 0) {
+            std::memcpy(snap, caps_, sizeof(Capture) * static_cast<size_t>(level_));
+        }
+        return level_;
     }
 
     // 递归匹配主入口：p 指向剩余模式（绝对位置）。
@@ -153,8 +238,7 @@ private:
                 switch (*ep) {
                     case '?': {
                         Capture snap[kMaxCaptures];
-                        const int snap_level = level_;
-                        std::memcpy(snap, caps_, sizeof(caps_));
+                        const int snap_level = SaveCaps(snap);
                         const char *res = Match(s + 1, ep + 1);
                         if (res != nullptr) {
                             --depth_;
@@ -188,14 +272,15 @@ private:
 
     // 贪婪重复：迭代扫描最大重复次数，然后自底向上回溯
     const char *MaxExpand(const char *s, const char *p, const char *ep) {
+        ItemBits bits;
+        CompileItem(p, bits);
         ptrdiff_t i = 0;
-        while (s + i < se_ && SingleMatch(s + i, p)) {
+        while (s + i < se_ && bits.Test(U(s[i]))) {
             i++;
         }
         // 每次失败后都会恢复到进入时的状态，所以快照只需在循环外取一次。
         Capture snap[kMaxCaptures];
-        const int snap_level = level_;
-        std::memcpy(snap, caps_, sizeof(caps_));
+        const int snap_level = SaveCaps(snap);
         while (i >= 0) {
             const char *res = Match(s + i, ep + 1);
             if (res != nullptr) return res;
@@ -207,18 +292,75 @@ private:
 
     // 惰性重复
     const char *MinExpand(const char *s, const char *p, const char *ep) {
+        ItemBits bits;
+        CompileItem(p, bits);
         Capture snap[kMaxCaptures];
-        const int snap_level = level_;
-        std::memcpy(snap, caps_, sizeof(caps_));
+        const int snap_level = SaveCaps(snap);
         for (;;) {
             const char *res = Match(s, ep + 1);
             if (res != nullptr) return res;
             RestoreCaps(snap, snap_level);
-            if (s < se_ && SingleMatch(s, p)) {
+            if (s < se_ && bits.Test(U(*s))) {
                 s++;
             } else {
                 return nullptr;
             }
+        }
+    }
+
+    // 把 p 处的单字节 item 编译成位图。p 一定指向合法 item（ClassEnd 已校验），
+    // 集合解析与 SingleMatchByte 逐字节走查的语义一一对应。
+    void CompileItem(const char *p, ItemBits &out) const {
+        switch (*p) {
+            case '.': {
+                out.SetAll();// '.' 匹配任意字节（含 '\0'）
+                return;
+            }
+            case '%': {
+                const uint8_t v = kClassTables.info[U(p[1])];
+                if (v == 0) {
+                    out.Set(U(p[1]));// 非类名转义：按字面量（%%、%. 等）
+                } else {
+                    out.AddClass(v);
+                }
+                return;
+            }
+            case '[': {
+                bool sig = true;
+                const char *q = p + 1;
+                if (q < pe_ && *q == '^') {
+                    sig = false;
+                    ++q;
+                }
+                // do-while 入口与 SingleMatchByte 一致：紧跟 '[' 或 '[^' 的 ']'
+                // 先被当成普通成员。
+                do {
+                    if (*q == '%') {
+                        const uint8_t v = kClassTables.info[U(q[1])];
+                        if (v == 0) {
+                            out.Set(U(q[1]));
+                        } else {
+                            out.AddClass(v);
+                        }
+                        q += 2;
+                    } else {
+                        const unsigned char lo = U(*q);
+                        if (q + 2 < pe_ && q[1] == '-' && q[2] != ']') {
+                            const unsigned char hi = U(q[2]);
+                            for (unsigned b = lo; b <= hi; ++b) out.Set(static_cast<int>(b));
+                            q += 3;
+                        } else {
+                            out.Set(lo);
+                            q += 1;
+                        }
+                    }
+                } while (q < pe_ && *q != ']');
+                if (!sig) out.Invert();
+                return;
+            }
+            default:
+                out.Set(U(*p));
+                return;
         }
     }
 
@@ -279,49 +421,6 @@ private:
             ++q;
         }
         return nullptr;
-    }
-
-    // 字符类（%a/%d/... 大写取反）；非字母类名按字面量匹配（%e 匹配 'e'）。
-    static bool MatchClass(int c, int cl) {
-        bool res;
-        switch (std::tolower(cl)) {
-            case 'a':
-                res = std::isalpha(c) != 0;
-                break;
-            case 'c':
-                res = std::iscntrl(c) != 0;
-                break;
-            case 'd':
-                res = std::isdigit(c) != 0;
-                break;
-            case 'g':
-                res = std::isgraph(c) != 0;
-                break;
-            case 'l':
-                res = std::islower(c) != 0;
-                break;
-            case 'p':
-                res = std::ispunct(c) != 0;
-                break;
-            case 's':
-                res = std::isspace(c) != 0;
-                break;
-            case 'u':
-                res = std::isupper(c) != 0;
-                break;
-            case 'w':
-                res = std::isalnum(c) != 0;
-                break;
-            case 'x':
-                res = std::isxdigit(c) != 0;
-                break;
-            case 'z':
-                res = (c == 0);
-                break;// Lua 5.1/5.5 保留类：零字节
-            default:
-                return cl == c;
-        }
-        return std::islower(cl) ? res : !res;
     }
 
     bool SingleMatchByte(int c, const char *p) const {
@@ -400,6 +499,28 @@ private:
     }
 };
 
+// 模式开头「位置固定且必须出现」的字面量前缀长度：前缀里每个字节都是消耗恰好
+// 一个字节的字面量 item（不是 %/. /[/( )、不是结尾的 $ 锚点），且没有允许零次
+// 的量词（* ? -）跟在后面。任何匹配的起始位置必然以这个前缀开头，搜索时可以用
+// memchr 直接跳到候选位置，不必逐字节进匹配器（PUC-Rio 对纯文本查找也是 memchr）。
+// 模式开头的 * + ? - 前面没有 item，是字面量字符（与 lstrlib.c 一致）。
+size_t LiteralPrefixLen(const char *pat, size_t plen) {
+    size_t n = 0;
+    for (size_t i = 0; i < plen; ++i) {
+        const char c = pat[i];
+        if (c == '%' || c == '.' || c == '[' || c == '(' || c == ')') break;
+        if (c == '$' && i + 1 == plen) break;// 结尾锚点
+        if (i > 0 && (c == '*' || c == '+' || c == '?' || c == '-')) {
+            // 量词作用在前一个字面量上：'+' 时前字节仍至少出现一次（但其后内容
+            // 位置不再固定），其余量词允许前字节出现零次，前缀都不含它。
+            if (c != '+') --n;
+            break;
+        }
+        n = i + 1;
+    }
+    return n;
+}
+
 }// namespace
 
 bool MatchAt(const char *src, size_t slen, const char *pat, size_t plen, size_t start, MatchResult &out, bool leading_caret_is_anchor) {
@@ -409,6 +530,16 @@ bool MatchAt(const char *src, size_t slen, const char *pat, size_t plen, size_t 
     if (leading_caret_is_anchor && plen > 0 && pat[0] == '^') {
         ++p;
         --use_len;
+    }
+    // 纯字面量模式（gmatch/gsub 逐位调用的常见情形）：一次 memcmp 判定，
+    // 不构造匹配器；结果与逐字节走匹配器一致（每个字节都是单字节字面量 item）。
+    if (use_len > 0 && LiteralPrefixLen(p, use_len) == use_len) {
+        if (start > slen || slen - start < use_len) return false;
+        if (std::memcmp(src + start, p, use_len) != 0) return false;
+        out.begin = src + start;
+        out.end = src + start + use_len;
+        out.level = 0;
+        return true;
     }
     PatternMatcher ms(src, slen, p, use_len);
     return ms.RunAt(start, out);
@@ -428,8 +559,32 @@ bool Search(const char *src, size_t slen, const char *pat, size_t plen, size_t s
     if (anchored) {
         return ms.RunAt(start, out);
     }
-    for (size_t pos = start; pos <= slen; ++pos) {
-        if (ms.RunAt(pos, out)) return true;
+    const size_t litlen = LiteralPrefixLen(p, use_len);
+    if (litlen == 0) {
+        for (size_t pos = start; pos <= slen; ++pos) {
+            if (ms.RunAt(pos, out)) return true;
+        }
+        return false;
+    }
+    // 有字面量前缀：匹配必非空且以前缀开头，候选起点必须放得下整个前缀；
+    // 用 memchr 跳到下一个候选位置，前缀其余字节用 memcmp 过滤后再进匹配器。
+    if (slen - start < litlen) return false;
+    const char *const last = src + (slen - litlen);
+    const char *cur = src + start;
+    while (cur <= last) {
+        const void *hit = std::memchr(cur, p[0], static_cast<size_t>(last + 1 - cur));
+        if (hit == nullptr) return false;
+        const char *cand = static_cast<const char *>(hit);
+        cur = cand + 1;
+        if (litlen > 1 && std::memcmp(cand + 1, p + 1, litlen - 1) != 0) continue;
+        if (litlen == use_len) {
+            // 纯字面量模式：前缀即整个匹配。
+            out.begin = cand;
+            out.end = cand + use_len;
+            out.level = 0;
+            return true;
+        }
+        if (ms.RunAt(static_cast<size_t>(cand - src), out)) return true;
     }
     return false;
 }

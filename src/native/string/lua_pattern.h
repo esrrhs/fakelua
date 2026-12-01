@@ -20,16 +20,18 @@ inline constexpr int kMaxCaptures = 32;
 inline constexpr ptrdiff_t kCapUnfinished = -1;
 inline constexpr ptrdiff_t kCapPosition = -2;
 
+// 成员不带默认初始化：匹配引擎在热路径上按位置逐个构造 MatchResult / 捕获快照，
+// 只有匹配成功时才写出前 level 项，调用方也只在成功后读取前 level 项。
 struct Capture {
-    const char *init = nullptr;// 捕获起点（绝对指针；位置捕获也用它定位）
-    ptrdiff_t len = 0;         // >=0：字节长度；否则为 kCap* 哨兵
+    const char *init;// 捕获起点（绝对指针；位置捕获也用它定位）
+    ptrdiff_t len;   // >=0：字节长度；否则为 kCap* 哨兵
 };
 
 struct MatchResult {
     const char *begin = nullptr;
     const char *end = nullptr;// 尾后指针（零宽匹配时 end == begin）
     int level = 0;            // 显式捕获个数
-    Capture caps[kMaxCaptures]{};
+    Capture caps[kMaxCaptures];// 仅前 level 项有效
 };
 
 // 在 src[start..slen) 的起点处做锚定匹配（Lua 的 string.match 语义）。
