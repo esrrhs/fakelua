@@ -18,7 +18,7 @@ Detailed API reference for all built-in native libraries. Each module lives in i
 | utf8 | `utf8/` | UTF-8 encoding/decoding: `char`, `codepoint`, `codes`, `len`, `offset` |
 | io | `io/` | File I/O: open, close, read, write, seek, popen, standard streams |
 | net | `net/` | TCP/UDP networking: server/client with framed protocols, custom parsers, async event dispatch |
-| http | `http/` | HTTP/1.1 client and server (Boost.Beast), driven by `runtime.tick()` |
+| http | `http/` | HTTP/1.1 client and server (libevent), driven by `runtime.tick()` |
 | url | `url/` | URL parse/format and percent-encoding (Boost.URL) |
 | timer | `timer/` | Timers: one-shot, periodic heartbeat, driven by `runtime.tick()` |
 | runtime | `runtime/` | Unified event loop pump: `runtime.tick()` drives every module that needs periodic progress |
@@ -29,12 +29,17 @@ Detailed API reference for all built-in native libraries. Each module lives in i
 | crypto | `crypto/` | Cryptography: MD5/SHA1/SHA256, hex/base64, UUID, CRC-32, xxHash-64, AES/RC4/Blowfish/DES/3DES |
 | csv | `csv/` | CSV decode/encode |
 | json | `json/` | JSON encode/decode |
+| yaml | `yaml/` | YAML decode/encode (yaml-cpp) |
+| toml | `toml/` | TOML decode/encode (toml++) |
+| xml | `xml/` | XML decode/encode (pugixml) |
+| ini | `ini/` | INI decode/encode (inih) |
 | mysql | `mysql/` | Async MySQL client: direct connect + connection pool |
-| redis | `redis/` | Async Redis client (Boost.Redis) |
+| redis | `redis/` | Async Redis client (hiredis + libevent) |
 | sqlite | `sqlite/` | SQLite3 wrapper: exec, prepared statements, synchronous |
-| process | `process/` | Subprocess spawn (Boost.Process v2); does not replace `os.execute` |
+| process | `process/` | Subprocess spawn (POSIX `fork`/`execve`, Win32 `CreateProcessW`); does not replace `os.execute` |
 | serialize | `serialize/` | Binary serialization with zigzag+varint encoding and string deduplication |
 | protobuf | `protobuf/` | Runtime .proto parsing, standard protobuf3 wire encode/decode |
+| log | `log/` | Per-State logging: `trace`, `debug`, `info`, `warn`, `error`, `critical`, `set_level`, `set_file` |
 | object | `object/` | NativeObject Lua-side API: group management, object creation/lookup |
 
 ---
@@ -56,8 +61,8 @@ needed. Concretely:
   registry are all per-`State`, so nothing registered in one `State` leaks into another;
 - Reusable scratch buffers belong to whatever they serve: the linear staging areas used when
   unpacking live on the `CircularBuffer` (`HeaderScratch` / `PayloadScratch`). WebSocket
-  uses Boost.Beast, which owns handshake and masking on the connection. Random number
-  generators that are only hit occasionally (temp file names) are plain locals.
+  runs on libevent (`bufferevent`), with handshake and frame masking owned per connection.
+  Random number generators that are only hit occasionally (temp file names) are plain locals.
 
 The JIT error boundary chain (`jit_error_boundary.h`) lives on `State` too: the top of the chain
 is `State::GetJitErrorBoundary()`, while the boundary objects themselves sit on the C++ stack.
@@ -130,11 +135,11 @@ There are no `thread_local` variables left.
 | `math.ult(x, y)` | 2 | Unsigned less-than comparison |
 | `math.random(...)` | vararg | Random number: 0-arg [0,1), 1-arg [1,u], 2-arg [l,u] |
 | `math.randomseed(...)` | vararg | Seed the RNG |
-| `math.erf(x)` | 1 | Error function (Boost.Math) |
+| `math.erf(x)` | 1 | Error function |
 | `math.erfc(x)` | 1 | Complementary error function |
 | `math.gamma(x)` | 1 | Gamma function Γ(x) |
 | `math.lgamma(x)` | 1 | Log-gamma ln Γ(x) |
-| `math.clamp(x, lo, hi)` | 3 | Clamp `x` to `[lo, hi]` (Boost.Algorithm; all-integer args stay integer) |
+| `math.clamp(x, lo, hi)` | 3 | Clamp `x` to `[lo, hi]` (all-integer args stay integer) |
 
 **Constants:** `math.pi`, `math.huge`, `math.maxinteger`, `math.mininteger`
 
@@ -301,7 +306,7 @@ On Windows, `io.open` / `loadfile` / `dofile` / `os.getenv` / `os.tmpname` / Boo
 | `line` | Newline delimited, auto-stripped |
 | `fixed` | Fixed-length (requires `fixed_len = N`) |
 | `raw` | Raw passthrough |
-| `websocket` / `ws` | RFC 6455 WebSocket (text frames, Boost.Beast) |
+| `websocket` / `ws` | RFC 6455 WebSocket (text frames, libevent) |
 
 **Custom parser:** `parser = "Package.func"` (Lua) or `custom_parser_fn`/`custom_encoder_fn` (C++ `NetConfig`)
 
@@ -333,7 +338,7 @@ On Windows, `io.open` / `loadfile` / `dofile` / `os.getenv` / `os.tmpname` / Boo
 
 **File:** `http/native_http.h` · **Registration:** `RegisterHttpLibraryApi`
 
-HTTP/1.1 client and server on Boost.Beast, sharing the per-State Asio `io_context`. URLs are parsed with Boost.URL. `https://` uses TLS (OpenSSL); `http.get`/`http.post` verify the certificate by default. Drive completions with `runtime.tick()`.
+HTTP/1.1 client and server on libevent (`bufferevent`), sharing the per-State libevent `event_base`. URLs are parsed with Boost.URL. `https://` uses TLS (OpenSSL); `http.get`/`http.post` verify the certificate by default. Drive completions with `runtime.tick()`.
 
 **`http.request` config:** `{method, url, headers, body, timeout_ms, version, tls_verify, tls_ca}`
 
@@ -579,6 +584,67 @@ Boost.Container-backed structures stored on a NativeObject (C++ heap). They surv
 
 ---
 
+## YAML
+
+**File:** `yaml/native_yaml.h` · **Registration:** `RegisterYamlLibraryApi`
+
+Backed by [yaml-cpp](https://github.com/jbeder/yaml-cpp). Scalar type inference covers integers, floats, booleans (`true`/`false`/`yes`/`no`/`on`/`off` and case variants), `null`/`~`, strings, sequences (arrays), and mappings (tables).
+
+| Function | Args | Description |
+|----------|------|-------------|
+| `yaml.decode(str)` | 1 | YAML string → Lua value |
+| `yaml.encode(value)` | 1 | Lua value → YAML string |
+
+---
+
+## TOML
+
+**File:** `toml/native_toml.h` · **Registration:** `RegisterTomlLibraryApi`
+
+Backed by [toml++](https://github.com/marzer/tomlplusplus) (header-only). Supports TOML strings, integers, floats, booleans, dates/times, arrays, and tables.
+
+| Function | Args | Description |
+|----------|------|-------------|
+| `toml.decode(str)` | 1 | TOML string → Lua value |
+| `toml.encode(value)` | 1 | Lua value → TOML string (top-level value must be a table) |
+
+---
+
+## XML
+
+**File:** `xml/native_xml.h` · **Registration:** `RegisterXmlLibraryApi`
+
+Backed by [pugixml](https://github.com/zeux/pugixml).
+
+**Decoding conventions:**
+- Element node → table
+- Attributes → `table["_attr_<name>"] = value`
+- Text content → `table["_text"] = value`
+- Child elements grouped by tag name; repeated siblings with the same tag → array
+- Plain text node → string directly
+
+| Function | Args | Description |
+|----------|------|-------------|
+| `xml.decode(str)` | 1 | XML string → Lua value (root element table) |
+| `xml.encode(value)` | 1 | Lua value → XML string |
+
+---
+
+## INI
+
+**File:** `ini/native_ini.h` · **Registration:** `RegisterIniLibraryApi`
+
+Backed by [inih](https://github.com/benhoyt/inih).
+
+**Layout:** `ini.decode` returns `table[section][key] = value` with automatic number/boolean/null/string type inference. `ini.encode` treats each top-level subtable as a `[section]`.
+
+| Function | Args | Description |
+|----------|------|-------------|
+| `ini.decode(str)` | 1 | INI string → Lua value |
+| `ini.encode(value)` | 1 | Lua value → INI string (top-level table of section subtables) |
+
+---
+
 ## MySQL
 
 **Files:** `mysql/native_mysql.h`, `mysql/native_mysql_pool.h` · **Registration:** `RegisterMysqlLibraryApi`, `RegisterMysqlPoolApi`
@@ -655,7 +721,7 @@ number (0/1); convert as needed.
 
 **File:** `redis/native_redis.h` · **Registration:** `RegisterRedisLibraryApi`
 
-Async client on Boost.Redis. Reconnect and health-checks are off so a failed connect completes once. Drive with `runtime.tick()`.
+Async client on hiredis with the libevent adapter (sharing the per-State `event_base`). Reconnect and health-checks are off so a failed connect completes once. Drive with `runtime.tick()`.
 
 **`redis.connect` config:** `{host, port, user, password, db, timeout_ms}`
 
@@ -697,7 +763,7 @@ Connect does not send `HELLO 3`, so Redis 4+ works; AUTH/SELECT are issued when 
 
 **File:** `process/native_process.h` · **Registration:** `RegisterProcessLibraryApi`
 
-Boost.Process v2. This does **not** replace `os.execute` (that still returns Lua's `(status, how, code)` triple).
+Implemented with POSIX `fork`/`execve`/`waitpid` (and Win32 `CreateProcessW` on Windows). This does **not** replace `os.execute` (that still returns Lua's `(status, how, code)` triple).
 
 | Function | Args | Description |
 |----------|------|-------------|
@@ -741,6 +807,25 @@ Boost.Process v2. This does **not** replace `os.execute` (that still returns Lua
 **Supported proto3 features:** message (nested), enum, map\<K,V\>, oneof, repeated (packed by default), optional (explicit presence), all 18 scalar types, import (multi-file).
 
 **Wire format:** tag = field_number << 3 | wire_type; varint for integers (zigzag for sint); little-endian memcpy for floats; length-prefixed string/bytes/message; packed repeated scalars by default.
+
+---
+
+## Log
+
+**File:** `log/native_log.h` · **Registration:** `RegisterLogLibraryApi`
+
+Per-`State` structured logging tagged as `"script"`. Multiple arguments are tab-separated (like `print`). Level values follow `LogLevel`: `0` Trace, `1` Debug, `2` Info, `3` Warn, `4` Error, `5` Critical.
+
+| Function | Args | Description |
+|----------|------|-------------|
+| `log.trace(msg, ...)` | vararg (≥1) | Log at Trace level |
+| `log.debug(msg, ...)` | vararg (≥1) | Log at Debug level |
+| `log.info(msg, ...)` | vararg (≥1) | Log at Info level |
+| `log.warn(msg, ...)` | vararg (≥1) | Log at Warn level |
+| `log.error(msg, ...)` | vararg (≥1) | Log at Error level |
+| `log.critical(msg, ...)` | vararg (≥1) | Log at Critical level |
+| `log.set_level(level)` | 1 | Set minimum log level for this `State` (integer `0`–`5`) |
+| `log.set_file(path)` | 1 | Set rotating log file path for this `State` (empty string disables file output, console only) |
 
 ---
 

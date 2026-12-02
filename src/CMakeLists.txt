@@ -484,7 +484,7 @@ endforeach ()
 set(BOOST_CHARCONV_NO_QUADMATH ON)
 # BOOST_INCLUDE_LIBRARIES 必须在 CPMAddPackage 之前 set：CPM OPTIONS 用 foreach(${OPTIONS})
 # 展开，分号会被拆成多个参数。
-set(BOOST_INCLUDE_LIBRARIES system charconv json regex stacktrace url uuid crc endian algorithm container filesystem serialization nowide hash2)
+set(BOOST_INCLUDE_LIBRARIES system charconv json stacktrace url uuid crc endian algorithm container filesystem serialization nowide hash2)
 CPMAddPackage(
     NAME boost
     GITHUB_REPOSITORY boostorg/boost
@@ -529,7 +529,6 @@ include_directories(${BOOST_SOURCE_DIR}/libs/system/include)
 include_directories(${BOOST_SOURCE_DIR}/libs/assert/include)
 include_directories(${BOOST_SOURCE_DIR}/libs/charconv/include)
 include_directories(${BOOST_SOURCE_DIR}/libs/json/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/regex/include)
 include_directories(${BOOST_SOURCE_DIR}/libs/stacktrace/include)
 include_directories(${BOOST_SOURCE_DIR}/libs/url/include)
 include_directories(${BOOST_SOURCE_DIR}/libs/uuid/include)
@@ -579,7 +578,7 @@ include_directories(${BOOST_SOURCE_DIR}/libs/pool/include)
 include_directories(${BOOST_SOURCE_DIR}/libs/array/include)
 
 # boost_charconv / boost_system / boost_json are compiled; other Boost libs are headers.
-set(TARGET_LIB ${TARGET_LIB} OpenSSL::SSL OpenSSL::Crypto Threads::Threads event_core event_extra event_openssl hiredis ${FAKELUA_MYSQLCLIENT_LIB} boost_charconv boost_system boost_json Boost::regex Boost::stacktrace Boost::url Boost::uuid Boost::crc Boost::endian Boost::algorithm Boost::container Boost::filesystem Boost::serialization Boost::nowide Boost::hash2)
+set(TARGET_LIB ${TARGET_LIB} OpenSSL::SSL OpenSSL::Crypto Threads::Threads event_core event_extra event_openssl hiredis ${FAKELUA_MYSQLCLIENT_LIB} boost_charconv boost_system boost_json Boost::stacktrace Boost::url Boost::uuid Boost::crc Boost::endian Boost::algorithm Boost::container Boost::filesystem Boost::serialization Boost::nowide Boost::hash2)
 if (WIN32)
     set(TARGET_LIB ${TARGET_LIB} crypt32 bcrypt ws2_32)
 endif()

@@ -1153,7 +1153,7 @@ static void BM_FakeLua_Vector3_INTERP(benchmark::State &state) {
 static void BM_CPP_FloatPoly(benchmark::State &state) {
     const int64_t n = state.range(0);
     for ([[maybe_unused]] auto _: state) {
-        const double ret = CppFloatPoly(n);
+        double ret = CppFloatPoly(n);
         benchmark::DoNotOptimize(ret);
     }
 }
@@ -1161,7 +1161,7 @@ static void BM_CPP_FloatPoly(benchmark::State &state) {
 static void BM_Lua_FloatPoly(benchmark::State &state) {
     const int64_t n = state.range(0);
     for ([[maybe_unused]] auto _: state) {
-        const double ret = CallLuaDouble(g_ctx.lua, "bench_float_poly", n);
+        double ret = CallLuaDouble(g_ctx.lua, "bench_float_poly", n);
         benchmark::DoNotOptimize(ret);
     }
 }

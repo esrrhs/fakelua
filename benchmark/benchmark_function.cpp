@@ -44,13 +44,14 @@ constexpr const char *kMultiReturnScript = R"(
 function bench_multi_return(n)
     local total = 0
     for i = 1, n do
-        total = total + inner_multi(i)
+        local a, b, c = inner_multi(i)
+        total = total + a + b + c
     end
     return total
 end
 
 function inner_multi(x)
-    return x + (x * 2) + (x * 3)
+    return x, x * 2, x * 3
 end
 )";
 

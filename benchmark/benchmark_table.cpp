@@ -44,11 +44,7 @@ end
 
 constexpr const char *kTablePackScript = R"(
 function bench_table_pack(n)
-    local t = {}
-    for i = 1, 10 do
-        t[i] = i
-    end
-    t.n = 10
+    local t = table.pack(n, 2, 3, 4, 5, 6, 7, 8, 9, 10)
     return t.n
 end
 )";
