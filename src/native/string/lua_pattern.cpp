@@ -70,9 +70,11 @@ struct ItemBits {
     bool Test(int c) const {
         return (w[c >> 6] >> (c & 63)) & 1ull;
     }
+
     void Set(int c) {
         w[c >> 6] |= (1ull << (c & 63));
     }
+
     void AddClass(uint8_t v) {
         const uint64_t *bits = kClassTables.cls[(v >> 1) - 1];
         if (v & 1) {
@@ -81,11 +83,13 @@ struct ItemBits {
             for (int i = 0; i < 4; ++i) w[i] |= bits[i];
         }
     }
+
     void SetAll() {
-        for (auto &x : w) x = ~0ull;
+        for (auto &x: w) x = ~0ull;
     }
+
     void Invert() {
-        for (auto &x : w) x = ~x;
+        for (auto &x: w) x = ~x;
     }
 };
 
@@ -115,6 +119,28 @@ public:
         for (int i = 0; i < level_; ++i) {
             out.caps[i] = caps_[i];
         }
+        return true;
+    }
+
+    // 无字面量前缀时，若第一个必选 item 是单字节字符类/集合/'.'（可先跳过前导捕获），
+    // 编译出首字节位图供 Search 前置快扫。%b / %f / 反向引用、可选量词、结尾 '$'
+    // 不能保证「匹配起点必是该字节」，返回 false。
+    bool TryLeadingRequiredClass(const char *scan_p, ItemBits &bits) const {
+        if (scan_p >= pe_) return false;
+        const char c = *scan_p;
+        if (c == '%') {
+            if (scan_p + 1 < pe_) {
+                const char c1 = scan_p[1];
+                if (c1 == 'b' || c1 == 'f' || std::isdigit(U(c1))) return false;
+            }
+        } else if (c == '(' || c == ')') {
+            return false;
+        } else if (c == '$' && scan_p + 1 == pe_) {
+            return false;
+        }
+        const char *ep = ClassEnd(scan_p);
+        if (ep < pe_ && (*ep == '*' || *ep == '?' || *ep == '-')) return false;
+        CompileItem(scan_p, bits);
         return true;
     }
 
@@ -499,6 +525,19 @@ private:
     }
 };
 
+// 跳过模式开头不消耗字节的捕获括号，含位置捕获 '()'。
+const char *SkipLeadingCaptures(const char *pat, const char *pe) {
+    const char *p = pat;
+    while (p < pe && *p == '(') {
+        if (p + 1 < pe && p[1] == ')') {
+            p += 2;
+        } else {
+            ++p;
+        }
+    }
+    return p;
+}
+
 // 模式开头「位置固定且必须出现」的字面量前缀长度：前缀里每个字节都是消耗恰好
 // 一个字节的字面量 item（不是 %/. /[/( )、不是结尾的 $ 锚点），且没有允许零次
 // 的量词（* ? -）跟在后面。任何匹配的起始位置必然以这个前缀开头，搜索时可以用
@@ -545,11 +584,34 @@ bool MatchAt(const char *src, size_t slen, const char *pat, size_t plen, size_t 
     return ms.RunAt(start, out);
 }
 
-bool Search(const char *src, size_t slen, const char *pat, size_t plen, size_t start, MatchResult &out) {
+static bool SearchWithLiteralPrefix(const char *src, size_t slen, const char *p, size_t use_len, const char *lit, size_t litlen, size_t start, PatternMatcher &ms, MatchResult &out) {
+    if (slen - start < litlen) return false;
+    const char *const last = src + (slen - litlen);
+    const char *cur = src + start;
+    const bool pure_literal = (lit == p && litlen == use_len);
+    while (cur <= last) {
+        const void *hit = std::memchr(cur, lit[0], static_cast<size_t>(last + 1 - cur));
+        if (hit == nullptr) return false;
+        const char *cand = static_cast<const char *>(hit);
+        cur = cand + 1;
+        if (litlen > 1 && std::memcmp(cand + 1, lit + 1, litlen - 1) != 0) continue;
+        if (pure_literal) {
+            // 纯字面量模式：前缀即整个匹配（且没有被跳过的前导捕获）。
+            out.begin = cand;
+            out.end = cand + use_len;
+            out.level = 0;
+            return true;
+        }
+        if (ms.RunAt(static_cast<size_t>(cand - src), out)) return true;
+    }
+    return false;
+}
+
+bool Search(const char *src, size_t slen, const char *pat, size_t plen, size_t start, MatchResult &out, bool leading_caret_is_anchor) {
     const char *p = pat;
     size_t use_len = plen;
     bool anchored = false;
-    if (plen > 0 && pat[0] == '^') {
+    if (leading_caret_is_anchor && plen > 0 && pat[0] == '^') {
         anchored = true;
         ++p;
         --use_len;
@@ -560,31 +622,29 @@ bool Search(const char *src, size_t slen, const char *pat, size_t plen, size_t s
         return ms.RunAt(start, out);
     }
     const size_t litlen = LiteralPrefixLen(p, use_len);
-    if (litlen == 0) {
-        for (size_t pos = start; pos <= slen; ++pos) {
-            if (ms.RunAt(pos, out)) return true;
+    if (litlen > 0) {
+        // 有字面量前缀：匹配必非空且以前缀开头，候选起点必须放得下整个前缀；
+        // 用 memchr 跳到下一个候选位置，前缀其余字节用 memcmp 过滤后再进匹配器。
+        return SearchWithLiteralPrefix(src, slen, p, use_len, p, litlen, start, ms, out);
+    }
+    // 无字面量前缀：跳过前导捕获后再看是否有字面量前缀（如 "(ab)c"）或必选字符类/集合
+    // （如 "[0-9]+"、"%d+"、"%w+"、"(%d+)"），用 memchr / 位图快扫避免非匹配字节进入 RunAt。
+    const char *scan_p = SkipLeadingCaptures(p, p + use_len);
+    const size_t scan_len = static_cast<size_t>((p + use_len) - scan_p);
+    const size_t scan_lit = LiteralPrefixLen(scan_p, scan_len);
+    if (scan_lit > 0) {
+        return SearchWithLiteralPrefix(src, slen, p, use_len, scan_p, scan_lit, start, ms, out);
+    }
+    ItemBits bits;
+    if (ms.TryLeadingRequiredClass(scan_p, bits)) {
+        // 首字节必选且消耗一个字节，尾后位置不必试。
+        for (size_t pos = start; pos < slen; ++pos) {
+            if (bits.Test(U(src[pos])) && ms.RunAt(pos, out)) return true;
         }
         return false;
     }
-    // 有字面量前缀：匹配必非空且以前缀开头，候选起点必须放得下整个前缀；
-    // 用 memchr 跳到下一个候选位置，前缀其余字节用 memcmp 过滤后再进匹配器。
-    if (slen - start < litlen) return false;
-    const char *const last = src + (slen - litlen);
-    const char *cur = src + start;
-    while (cur <= last) {
-        const void *hit = std::memchr(cur, p[0], static_cast<size_t>(last + 1 - cur));
-        if (hit == nullptr) return false;
-        const char *cand = static_cast<const char *>(hit);
-        cur = cand + 1;
-        if (litlen > 1 && std::memcmp(cand + 1, p + 1, litlen - 1) != 0) continue;
-        if (litlen == use_len) {
-            // 纯字面量模式：前缀即整个匹配。
-            out.begin = cand;
-            out.end = cand + use_len;
-            out.level = 0;
-            return true;
-        }
-        if (ms.RunAt(static_cast<size_t>(cand - src), out)) return true;
+    for (size_t pos = start; pos <= slen; ++pos) {
+        if (ms.RunAt(pos, out)) return true;
     }
     return false;
 }

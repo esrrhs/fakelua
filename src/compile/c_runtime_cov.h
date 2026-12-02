@@ -405,6 +405,7 @@ static inline int FlDoubleFitsInt64(double d, int64_t *out) {
 extern "C" {
 #endif
 extern void *FakeluaAlloc(State *s, size_t size, bool is_const);
+
 typedef struct FlCallCache {
     uint64_t version;
     void *target;
@@ -416,12 +417,17 @@ typedef struct FlCallCache {
 extern void FakeluaThrowError(State *s, const char *msg);
 extern void FakeluaThrowSpec(State *s, const char *msg, const char *spec_name, const char *spec_file, int spec_line);
 #ifndef FL_SPEC_NAME
-#define FL_SPEC_NAME ((const char *)0)
-#define FL_SPEC_FILE ((const char *)0)
+#define FL_SPEC_NAME ((const char *) 0)
+#define FL_SPEC_FILE ((const char *) 0)
 #define FL_SPEC_LINE 0
 #endif
 #ifndef FAKELUA_JIT_TYPE
 #define FAKELUA_JIT_TYPE 0
+#endif
+#if FAKELUA_JIT_TYPE == 0
+extern void FlHostStringLower(char *dst, const char *src, int len);
+extern void FlHostStringUpper(char *dst, const char *src, int len);
+extern void FlHostStringReverse(char *dst, const char *src, int len);
 #endif
 /* JIT_TCC == 0。TCC 代码页没有 .eh_frame，调用时写 Lua 帧。GCC 不写，抛错分支带上函数名。 */
 #if FAKELUA_JIT_TYPE == 0
@@ -431,10 +437,10 @@ extern void FakeluaThrowSpec(State *s, const char *msg, const char *spec_name, c
 #endif
 #define FL_RAISE(s, msg)                                                                                                                                                                               \
     do {                                                                                                                                                                                               \
-        if (!FL_SPEC_TRACK_FRAME && (FL_SPEC_NAME) != (const char *)0) {                                                                                                                               \
+        if (!FL_SPEC_TRACK_FRAME && (FL_SPEC_NAME) != (const char *) 0) {                                                                                                                              \
             FakeluaThrowSpec((s), (msg), (FL_SPEC_NAME), (FL_SPEC_FILE), (FL_SPEC_LINE));                                                                                                              \
         } else {                                                                                                                                                                                       \
-            FakeluaThrowError((s), (msg));                                                                                                                                                         \
+            FakeluaThrowError((s), (msg));                                                                                                                                                             \
         }                                                                                                                                                                                              \
     } while (0)
 // static inline 运行时辅助函数在 Section::Headers 先于函数体预处理，直接写 FL_SPEC_NAME 只能拿到空指针。
@@ -471,6 +477,7 @@ typedef struct FlLuaFnMap {
     int line;
     int dispatcher;
 } FlLuaFnMap;
+
 extern void FakeluaRegisterFnMap(State *s, const void *owner, const FlLuaFnMap *map, int count, const char *file);
 extern CVar FakeluaCallByName(State *s, int jit_type, const char *name, int arg_num, ...);
 extern CVar FakeluaCallByNameCached(State *s, int jit_type, const char *name, FlCallCache *cache, int arg_num, ...);
@@ -515,6 +522,7 @@ typedef struct FlLuaFrame {
     int line;
     const char *func;
 } FlLuaFrame;
+
 #define FL_LUA_STACK_MAX 256
 static FlLuaFrame *fl_lua_frames = 0;
 static int *fl_lua_depth = 0;
@@ -907,6 +915,7 @@ static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var
 #undef FCARG_31
 #undef FCARG_32
 }
+
 #define FlCallClosure(...) FlCallClosureFn(FL_HINT_ARGS_HEAD __VA_ARGS__)
 
 static inline CVar FlCallClosure0Fn(State *state, CVar cl_var FL_HINT_PARAMS) {
@@ -922,6 +931,7 @@ static inline CVar FlCallClosure0Fn(State *state, CVar cl_var FL_HINT_PARAMS) {
     }
     return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 0);
 }
+
 #define FlCallClosure0(...) FlCallClosure0Fn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline CVar FlCallClosure1Fn(State *state, CVar cl_var, CVar a0 FL_HINT_PARAMS) {
@@ -937,13 +947,15 @@ static inline CVar FlCallClosure1Fn(State *state, CVar cl_var, CVar a0 FL_HINT_P
     }
     return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 1, a0);
 }
+
 #define FlCallClosure1(...) FlCallClosure1Fn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline CVar FlCallClosure2Fn(State *state, CVar cl_var, CVar a0, CVar a1 FL_HINT_PARAMS) {
     if (LIKELY(cl_var.type_ == VAR_CLOSURE)) {
         VarClosure *cl = cl_var.data_.cl;
         void *addr = cl->func_ptr;
-        if (LIKELY(addr != NULL && !cl->is_vararg && cl->expected_arg_count == 2 && a0.type_ != VAR_MULTI && a1.type_ != VAR_MULTI && cl->code_str == ((FAKELUA_JIT_TYPE == 1) ? (const char *) 2 : (const char *) 0))) {
+        if (LIKELY(addr != NULL && !cl->is_vararg && cl->expected_arg_count == 2 && a0.type_ != VAR_MULTI && a1.type_ != VAR_MULTI &&
+                   cl->code_str == ((FAKELUA_JIT_TYPE == 1) ? (const char *) 2 : (const char *) 0))) {
             FlLuaLoc __fl_saved_loc = *fl_active_loc;
             CVar __fl_ret = ((CVar (*)(VarClosure *, CVar, CVar))(addr))(cl, a0, a1);
             *fl_active_loc = __fl_saved_loc;
@@ -952,13 +964,15 @@ static inline CVar FlCallClosure2Fn(State *state, CVar cl_var, CVar a0, CVar a1 
     }
     return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 2, a0, a1);
 }
+
 #define FlCallClosure2(...) FlCallClosure2Fn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline CVar FlCallClosure3Fn(State *state, CVar cl_var, CVar a0, CVar a1, CVar a2 FL_HINT_PARAMS) {
     if (LIKELY(cl_var.type_ == VAR_CLOSURE)) {
         VarClosure *cl = cl_var.data_.cl;
         void *addr = cl->func_ptr;
-        if (LIKELY(addr != NULL && !cl->is_vararg && cl->expected_arg_count == 3 && a0.type_ != VAR_MULTI && a1.type_ != VAR_MULTI && a2.type_ != VAR_MULTI && cl->code_str == ((FAKELUA_JIT_TYPE == 1) ? (const char *) 2 : (const char *) 0))) {
+        if (LIKELY(addr != NULL && !cl->is_vararg && cl->expected_arg_count == 3 && a0.type_ != VAR_MULTI && a1.type_ != VAR_MULTI && a2.type_ != VAR_MULTI &&
+                   cl->code_str == ((FAKELUA_JIT_TYPE == 1) ? (const char *) 2 : (const char *) 0))) {
             FlLuaLoc __fl_saved_loc = *fl_active_loc;
             CVar __fl_ret = ((CVar (*)(VarClosure *, CVar, CVar, CVar))(addr))(cl, a0, a1, a2);
             *fl_active_loc = __fl_saved_loc;
@@ -967,6 +981,7 @@ static inline CVar FlCallClosure3Fn(State *state, CVar cl_var, CVar a0, CVar a1,
     }
     return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 3, a0, a1, a2);
 }
+
 #define FlCallClosure3(...) FlCallClosure3Fn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline CVar FlCallNamed0(State *state, const char *name, FlCallCache *cache) {
@@ -1119,7 +1134,6 @@ static inline bool FlIsTrue(CVar v) {
     return LIKELY(v.type_ != VAR_NIL) && (v.type_ != VAR_BOOL || v.data_.b);
 }
 
-
 static inline uint32_t FlHashString(const char *str, int len) {
     uint32_t hash = 5381;
     int i;
@@ -1136,7 +1150,7 @@ static inline uint32_t FlHashString(const char *str, int len) {
     do {                                                                                                                                                                                               \
         int __len = (len);                                                                                                                                                                             \
         const char *__s_ptr = (str);                                                                                                                                                                   \
-        VarString *__vs = (VarString *) FlFastAlloc(_S, sizeof(VarString) + __len, FL_IN_CONST_INIT);                                                                                            \
+        VarString *__vs = (VarString *) FlFastAlloc(_S, sizeof(VarString) + __len, FL_IN_CONST_INIT);                                                                                                  \
         __vs->size_ = __len;                                                                                                                                                                           \
         __vs->hash_ = 0;                                                                                                                                                                               \
         memcpy(__vs->data_, __s_ptr, __len);                                                                                                                                                           \
@@ -1146,7 +1160,7 @@ static inline uint32_t FlHashString(const char *str, int len) {
 
 #define SET_TABLE(v)                                                                                                                                                                                   \
     do {                                                                                                                                                                                               \
-        VarTable *__t = (VarTable *) FlFastAlloc(_S, sizeof(VarTable), FL_IN_CONST_INIT);                                                                                                        \
+        VarTable *__t = (VarTable *) FlFastAlloc(_S, sizeof(VarTable), FL_IN_CONST_INIT);                                                                                                              \
         __t->count_ = 0;                                                                                                                                                                               \
         __t->bucket_count_ = 0;                                                                                                                                                                        \
         __t->nodes_ = NULL;                                                                                                                                                                            \
@@ -1174,19 +1188,19 @@ static inline uint32_t FlHashString(const char *str, int len) {
         }                                                                                                                                                                                              \
         (v).type_ = VAR_TABLE;                                                                                                                                                                         \
         /* init 中创建 → CONST_FLAG（嵌套表同样走 SET_TABLE，整树只读）；init 后创建 → 可变 */                                                                                                         \
-        (v).flag_ = FL_IN_CONST_INIT ? CONST_FLAG : 0;                                                                                                                                                  \
+        (v).flag_ = FL_IN_CONST_INIT ? CONST_FLAG : 0;                                                                                                                                                 \
         (v).data_.t = __t;                                                                                                                                                                             \
     } while (0)
 
 #define SET_TABLE_SPEC(v, SpecType, get_fn, set_fn, field_count)                                                                                                                                       \
     do {                                                                                                                                                                                               \
         SET_TABLE(v);                                                                                                                                                                                  \
-        SpecType *__sp = (SpecType *) FlFastAlloc(_S, sizeof(SpecType), FL_IN_CONST_INIT);                                                                                                       \
+        SpecType *__sp = (SpecType *) FlFastAlloc(_S, sizeof(SpecType), FL_IN_CONST_INIT);                                                                                                             \
         (v).data_.t->spec = __sp;                                                                                                                                                                      \
         (v).data_.t->spec_get = (get_fn);                                                                                                                                                              \
         (v).data_.t->spec_set = (set_fn);                                                                                                                                                              \
-        (v).data_.t->spec_keys = (CVar *) FlFastAlloc(_S, sizeof(CVar) * (field_count), FL_IN_CONST_INIT);                                                                                       \
-        (v).data_.t->spec_vals = (CVar *) FlFastAlloc(_S, sizeof(CVar) * (field_count), FL_IN_CONST_INIT);                                                                                       \
+        (v).data_.t->spec_keys = (CVar *) FlFastAlloc(_S, sizeof(CVar) * (field_count), FL_IN_CONST_INIT);                                                                                             \
+        (v).data_.t->spec_vals = (CVar *) FlFastAlloc(_S, sizeof(CVar) * (field_count), FL_IN_CONST_INIT);                                                                                             \
         (v).data_.t->spec_count = (field_count);                                                                                                                                                       \
         assert(sizeof(SpecType) == (field_count) * sizeof(CVar));                                                                                                                                      \
     } while (0)
@@ -1429,6 +1443,7 @@ static inline CVar FlGetTableFn(CVar t, CVar k FL_HINT_PARAMS) {
     }
     return (CVar) {VAR_NIL};
 }
+
 #define FlGetTable(...) FlGetTableFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline uint32_t NextPowerOfTwo(uint32_t v) {
@@ -2035,6 +2050,7 @@ static inline void FlSetTableFn(CVar t, CVar k, CVar v FL_HINT_PARAMS) {
         }
     }
 }
+
 #define FlSetTable(...) FlSetTableFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline CVar FlGetTableIntFn(CVar t, int64_t k FL_HINT_PARAMS) {
@@ -2056,6 +2072,7 @@ static inline CVar FlGetTableIntFn(CVar t, int64_t k FL_HINT_PARAMS) {
     }
     return FlHashGetInt(tbl, k);
 }
+
 #define FlGetTableInt(...) FlGetTableIntFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline void FlSetTableIntImpl(CVar t, int64_t k, CVar v FL_HINT_PARAMS) {
@@ -2128,6 +2145,7 @@ static inline void FlSetTableIntFn(CVar t, int64_t k, CVar v FL_HINT_PARAMS) {
         FlSeqNoteIntSet(t.data_.t, k, v.type_ == VAR_NIL);
     }
 }
+
 #define FlSetTableInt(...) FlSetTableIntFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline void FlSetTableInt_IntFn(CVar t, int64_t k, int64_t v FL_HINT_PARAMS) {
@@ -2150,6 +2168,7 @@ static inline void FlSetTableInt_IntFn(CVar t, int64_t k, int64_t v FL_HINT_PARA
         FlSeqNoteIntSet(t.data_.t, k, false);
     }
 }
+
 #define FlSetTableInt_Int(...) FlSetTableInt_IntFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline void FlSetTableInt_FloatFn(CVar t, int64_t k, double v FL_HINT_PARAMS) {
@@ -2172,6 +2191,7 @@ static inline void FlSetTableInt_FloatFn(CVar t, int64_t k, double v FL_HINT_PAR
         FlSeqNoteIntSet(t.data_.t, k, false);
     }
 }
+
 #define FlSetTableInt_Float(...) FlSetTableInt_FloatFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline void FlSetTableInt_BoolFn(CVar t, int64_t k, bool b FL_HINT_PARAMS) {
@@ -2194,6 +2214,7 @@ static inline void FlSetTableInt_BoolFn(CVar t, int64_t k, bool b FL_HINT_PARAMS
         FlSeqNoteIntSet(t.data_.t, k, false);
     }
 }
+
 #define FlSetTableInt_Bool(...) FlSetTableInt_BoolFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline CVar FlGetTableStrIdFn(CVar t, int64_t str_id FL_HINT_PARAMS) {
@@ -2268,6 +2289,7 @@ static inline CVar FlGetTableStrIdFn(CVar t, int64_t str_id FL_HINT_PARAMS) {
     }
     return (CVar) {VAR_NIL};
 }
+
 #define FlGetTableStrId(...) FlGetTableStrIdFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline void FlSetTableStrIdFn(CVar t, int64_t str_id, CVar v FL_HINT_PARAMS) {
@@ -2332,6 +2354,7 @@ static inline void FlSetTableStrIdFn(CVar t, int64_t str_id, CVar v FL_HINT_PARA
     }
     FlTableInsertRaw(tbl, key_cvar, v, h);
 }
+
 #define FlSetTableStrId(...) FlSetTableStrIdFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline void FlTableExpandMultiFn(CVar t, int64_t start_idx, CVar v FL_HINT_PARAMS) {
@@ -2344,6 +2367,7 @@ static inline void FlTableExpandMultiFn(CVar t, int64_t start_idx, CVar v FL_HIN
         }
     }
 }
+
 #define FlTableExpandMulti(...) FlTableExpandMultiFn(__VA_ARGS__ FL_HINT_ARGS)
 
 #define CheckNum(v)                                                                                                                                                                                    \
@@ -2365,10 +2389,10 @@ static inline void FlTableExpandMultiFn(CVar t, int64_t start_idx, CVar v FL_HIN
             (result) = (v).data_.i;                                                                                                                                                                    \
         } else if (UNLIKELY((v).type_ == VAR_FLOAT)) {                                                                                                                                                 \
             if (!FlDoubleFitsInt64((v).data_.f, &(result))) {                                                                                                                                          \
-                FL_RAISE(_S, "number has no integer representation");                                                                                                                         \
+                FL_RAISE(_S, "number has no integer representation");                                                                                                                                  \
             }                                                                                                                                                                                          \
         } else {                                                                                                                                                                                       \
-            FL_RAISE(_S, "attempt to perform bitwise operation on non-numeric value");                                                                                                        \
+            FL_RAISE(_S, "attempt to perform bitwise operation on non-numeric value");                                                                                                                 \
             (result) = 0;                                                                                                                                                                              \
         }                                                                                                                                                                                              \
     } while (0)
@@ -2524,6 +2548,7 @@ static inline bool FlCmpLtFn(CVar a, CVar b FL_HINT_PARAMS) {
         return a.data_.f < b.data_.f;
     }
 }
+
 #define FlCmpLt(...) FlCmpLtFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline bool FlCmpGtFn(CVar a, CVar b FL_HINT_PARAMS) {
@@ -2540,6 +2565,7 @@ static inline bool FlCmpGtFn(CVar a, CVar b FL_HINT_PARAMS) {
         return a.data_.f > b.data_.f;
     }
 }
+
 #define FlCmpGt(...) FlCmpGtFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline bool FlCmpLeFn(CVar a, CVar b FL_HINT_PARAMS) {
@@ -2556,6 +2582,7 @@ static inline bool FlCmpLeFn(CVar a, CVar b FL_HINT_PARAMS) {
         return a.data_.f <= b.data_.f;
     }
 }
+
 #define FlCmpLe(...) FlCmpLeFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline bool FlCmpGeFn(CVar a, CVar b FL_HINT_PARAMS) {
@@ -2572,6 +2599,7 @@ static inline bool FlCmpGeFn(CVar a, CVar b FL_HINT_PARAMS) {
         return a.data_.f >= b.data_.f;
     }
 }
+
 #define FlCmpGe(...) FlCmpGeFn(__VA_ARGS__ FL_HINT_ARGS)
 
 static inline bool FlCmpEq(CVar a, CVar b) {
@@ -2630,7 +2658,7 @@ static inline bool FlCmpNe(CVar a, CVar b) {
         } else if (_lv.type_ == VAR_TABLE) {                                                                                                                                                           \
             SET_INT(res, FlGetTableSeqLen(_lv.data_.t));                                                                                                                                               \
         } else {                                                                                                                                                                                       \
-            FL_RAISE(_S, "attempt to get length of a non-string/table value");                                                                                                                \
+            FL_RAISE(_S, "attempt to get length of a non-string/table value");                                                                                                                         \
         }                                                                                                                                                                                              \
     } while (0)
 
@@ -2734,7 +2762,7 @@ static inline int FlVarToStr(CVar v, char *buf, int buf_size FL_HINT_PARAMS) {
 // 检查放在非字符串分支里，字符串拼接的快路径不受影响。
 #define CONCAT_CHECK_NUMERIC(v)                                                                                                                                                                        \
     if (UNLIKELY((v).type_ != VAR_INT && (v).type_ != VAR_FLOAT)) {                                                                                                                                    \
-        FL_RAISE(_S, "attempt to concatenate a non-string value");                                                                                                                            \
+        FL_RAISE(_S, "attempt to concatenate a non-string value");                                                                                                                                     \
     }
 
 static inline CVar FlConcatFn(CVar a, CVar b FL_HINT_PARAMS) {
@@ -2790,6 +2818,7 @@ static inline CVar FlConcatFn(CVar a, CVar b FL_HINT_PARAMS) {
     result.data_.s = vs;
     return result;
 }
+
 #define FlConcat(...) FlConcatFn(__VA_ARGS__ FL_HINT_ARGS)
 
 // string.char(c) 单字节快路径
@@ -2807,6 +2836,7 @@ static inline CVar FlStringChar1Fn(int64_t c FL_HINT_PARAMS) {
     r.data_.s = vs;
     return r;
 }
+
 #define FlStringChar1(...) FlStringChar1Fn(__VA_ARGS__ FL_HINT_ARGS)
 
 // string.lower / upper：ASCII 单遍 + 一次 arena 分配
@@ -2826,10 +2856,14 @@ static inline CVar FlStringLower(CVar s) {
     VarString *out = (VarString *) FlFastAlloc(_S, sizeof(VarString) + len, FL_IN_CONST_INIT);
     out->size_ = len;
     out->hash_ = 0;
+#if FAKELUA_JIT_TYPE == 0
+    FlHostStringLower(out->data_, src, len);
+#else
     for (int i = 0; i < len; ++i) {
         unsigned char c = (unsigned char) src[i];
         out->data_[i] = (c >= 'A' && c <= 'Z') ? (char) (c + 32) : (char) c;
     }
+#endif
     CVar r;
     r.type_ = VAR_STRING;
     r.flag_ = 0;
@@ -2853,10 +2887,14 @@ static inline CVar FlStringUpper(CVar s) {
     VarString *out = (VarString *) FlFastAlloc(_S, sizeof(VarString) + len, FL_IN_CONST_INIT);
     out->size_ = len;
     out->hash_ = 0;
+#if FAKELUA_JIT_TYPE == 0
+    FlHostStringUpper(out->data_, src, len);
+#else
     for (int i = 0; i < len; ++i) {
         unsigned char c = (unsigned char) src[i];
         out->data_[i] = (c >= 'a' && c <= 'z') ? (char) (c - 32) : (char) c;
     }
+#endif
     CVar r;
     r.type_ = VAR_STRING;
     r.flag_ = 0;
@@ -2945,9 +2983,13 @@ static inline CVar FlStringReverse(CVar s) {
     VarString *out = (VarString *) FlFastAlloc(_S, sizeof(VarString) + len, FL_IN_CONST_INIT);
     out->size_ = len;
     out->hash_ = 0;
+#if FAKELUA_JIT_TYPE == 0
+    FlHostStringReverse(out->data_, src, len);
+#else
     for (int i = 0; i < len; ++i) {
         out->data_[i] = src[len - 1 - i];
     }
+#endif
     CVar r;
     r.type_ = VAR_STRING;
     r.flag_ = 0;
@@ -2983,11 +3025,17 @@ static inline CVar FlStringFindPlain(CVar s, CVar pat) {
     }
     if (plen == 0) return (CVar) {.type_ = VAR_INT, .data_.i = 1};
     if (plen > slen) return (CVar) {VAR_NIL};
-    int limit = slen - plen;
-    for (int i = 0; i <= limit; ++i) {
-        if (src[i] == psrc[0] && memcmp(src + i, psrc, plen) == 0) {
-            return (CVar) {.type_ = VAR_INT, .data_.i = i + 1};
+    /* memchr + memcmp，与 lua_pattern::Search 的字面量前缀扫描一致。 */
+    const char *const last = src + (slen - plen);
+    const char *cur = src;
+    while (cur <= last) {
+        const void *hit = memchr(cur, psrc[0], (size_t) (last + 1 - cur));
+        if (hit == 0) return (CVar) {VAR_NIL};
+        const char *cand = (const char *) hit;
+        if (plen == 1 || memcmp(cand, psrc, (size_t) plen) == 0) {
+            return (CVar) {.type_ = VAR_INT, .data_.i = (int64_t) (cand - src) + 1};
         }
+        cur = cand + 1;
     }
     return (CVar) {VAR_NIL};
 }
@@ -3049,6 +3097,7 @@ static inline CVar FlSelectIndexFn(int64_t idx, CVar vararg FL_HINT_PARAMS) {
     if (idx > 1) return FlAllocMulti(_S, 0);
     return vararg;
 }
+
 #define FlSelectIndex(...) FlSelectIndexFn(__VA_ARGS__ FL_HINT_ARGS)
 
 // tonumber 热路径：数字直通；纯十进制整数字符串本地解析；其余回退 native
@@ -3189,6 +3238,7 @@ static inline CVar FlTableMoveFn(CVar src, int64_t f, int64_t e, int64_t t, CVar
     }
     return dst;
 }
+
 #define FlTableMove(...) FlTableMoveFn(__VA_ARGS__ FL_HINT_ARGS)
 
 // table.unpack 内联实现（完整对齐 Lua 5.4 区间回绕与单块分配上限检查）
@@ -3207,6 +3257,7 @@ static inline CVar FlTableUnpackFn(CVar tbl, int64_t start_i, int64_t end_j FL_H
     }
     return multi;
 }
+
 #define FlTableUnpack(...) FlTableUnpackFn(__VA_ARGS__ FL_HINT_ARGS)
 
 #define GET_TABLE_ENTRY(tbl, idx, k, v)                                                                                                                                                                \
@@ -3258,7 +3309,7 @@ static inline CVar FlTableUnpackFn(CVar tbl, int64_t start_i, int64_t end_j FL_H
         int64_t __fl_a = (a);                                                                                                                                                                          \
         int64_t __fl_b = (b);                                                                                                                                                                          \
         if (UNLIKELY(__fl_b == 0)) {                                                                                                                                                                   \
-            FL_RAISE(_S, "floor division by zero");                                                                                                                                           \
+            FL_RAISE(_S, "floor division by zero");                                                                                                                                                    \
         }                                                                                                                                                                                              \
         int64_t __fl_q;                                                                                                                                                                                \
         FlFloorDivQuotient(__fl_a, __fl_b, __fl_q);                                                                                                                                                    \
@@ -3270,7 +3321,7 @@ static inline CVar FlTableUnpackFn(CVar tbl, int64_t start_i, int64_t end_j FL_H
         int64_t __fm_a = (a);                                                                                                                                                                          \
         int64_t __fm_b = (b);                                                                                                                                                                          \
         if (UNLIKELY(__fm_b == 0)) {                                                                                                                                                                   \
-            FL_RAISE(_S, "modulo by zero");                                                                                                                                                   \
+            FL_RAISE(_S, "modulo by zero");                                                                                                                                                            \
         }                                                                                                                                                                                              \
         int64_t __fm_r = UNLIKELY(__fm_b == (int64_t) -1) ? 0 : (__fm_a % __fm_b);                                                                                                                     \
         if (__fm_r != 0 && ((__fm_r < 0) != (__fm_b < 0))) {                                                                                                                                           \
@@ -3329,6 +3380,7 @@ static inline CVar FlMathFmodFn(CVar a, CVar b FL_HINT_PARAMS) {
     r.data_.f = fmod(CVAR_TO_DOUBLE(a), CVAR_TO_DOUBLE(b));
     return r;
 }
+
 #define FlMathFmod(...) FlMathFmodFn(__VA_ARGS__ FL_HINT_ARGS)
 
 // Lua 5.4 math.modf：整数部分向零取整并按 pushnumint 决定 int/float，
@@ -3411,7 +3463,7 @@ static inline int FlForLimitToInt(double flim, int64_t step, int64_t *out) {
 #define FlToIntChecked(v, result)                                                                                                                                                                      \
     do {                                                                                                                                                                                               \
         if (!FlDoubleFitsInt64((double) (v), &(result))) {                                                                                                                                             \
-            FL_RAISE(_S, "number has no integer representation");                                                                                                                             \
+            FL_RAISE(_S, "number has no integer representation");                                                                                                                                      \
         }                                                                                                                                                                                              \
     } while (0)
 
@@ -3442,7 +3494,7 @@ static inline int FlForLimitToInt(double flim, int64_t step, int64_t *out) {
         } else if (UNLIKELY(__fl_v.type_ == VAR_TABLE)) {                                                                                                                                              \
             (result) = (int64_t) FlGetTableSeqLen(__fl_v.data_.t);                                                                                                                                     \
         } else {                                                                                                                                                                                       \
-            FL_RAISE(_S, "attempt to get length of a non-string/table value");                                                                                                                \
+            FL_RAISE(_S, "attempt to get length of a non-string/table value");                                                                                                                         \
             (result) = 0;                                                                                                                                                                              \
         }                                                                                                                                                                                              \
     } while (0)

@@ -17,6 +17,9 @@ struct VarTable;
 extern "C" void FlEnsureNativeSpecSnapshot(VarTable *t);
 extern "C" void FakeluaRegisterLuaLoc(State *s, int jit_type, LuaLoc *loc);
 extern "C" void FakeluaRegisterFnMap(State *s, const void *owner, const FlLuaFnMap *map, int count, const char *file);
+extern "C" void FlHostStringLower(char *dst, const char *src, int len);
+extern "C" void FlHostStringUpper(char *dst, const char *src, int len);
+extern "C" void FlHostStringReverse(char *dst, const char *src, int len);
 
 TCCHandle::TCCHandle(State *s, const CompileConfig &cfg) : s_(s) {
     const auto &config = s->GetStateConfig();
@@ -58,6 +61,9 @@ TCCHandle::TCCHandle(State *s, const CompileConfig &cfg) : s_(s) {
     tcc_add_symbol(tcc_state_, "FakeluaRegisterLuaLoc", reinterpret_cast<void *>(FakeluaRegisterLuaLoc));
     tcc_add_symbol(tcc_state_, "FakeluaRegisterFnMap", reinterpret_cast<void *>(FakeluaRegisterFnMap));
     tcc_add_symbol(tcc_state_, "FakeluaPromoteConstBoxValue", reinterpret_cast<void *>(FakeluaPromoteConstBoxValue));
+    tcc_add_symbol(tcc_state_, "FlHostStringLower", reinterpret_cast<void *>(FlHostStringLower));
+    tcc_add_symbol(tcc_state_, "FlHostStringUpper", reinterpret_cast<void *>(FlHostStringUpper));
+    tcc_add_symbol(tcc_state_, "FlHostStringReverse", reinterpret_cast<void *>(FlHostStringReverse));
     tcc_define_symbol(tcc_state_, "FAKELUA_JIT_TYPE", std::to_string(static_cast<int>(JIT_TCC)).c_str());
 }
 

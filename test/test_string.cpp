@@ -193,6 +193,32 @@ TEST(test_string, test_string_lua_pattern_cpp_regressions) {
         EXPECT_TRUE(Search(s2.data(), s2.size(), "%f[*]*", 6, 0, res));
         EXPECT_EQ(std::string(res.begin, res.end), "*");
     }
+
+    // 6. 无字面量前缀的必选字符类/集合：Search 用首字节位图快扫，结果与逐位 MatchAt 一致
+    {
+        std::string s = "xx12yy34";
+        MatchResult res;
+        EXPECT_TRUE(Search(s.data(), s.size(), "[0-9]+", 6, 0, res));
+        EXPECT_EQ(std::string(res.begin, res.end), "12");
+        EXPECT_TRUE(Search(s.data(), s.size(), "%d+", 3, 0, res));
+        EXPECT_EQ(std::string(res.begin, res.end), "12");
+        EXPECT_TRUE(Search(s.data(), s.size(), "%d+", 3, 4, res));
+        EXPECT_EQ(std::string(res.begin, res.end), "34");
+        EXPECT_TRUE(Search(s.data(), s.size(), "(%d+)", 5, 0, res));
+        EXPECT_EQ(std::string(res.begin, res.end), "12");
+        EXPECT_EQ(res.level, 1);
+        EXPECT_EQ(std::string(res.caps[0].init, res.caps[0].init + res.caps[0].len), "12");
+        EXPECT_FALSE(Search(s.data(), s.size(), "%d+", 3, 8, res));
+    }
+
+    // 7. gmatch：前导 '^' 不是锚点，Search(..., leading_caret_is_anchor=false) 按字面量匹配
+    {
+        std::string s = "x^ab";
+        MatchResult res;
+        EXPECT_FALSE(Search(s.data(), s.size(), "^a", 2, 0, res, true));
+        EXPECT_TRUE(Search(s.data(), s.size(), "^a", 2, 0, res, false));
+        EXPECT_EQ(std::string(res.begin, res.end), "^a");
+    }
 }
 
 TEST(test_string, test_string_find) {
@@ -253,6 +279,66 @@ TEST(test_string, test_string_gsub) {
     }
 
     FakeluaDeleteState(s);
+}
+
+TEST(test_string, test_string_find_nospecials) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    CompileConfig config;
+
+    for (auto jit_type: AllJitTypes()) {
+        CompileFile(s, "./string/test_string_find_nospecials.lua", config);
+        int64_t res = 0;
+        Call(s, jit_type, "test_string_find_nospecials", res);
+        EXPECT_EQ(res, 1000) << "jit=" << JitTypeName(jit_type);
+    }
+
+    FakeluaDeleteState(s);
+}
+
+TEST(test_string, test_string_find_plain_truthiness) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    CompileConfig config;
+
+    for (auto jit_type: AllJitTypes()) {
+        CompileFile(s, "./string/test_string_find_plain_truthiness.lua", config);
+        int64_t res = 0;
+        Call(s, jit_type, "test_string_find_plain_truthiness", res);
+        EXPECT_EQ(res, 1000) << "jit=" << JitTypeName(jit_type);
+    }
+
+    FakeluaDeleteState(s);
+}
+
+TEST(test_string, test_string_gmatch_init) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    CompileConfig config;
+
+    for (auto jit_type: AllJitTypes()) {
+        CompileFile(s, "./string/test_string_gmatch_init.lua", config);
+        int64_t res = 0;
+        Call(s, jit_type, "test_string_gmatch_init", res);
+        EXPECT_EQ(res, 1000) << "jit=" << JitTypeName(jit_type);
+    }
+
+    FakeluaDeleteState(s);
+}
+
+TEST(test_string, test_string_gsub_percent1_whole_match) {
+    // 用例内含 pcall 捕获 native 异常；各引擎用独立 state，避免跨引擎状态污染。
+    for (auto jit_type: AllJitTypes()) {
+        SCOPED_TRACE(::testing::Message() << "gsub-percent1 jit=" << JitTypeName(jit_type));
+        State *s = FakeluaNewState();
+        ASSERT_NE(s, nullptr);
+        CompileConfig config;
+        CompileFile(s, "./string/test_string_gsub_percent1_whole_match.lua", config);
+        int64_t res = 0;
+        Call(s, jit_type, "test_string_gsub_percent1_whole_match", res);
+        EXPECT_EQ(res, 1000) << "jit=" << JitTypeName(jit_type);
+        FakeluaDeleteState(s);
+    }
 }
 
 TEST(test_string, test_string_pack_unpack) {
