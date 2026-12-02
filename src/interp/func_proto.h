@@ -15,6 +15,7 @@
 namespace fakelua {
 
 struct FuncProto;
+struct NativeFuncEntry;
 
 // 一次编译单元：持有全部函数原型与文件级全局槽，生命周期绑定到 VmFunction 的 handle。
 struct TransparentStringHash {
@@ -41,10 +42,11 @@ struct InterpUnit final : JITHandle {
     std::string file_name;
 };
 
-// 命名调用点缓存。vm_version 与 Vm::VersionPtr 一致时 proto 仍然有效；
-// RegisterFunction 改变版本号后下一次调用重新解析。proto 为空表示目标不是解释器原型。
+// 命名调用点缓存。vm_version 与 Vm::VersionPtr 一致时 proto / native 仍然有效；
+// RegisterFunction / RegisterNativeFunction 改变版本号后下一次调用重新解析。
 struct InterpCallCache {
     FuncProto *proto = nullptr;
+    const NativeFuncEntry *native = nullptr;
     uint64_t vm_version = 0;
 };
 
