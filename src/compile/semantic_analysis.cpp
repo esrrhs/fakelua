@@ -43,8 +43,36 @@ void SemanticAnalysis::CheckFileLevelStmts(const ParseResult &pr) {
     }
 }
 
+void SemanticAnalysis::CheckKernelProfile(const SyntaxTreeInterfacePtr &chunk) {
+    WalkSyntaxTree(chunk, [this](const SyntaxTreeInterfacePtr &node) {
+        if (!node) {
+            return;
+        }
+        if (node->Type() == SyntaxTreeType::Binop) {
+            const auto op = std::dynamic_pointer_cast<SyntaxTreeBinop>(node);
+            if (op && op->GetOpKind() == BinOpKind::kSlash) {
+                ThrowError("float division '/' is forbidden in --mode=kernel", node);
+            }
+            return;
+        }
+        if (node->Type() != SyntaxTreeType::Exp) {
+            return;
+        }
+        const auto exp = std::dynamic_pointer_cast<SyntaxTreeExp>(node);
+        if (!exp || exp->GetExpKind() != ExpKind::kNumber) {
+            return;
+        }
+        if (!IsInteger(exp->ExpValue())) {
+            ThrowError("floating-point literal is forbidden in --mode=kernel", node);
+        }
+    });
+}
+
 AnalysisResult SemanticAnalysis::Analyze(const ParseResult &pr, const CompileConfig &cfg) {
     file_name_ = pr.file_name;
+    if (cfg.mode == CompileMode::Kernel) {
+        CheckKernelProfile(pr.chunk);
+    }
 
     AnalysisResult ar;
     AnalyzeGlobalConstNames(pr.chunk, ar);

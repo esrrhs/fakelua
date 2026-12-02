@@ -562,7 +562,7 @@ void RegisterBasicLibraryApi(State *s) {
                 void *addr = err_cl->func_ptr;
                 CVar err_result{static_cast<int>(VarType::Nil)};
                 if (addr != nullptr) {
-                    err_result = inter::DispatchCallClosure(state, err_cl, &err_arg, 1, JIT_TCC);
+                    err_result = inter::DispatchCallClosure(state, err_cl, &err_arg, 1, state->CurrentJit());
                 } else if (IsSourceLoadClosure(err_cl)) {
                     err_result = FlEvalLoadClosure(state, err_cl, 1, &err_arg);
                 } else {

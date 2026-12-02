@@ -153,6 +153,26 @@ FL_SPEC(Table_Spec_1, point, x) = NativeAdd(FL_SPEC(Table_Spec_1, point, x), (CV
 - **隐式类型转换**：算术中不做字符串→数字的隐式转换（`"10" + 1` 会报错）。
 - **隐式全局变量**：局部变量必须使用 `local` 声明，不支持隐式全局赋值。
 - **文件级 local 为 const 绑定**：初始化后不可整槽再赋，`__fakelua_init` 创建的 Table 深 const；跨帧可变状态请用 NativeObject / `new_global_obj`。
+- **文件级只有声明**：包声明可以不写；写了就必须是第一条语句，三种写法都认：`package "Name"`、`package = "Name"`、`package("Name")`。其余文件级形式是 `local`、`local function` 和 `function`。顶层调用、赋值、`return`、`if`、`while` 编译失败（`unsupported file-level statement`）。没有 `require` / `module`。跨包调用写成 `pkg.func(...)`。
+- **只有 `nil` 和 `false` 为假**：`0` 为真，`not false` 为真。
+- **运算符优先级与 Lua 5.4 一致**。`^` 和 `..` 右结合，其余二元运算符左结合。`//` 与 `*` `/` `%` 同级，所以 `a + b % 7` 是 `a + (b % 7)`，`a * b + c // d` 是 `(a * b) + (c // d)`。
+
+  | 优先级 | 运算符 |
+  |---|---|
+  | 1 | `or` |
+  | 2 | `and` |
+  | 3 | `<` `>` `<=` `>=` `~=` `==` |
+  | 4 | `\|` |
+  | 5 | `~` |
+  | 6 | `&` |
+  | 7 | `<<` `>>` |
+  | 8 | `..` |
+  | 9 | `+` `-` |
+  | 10 | `*` `/` `//` `%` |
+  | 12 | `^` |
+
+- **字符串转义跟 Lua，不跟 C**：`\ddd` 是十进制，最多三位，`\033` 是字节 33。`\xHH` 是正好两位的十六进制。ESC 写成 `\x1b` 或 `\027`。
+- **冒号调用插入接收者**：`obj:f(1)` 与 `obj.f(obj, 1)` 都是两个实参。直接调用少传或多传在编译期拒绝。按名字解析的调用，包括跨包 `pkg.func(...)`，实参数不对时在运行期拒绝。`function T:f(...)` 这种方法定义会编译失败（`Unsupported function name with method definition`）。
 - **`json.encode` 拒绝数组空洞**：整数键就代表数组意图——键都是正整数但不从 1 起连续的表
   （`t[1]="a"; t[3]="c"`，甚至 `{[1001]=...}`）一律报错，不再退化成 `{"1":"a","3":"c"}`：上线的
   数据形状不许静默改变。协议数组请保持无洞（用 `""` 或 `{}` 占位，别留 nil）；要按 id 建映射就
@@ -160,6 +180,42 @@ FL_SPEC(Table_Spec_1, point, x) = NativeAdd(FL_SPEC(Table_Spec_1, point, x), (CV
   `serialize.encode/decode` 会保留非连续键。
 - **语法诊断保留自身源码位置**：嵌套编译失败仍报告其自身文件名、行和列；正确计算长字符串和 Lua 各种换行形式，短字符串未闭合时明确提示原因。
 - **运行期错误带 Lua 源码位置和调用栈**：三个后端都会输出形如 `attempt to perform arithmetic on non-numeric value at main.lua:4` 的消息，后面跟着 `stack traceback:`（最近的调用在前，含文件、行和函数名）。原生函数显式抛出的 `FakeluaException` 也可定位。其他 C++ 异常保留各后端现有传播行为。`stacktrace` 仍是 C++ 堆栈。解释器的尾调用复用当前帧，不另占一帧。
+
+### 内核 profile
+
+`CompileConfig::mode` 选择语言 profile。默认是 `CompileMode::Default`。`flua --mode=kernel` 设为 `CompileMode::Kernel`。
+
+内核模式在编译期拒绝：
+
+- 浮点字面量，例如 `3.14`、`1.0`、`1e2`
+- `/` 运算符；整除写成 `//`
+
+诊断是 `floating-point literal is forbidden in --mode=kernel` 和 `float division '/' is forbidden in --mode=kernel`。同一个文件在默认 profile 里仍然可以编译 `3.14` 和 `1 / 2`。浮点特化以及 `CVar` 里的 `double` 留在默认路径。内核模式不为这个开关去保存 XMM，也不把 C 后端变成裸机后端。
+
+### 宿主 `CVar` 不是内核值
+
+每个 JIT 翻译单元嵌入 `src/compile/c_runtime_cov.h`（字符串挂在 `src/compile/c_runtime_header.h` 后面）。这份头文件是宿主运行时：以 `#include <math.h>` 开头，后面是一串依赖宿主 JIT 和带帧 arena 的 `State` 的 `FL_*` 宏。fakecc 没有预处理器，也编不了这套 C++。不要把它接到内核上。
+
+布局是 16 字节，联合体里有 `double`，并用编译期断言锁住大小：
+
+```c
+typedef struct CVar {
+    int type_;
+    int flag_;
+    union {
+        bool b;
+        int64_t i;
+        double f;
+        VarString *s;
+        VarTable *t;
+        VarMulti *m;
+        VarClosure *cl;
+    } data_;
+} CVar;
+typedef char check_cvar_size[sizeof(CVar) == 16 ? 1 : -1];
+```
+
+大小、字段顺序和这条断言保持不动。内核值是另一套表示，由 fakeos 的 `flrt` 定义：一个寄存器宽的 `u64`，低 3 位是标签（`nil`、小整数、完整 `i64`、布尔、字符串、表、闭包、多返回值），联合体里没有 `double`。两套表示不要合成同一种。
 
 ## 标准内置扩展库
 

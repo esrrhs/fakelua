@@ -1622,6 +1622,52 @@ TEST(basic, host_exceptions_and_failing_xpcall_handlers_are_contained) {
     }
 }
 
+TEST(basic, colon_call_inserts_receiver) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    CompileString(state.GetState(), R"(
+function colon_ok()
+    local T = {}
+    T.f = function(self, x)
+        return x
+    end
+    if T:f(1) ~= 1 then return 1 end
+    if T.f(T, 1) ~= 1 then return 2 end
+    return 0
+end
+)", {.debug_mode = false});
+    for (auto backend: AllJitTypes()) {
+        int64_t result = -1;
+        Call(state.GetState(), backend, "colon_ok", result);
+        EXPECT_EQ(result, 0) << JitTypeName(backend);
+    }
+}
+
+TEST(basic, zero_is_true_and_operator_precedence_matches_lua) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    CompileString(state.GetState(), R"(
+function truth_and_prec()
+    if not 0 then return 1 end
+    if not (not false) then return 2 end
+    if nil then return 3 end
+    if false then return 4 end
+    local a, b, c, d = 2, 5, 9, 4
+    if a + b % 7 ~= 7 then return 5 end
+    if a * b + c // d ~= 12 then return 6 end
+    if 2 ^ 3 ^ 2 ~= 512 then return 7 end
+    if ("a" .. "b" .. "c") ~= "abc" then return 8 end
+    if (1 | 2 & 1) ~= 1 then return 9 end
+    return 0
+end
+)", {.debug_mode = false});
+    for (auto backend: AllJitTypes()) {
+        int64_t result = -1;
+        Call(state.GetState(), backend, "truth_and_prec", result);
+        EXPECT_EQ(result, 0) << JitTypeName(backend);
+    }
+}
+
 TEST(basic, tonumber_rejects_fractional_bases_and_overflowing_custom_hex) {
     FakeluaStateGuard state;
     CompileFile(state.GetState(), "./basic/test_basic_tonumber_edge.lua", {});
