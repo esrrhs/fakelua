@@ -121,7 +121,7 @@ struct Ctx : RuntimeContext {
 static void BM_CPP_MathTrig(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        const double ret = CppMathTrig(n);
+        double ret = CppMathTrig(n);
         benchmark::DoNotOptimize(ret);
     }
 }
@@ -129,7 +129,7 @@ static void BM_CPP_MathTrig(benchmark::State &state) {
 static void BM_Lua_MathTrig(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        const double ret = CallLuaDouble(g_ctx.lua, "bench_math_trig", n);
+        double ret = CallLuaDouble(g_ctx.lua, "bench_math_trig", n);
         benchmark::DoNotOptimize(ret);
     }
 }
@@ -166,7 +166,7 @@ static void BM_FakeLua_MathTrig_INTERP(benchmark::State &state) {
 static void BM_CPP_MathSqrt(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        const double ret = CppMathSqrt(n);
+        double ret = CppMathSqrt(n);
         benchmark::DoNotOptimize(ret);
     }
 }
@@ -174,7 +174,7 @@ static void BM_CPP_MathSqrt(benchmark::State &state) {
 static void BM_Lua_MathSqrt(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        const double ret = CallLuaDouble(g_ctx.lua, "bench_math_sqrt", n);
+        double ret = CallLuaDouble(g_ctx.lua, "bench_math_sqrt", n);
         benchmark::DoNotOptimize(ret);
     }
 }
@@ -211,7 +211,7 @@ static void BM_FakeLua_MathSqrt_INTERP(benchmark::State &state) {
 static void BM_CPP_MathExpLog(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        const double ret = CppMathExpLog(n);
+        double ret = CppMathExpLog(n);
         benchmark::DoNotOptimize(ret);
     }
 }
@@ -219,7 +219,7 @@ static void BM_CPP_MathExpLog(benchmark::State &state) {
 static void BM_Lua_MathExpLog(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        const double ret = CallLuaDouble(g_ctx.lua, "bench_math_exp_log", n);
+        double ret = CallLuaDouble(g_ctx.lua, "bench_math_exp_log", n);
         benchmark::DoNotOptimize(ret);
     }
 }
@@ -256,7 +256,7 @@ static void BM_FakeLua_MathExpLog_INTERP(benchmark::State &state) {
 static void BM_CPP_MathMinMax(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        const double ret = CppMathMinMax(n);
+        double ret = CppMathMinMax(n);
         benchmark::DoNotOptimize(ret);
     }
 }
@@ -264,7 +264,7 @@ static void BM_CPP_MathMinMax(benchmark::State &state) {
 static void BM_Lua_MathMinMax(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        const double ret = CallLuaDouble(g_ctx.lua, "bench_math_minmax", n);
+        double ret = CallLuaDouble(g_ctx.lua, "bench_math_minmax", n);
         benchmark::DoNotOptimize(ret);
     }
 }

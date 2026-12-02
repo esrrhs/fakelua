@@ -3,7 +3,6 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <boost/charconv.hpp>
-#include <boost/regex.hpp>
 #include <locale>
 
 namespace fakelua {
@@ -181,14 +180,120 @@ std::string ReplaceEscapeChars(const std::string &str) {
     return result;
 }
 
+namespace {
+
+bool IsAsciiDigit(char c) {
+    return c >= '0' && c <= '9';
+}
+
+bool IsAsciiHexDigit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+}// namespace
+
 bool IsNumber(const std::string_view &str) {
-    static const boost::regex re("^[+-]?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$|^[+-]?0[xX][0-9a-fA-F]+(\\.[0-9a-fA-F]+)?([pP][+-]?[0-9]+)?$");
-    return boost::regex_match(str.begin(), str.end(), re);
+    size_t i = 0;
+    const size_t n = str.size();
+    if (i < n && (str[i] == '+' || str[i] == '-')) {
+        ++i;
+    }
+    if (i >= n) {
+        return false;
+    }
+
+    if (i + 1 < n && str[i] == '0' && (str[i + 1] == 'x' || str[i + 1] == 'X')) {
+        i += 2;
+        const size_t int_start = i;
+        while (i < n && IsAsciiHexDigit(str[i])) {
+            ++i;
+        }
+        if (i == int_start) {
+            return false;
+        }
+        if (i < n && str[i] == '.') {
+            ++i;
+            const size_t frac_start = i;
+            while (i < n && IsAsciiHexDigit(str[i])) {
+                ++i;
+            }
+            if (i == frac_start) {
+                return false;
+            }
+        }
+        if (i < n && (str[i] == 'p' || str[i] == 'P')) {
+            ++i;
+            if (i < n && (str[i] == '+' || str[i] == '-')) {
+                ++i;
+            }
+            const size_t exp_start = i;
+            while (i < n && IsAsciiDigit(str[i])) {
+                ++i;
+            }
+            if (i == exp_start) {
+                return false;
+            }
+        }
+        return i == n;
+    }
+
+    const size_t int_start = i;
+    while (i < n && IsAsciiDigit(str[i])) {
+        ++i;
+    }
+    if (i == int_start) {
+        return false;
+    }
+    if (i < n && str[i] == '.') {
+        ++i;
+        const size_t frac_start = i;
+        while (i < n && IsAsciiDigit(str[i])) {
+            ++i;
+        }
+        if (i == frac_start) {
+            return false;
+        }
+    }
+    if (i < n && (str[i] == 'e' || str[i] == 'E')) {
+        ++i;
+        if (i < n && (str[i] == '+' || str[i] == '-')) {
+            ++i;
+        }
+        const size_t exp_start = i;
+        while (i < n && IsAsciiDigit(str[i])) {
+            ++i;
+        }
+        if (i == exp_start) {
+            return false;
+        }
+    }
+    return i == n;
 }
 
 bool IsInteger(const std::string_view &str) {
-    static const boost::regex re("^[+-]?[0-9]+$|^[+-]?0[xX][0-9a-fA-F]+$");
-    return boost::regex_match(str.begin(), str.end(), re);
+    size_t i = 0;
+    const size_t n = str.size();
+    if (i < n && (str[i] == '+' || str[i] == '-')) {
+        ++i;
+    }
+    if (i >= n) {
+        return false;
+    }
+
+    if (i + 1 < n && str[i] == '0' && (str[i + 1] == 'x' || str[i + 1] == 'X')) {
+        i += 2;
+        const size_t start = i;
+        while (i < n && IsAsciiHexDigit(str[i])) {
+            ++i;
+        }
+        return i > start && i == n;
+    }
+
+    const size_t start = i;
+    while (i < n && IsAsciiDigit(str[i])) {
+        ++i;
+    }
+    return i > start && i == n;
 }
 
 namespace {

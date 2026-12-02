@@ -750,8 +750,11 @@ TEST(test_net, websocket_fragmented_extended_frame_control_frame_and_close) {
     EXPECT_FALSE(HasNetEvent(server_events, net::EventKind::Recv));
     ASSERT_TRUE(client.Send(frame.data() + 2, frame.size() - 2));
     ASSERT_TRUE(PollNetPair(server, client, server_events, client_events, [&] { return HasNetEvent(server_events, net::EventKind::Recv); }));
-    for (const auto &event: server_events)
-        if (event.kind == net::EventKind::Recv) EXPECT_EQ(event.data, payload);
+    for (const auto &event: server_events) {
+        if (event.kind == net::EventKind::Recv) {
+            EXPECT_EQ(event.data, payload);
+        }
+    }
     ASSERT_TRUE(server.Send(0, payload.data(), payload.size()));
     ASSERT_TRUE(PollNetPair(server, client, server_events, client_events, [&] {
         size_t bytes = 0;

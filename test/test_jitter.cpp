@@ -4051,7 +4051,9 @@ TEST(jitter, gcc_cache_dependency_and_compiler_invalidation) {
                 std::filesystem::create_directory(entry.string() + ".tmp");
             }
             const char mark = 'x';
-            (void) write(ready[1], &mark, 1);
+            if (write(ready[1], &mark, 1) != 1) {
+                _exit(4);
+            }
             _exit(0);
         } catch (...) {
             _exit(3);

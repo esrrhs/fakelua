@@ -16,7 +16,7 @@
 | utf8 | `utf8/` | UTF-8 编解码：`char`、`codepoint`、`codes`、`len`、`offset` |
 | io | `io/` | 文件 IO：open、close、read、write、seek、popen、标准流 |
 | net | `net/` | TCP/UDP 网络：服务端/客户端、帧协议、自定义解析器、异步事件分发 |
-| http | `http/` | HTTP/1.1 客户端和服务端（Boost.Beast），由 `runtime.tick()` 驱动 |
+| http | `http/` | HTTP/1.1 客户端和服务端（libevent），由 `runtime.tick()` 驱动 |
 | url | `url/` | URL 解析/拼接与百分号编解码（Boost.URL） |
 | timer | `timer/` | 定时器：一次性、周期心跳，由 `runtime.tick()` 驱动 |
 | runtime | `runtime/` | 统一事件泵：`runtime.tick()` 驱动所有需要周期推进的模块 |
@@ -32,11 +32,12 @@
 | xml | `xml/` | XML 解码/编码（pugixml） |
 | ini | `ini/` | INI 解码/编码（inih） |
 | mysql | `mysql/` | 异步 MySQL 客户端：直连 + 连接池 |
-| redis | `redis/` | 异步 Redis 客户端（Boost.Redis） |
+| redis | `redis/` | 异步 Redis 客户端（hiredis + libevent） |
 | sqlite | `sqlite/` | SQLite3 封装：exec、预处理语句、同步 |
-| process | `process/` | 子进程（Boost.Process v2）；不替换 `os.execute` |
+| process | `process/` | 子进程（POSIX `fork`/`execve`，Windows `CreateProcessW`）；不替换 `os.execute` |
 | serialize | `serialize/` | 二进制序列化：zigzag + varint 编码 + 字符串去重 |
 | protobuf | `protobuf/` | 运行时 .proto 解析、标准 protobuf3 wire 编码/解码 |
+| log | `log/` | 每 `State` 日志：`trace`、`debug`、`info`、`warn`、`error`、`critical`、`set_level`、`set_file` |
 | object | `object/` | NativeObject Lua 侧 API：组管理、对象创建/查找 |
 
 ---
@@ -54,8 +55,8 @@ native 层按这个前提组织：**所有可变状态都挂在 `State` 上**，
 - 定时器、事件监听、net/mysql/sqlite/io 的对象表、protobuf 的 .proto schema 注册表，都是每
   `State` 一份，一个 `State` 里注册的东西不会泄漏到另一个；
 - 复用的临时缓冲区归它服务的那个对象：解包用的线性暂存区在 `CircularBuffer` 上
-  （`HeaderScratch` / `PayloadScratch`）。WebSocket 走 Boost.Beast，握手与掩码由
-  Beast 在连接上处理；低频随机数（生成临时文件名）直接用局部变量。
+  （`HeaderScratch` / `PayloadScratch`）。WebSocket 基于 libevent（`bufferevent`），握手与掩码
+  由连接对象自行维护；低频随机数（生成临时文件名）直接用局部变量。
 
 JIT 的错误边界链（`jit_error_boundary.h`）也挂在 `State` 上：链顶存在
 `State::GetJitErrorBoundary()`，边界对象本身在 C++ 栈上。`RunWithJitErrorBoundary` /
@@ -126,11 +127,11 @@ JIT 的错误边界链（`jit_error_boundary.h`）也挂在 `State` 上：链顶
 | `math.ult(x, y)` | 2 | 无符号小于比较 |
 | `math.random(...)` | vararg | 随机数：0 参 [0,1)，1 参 [1,u]，2 参 [l,u] |
 | `math.randomseed(...)` | vararg | 设置随机种子 |
-| `math.erf(x)` | 1 | 误差函数（Boost.Math） |
+| `math.erf(x)` | 1 | 误差函数 |
 | `math.erfc(x)` | 1 | 余误差函数 |
 | `math.gamma(x)` | 1 | Gamma 函数 Γ(x) |
 | `math.lgamma(x)` | 1 | Log-gamma ln Γ(x) |
-| `math.clamp(x, lo, hi)` | 3 | 将 `x` 限制在 `[lo, hi]`（Boost.Algorithm；三个参数都是整数则返回整数） |
+| `math.clamp(x, lo, hi)` | 3 | 将 `x` 限制在 `[lo, hi]`（三个参数都是整数则返回整数） |
 
 **常量：** `math.pi`、`math.huge`、`math.maxinteger`、`math.mininteger`
 
@@ -297,7 +298,7 @@ Windows 上 `io.open` / `loadfile` / `dofile` / `os.getenv` / `os.tmpname` 以�
 | `line` | 换行符分隔，自动去除 |
 | `fixed` | 固定长度（需 `fixed_len = N`） |
 | `raw` | 原始透传 |
-| `websocket` / `ws` | RFC 6455 WebSocket（文本帧，Boost.Beast） |
+| `websocket` / `ws` | RFC 6455 WebSocket（文本帧，libevent） |
 
 **自定义解析器：** `parser = "Package.func"`（Lua）或 `custom_parser_fn`/`custom_encoder_fn`（C++ `NetConfig`）
 
@@ -329,7 +330,7 @@ Windows 上 `io.open` / `loadfile` / `dofile` / `os.getenv` / `os.tmpname` 以�
 
 **文件：** `http/native_http.h` · **注册：** `RegisterHttpLibraryApi`
 
-基于 Boost.Beast 的 HTTP/1.1 客户端和服务端，复用每个 State 一份的 Asio `io_context`。URL 用 Boost.URL 解析。`https://` 走 TLS（OpenSSL）；`http.get`/`http.post` 默认校验证书。完成回调由 `runtime.tick()` 驱动。
+基于 libevent（`bufferevent`）的 HTTP/1.1 客户端和服务端，复用每个 State 一份的 libevent `event_base`。URL 用 Boost.URL 解析。`https://` 走 TLS（OpenSSL）；`http.get`/`http.post` 默认校验证书。完成回调由 `runtime.tick()` 驱动。
 
 **`http.request` 配置：** `{method, url, headers, body, timeout_ms, version, tls_verify, tls_ca}`
 
@@ -710,7 +711,7 @@ end
 
 **文件：** `redis/native_redis.h` · **注册：** `RegisterRedisLibraryApi`
 
-基于 Boost.Redis 的异步客户端。关闭重连和健康检查，连接失败只回调一次。由 `runtime.tick()` 驱动。
+基于 hiredis（libevent 适配器，复用每个 State 的 `event_base`）的异步客户端。关闭重连和健康检查，连接失败只回调一次。由 `runtime.tick()` 驱动。
 
 **`redis.connect` 配置：** `{host, port, user, password, db, timeout_ms}`
 
@@ -752,7 +753,7 @@ end
 
 **文件：** `process/native_process.h` · **注册：** `RegisterProcessLibraryApi`
 
-Boost.Process v2。**不**替换 `os.execute`（后者仍返回 Lua 的 `(status, how, code)` 三元组）。
+底层使用 POSIX `fork`/`execve`/`waitpid`（Windows 上为 Win32 `CreateProcessW`）。**不**替换 `os.execute`（后者仍返回 Lua 的 `(status, how, code)` 三元组）。
 
 | 函数 | 参数 | 说明 |
 |------|------|------|
@@ -796,6 +797,25 @@ Boost.Process v2。**不**替换 `os.execute`（后者仍返回 Lua 的 `(status
 **支持的 proto3 特性：** message（嵌套）、enum、map\<K,V\>、oneof、repeated（默认 packed）、optional（显式存在）、全部 18 种标量类型、import（多文件）。
 
 **Wire 格式：** tag = field_number << 3 | wire_type；整数 varint（sint 用 zigzag）；浮点数小端 memcpy；字符串/字节/消息长度前缀；packed repeated 标量默认。
+
+---
+
+## Log（日志）
+
+**文件：** `log/native_log.h` · **注册：** `RegisterLogLibraryApi`
+
+每 `State` 独立配置的结构化日志，脚本侧统一 tag 为 `"script"`。多个参数按制表符拼接（与 `print` 风格一致）。日志级别对应 `LogLevel`：`0` Trace、`1` Debug、`2` Info、`3` Warn、`4` Error、`5` Critical。
+
+| 函数 | 参数 | 说明 |
+|------|------|------|
+| `log.trace(msg, ...)` | vararg（≥1） | 输出 Trace 级别日志 |
+| `log.debug(msg, ...)` | vararg（≥1） | 输出 Debug 级别日志 |
+| `log.info(msg, ...)` | vararg（≥1） | 输出 Info 级别日志 |
+| `log.warn(msg, ...)` | vararg（≥1） | 输出 Warn 级别日志 |
+| `log.error(msg, ...)` | vararg（≥1） | 输出 Error 级别日志 |
+| `log.critical(msg, ...)` | vararg（≥1） | 输出 Critical 级别日志 |
+| `log.set_level(level)` | 1 | 设置当前 `State` 最低日志级别（整数 `0`–`5`） |
+| `log.set_file(path)` | 1 | 设置当前 `State` 轮转日志文件路径（空串表示关闭文件输出，仅控制台） |
 
 ---
 

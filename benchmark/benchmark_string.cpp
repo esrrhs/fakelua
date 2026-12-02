@@ -939,18 +939,15 @@ static void BM_FakeLua_ToNumber_INTERP(benchmark::State &state) {
 static void BM_CPP_ToString(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        std::string total;
-        for (int64_t i = 1; i <= n; ++i) {
-            total += std::to_string(i);
-        }
-        benchmark::DoNotOptimize(total);
+        std::string ret = std::to_string(n);
+        benchmark::DoNotOptimize(ret);
     }
 }
 
 static void BM_Lua_ToString(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        int64_t ret = CallLuaInt(g_ctx.lua, "bench_tostring", n);
+        std::string ret = CallLuaString(g_ctx.lua, "bench_tostring", n);
         benchmark::DoNotOptimize(ret);
     }
 }
@@ -987,7 +984,7 @@ static void BM_FakeLua_ToString_INTERP(benchmark::State &state) {
 static void BM_CPP_StringFindPattern(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        const int64_t ret = CppStringFindPattern(n);
+        int64_t ret = CppStringFindPattern(n);
         benchmark::DoNotOptimize(ret);
     }
 }
@@ -1031,7 +1028,7 @@ static void BM_FakeLua_StringFindPattern_INTERP(benchmark::State &state) {
         int64_t ret = 0;
         Call(g_ctx.flua, JIT_INTERP, "bench_string_find_pattern", ret, n);
         benchmark::DoNotOptimize(ret);
-        VerifyEqual(ret, expected, "FakeLua GCC string.find pattern");
+        VerifyEqual(ret, expected, "FakeLua INTERP string.find pattern");
     }
 }
 
@@ -1040,7 +1037,7 @@ static void BM_FakeLua_StringFindPattern_INTERP(benchmark::State &state) {
 static void BM_CPP_StringGmatch(benchmark::State &state) {
     const int64_t n = state.range(0);
     for (auto _: state) {
-        const int64_t ret = CppStringGmatch(n);
+        int64_t ret = CppStringGmatch(n);
         benchmark::DoNotOptimize(ret);
     }
 }

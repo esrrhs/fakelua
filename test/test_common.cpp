@@ -155,6 +155,7 @@ TEST(common, vi_sort) {
 }
 
 TEST(common, IsNumber) {
+    ASSERT_TRUE(IsNumber("0"));
     ASSERT_TRUE(IsNumber("123"));
     ASSERT_TRUE(IsNumber("-123"));
     ASSERT_TRUE(IsNumber("+123"));
@@ -162,29 +163,80 @@ TEST(common, IsNumber) {
     ASSERT_TRUE(IsNumber("123.456"));
     ASSERT_TRUE(IsNumber("-123.456"));
     ASSERT_TRUE(IsNumber("+123.456"));
+    ASSERT_TRUE(IsNumber("0.0"));
 
     ASSERT_TRUE(IsNumber("123e456"));
     ASSERT_TRUE(IsNumber("-123e-456"));
     ASSERT_TRUE(IsNumber("+123E+456"));
+    ASSERT_TRUE(IsNumber("12.34e-5"));
 
     ASSERT_TRUE(IsNumber("0x123"));
+    ASSERT_TRUE(IsNumber("0x0"));
+    ASSERT_TRUE(IsNumber("0xabcdefABCDEF"));
     ASSERT_TRUE(IsNumber("-0X123"));
     ASSERT_TRUE(IsNumber("+0x123.456"));
+    ASSERT_TRUE(IsNumber("+0x1a.f0"));
+    ASSERT_TRUE(IsNumber("0x1p0"));
+    ASSERT_TRUE(IsNumber("0x1P-10"));
     ASSERT_TRUE(IsNumber("-0X123.456P+789"));
 
+    // Edge cases that must be rejected (exact parity with original regex)
+    ASSERT_FALSE(IsNumber(""));
+    ASSERT_FALSE(IsNumber("+"));
+    ASSERT_FALSE(IsNumber("-"));
+    ASSERT_FALSE(IsNumber("."));
+    ASSERT_FALSE(IsNumber(".5"));
+    ASSERT_FALSE(IsNumber("5."));
+    ASSERT_FALSE(IsNumber("1e"));
+    ASSERT_FALSE(IsNumber("1e+"));
+    ASSERT_FALSE(IsNumber("1e-"));
+    ASSERT_FALSE(IsNumber("1.e5"));
+    ASSERT_FALSE(IsNumber("1e2.3"));
+    ASSERT_FALSE(IsNumber("0x"));
+    ASSERT_FALSE(IsNumber("+0x"));
+    ASSERT_FALSE(IsNumber("-0X"));
+    ASSERT_FALSE(IsNumber("0x.1"));
+    ASSERT_FALSE(IsNumber("0x1."));
+    ASSERT_FALSE(IsNumber("0x1p"));
+    ASSERT_FALSE(IsNumber("0x1p+"));
+    ASSERT_FALSE(IsNumber("0x1pA"));
+    ASSERT_FALSE(IsNumber("0x1g"));
+    ASSERT_FALSE(IsNumber(" 123"));
+    ASSERT_FALSE(IsNumber("123 "));
+    ASSERT_FALSE(IsNumber("123\n"));
+    ASSERT_FALSE(IsNumber("++1"));
+    ASSERT_FALSE(IsNumber("--1"));
+    ASSERT_FALSE(IsNumber(std::string_view("123\0", 4)));
     ASSERT_FALSE(IsNumber("abc"));
     ASSERT_FALSE(IsNumber("123abc"));
     ASSERT_FALSE(IsNumber("123.456.789"));
 }
 
 TEST(common, IsInteger) {
+    ASSERT_TRUE(IsInteger("0"));
+    ASSERT_TRUE(IsInteger("00"));
     ASSERT_TRUE(IsInteger("123"));
     ASSERT_TRUE(IsInteger("-123"));
     ASSERT_TRUE(IsInteger("+123"));
 
+    ASSERT_TRUE(IsInteger("0x0"));
     ASSERT_TRUE(IsInteger("0x123"));
+    ASSERT_TRUE(IsInteger("+0xdeadBEEF"));
     ASSERT_TRUE(IsInteger("-0X123"));
 
+    // Edge cases that must be rejected (exact parity with original regex)
+    ASSERT_FALSE(IsInteger(""));
+    ASSERT_FALSE(IsInteger("+"));
+    ASSERT_FALSE(IsInteger("-"));
+    ASSERT_FALSE(IsInteger("0x"));
+    ASSERT_FALSE(IsInteger("+0x"));
+    ASSERT_FALSE(IsInteger("-0X"));
+    ASSERT_FALSE(IsInteger("0x1g"));
+    ASSERT_FALSE(IsInteger(" 123"));
+    ASSERT_FALSE(IsInteger("123 "));
+    ASSERT_FALSE(IsInteger("123\n"));
+    ASSERT_FALSE(IsInteger("++1"));
+    ASSERT_FALSE(IsInteger(std::string_view("123\0", 4)));
     ASSERT_FALSE(IsInteger("123.456"));
     ASSERT_FALSE(IsInteger("-123.456"));
     ASSERT_FALSE(IsInteger("+123.456"));
@@ -193,6 +245,7 @@ TEST(common, IsInteger) {
     ASSERT_FALSE(IsInteger("+123E+456"));
     ASSERT_FALSE(IsInteger("+0x123.456"));
     ASSERT_FALSE(IsInteger("-0X123.456P+789"));
+    ASSERT_FALSE(IsInteger("0x1p2"));
     ASSERT_FALSE(IsInteger("abc"));
     ASSERT_FALSE(IsInteger("123abc"));
     ASSERT_FALSE(IsInteger("123.456.789"));
