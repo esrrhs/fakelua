@@ -36,6 +36,10 @@ public:
         return (hash_val == 0) ? 1 : hash_val;
     }
 
+    [[nodiscard]] uint32_t CachedHash() const {
+        return hash_;
+    }
+
     [[nodiscard]] uint32_t Hash() const {
         if (hash_ == 0) {
             hash_ = HashOf(Str());
