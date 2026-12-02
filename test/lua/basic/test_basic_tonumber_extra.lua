@@ -1,9 +1,9 @@
 package "BasicTonumberExtra"
 
--- 测试 tonumber 十六进制
+-- 测试 tonumber 十六进制（Lua 5.4：显式 base=16 不剥 0x 前缀）
 function test_tonumber_hex()
-    local n = tonumber("0xFF", 16)
-    if n ~= 255 then return 0 end
+    if tonumber("FF", 16) ~= 255 then return 0 end
+    if tonumber("0xFF", 16) ~= nil then return 0 end
     return 1
 end
 

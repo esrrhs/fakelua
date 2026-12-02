@@ -43,8 +43,6 @@ private:
 
 }// namespace
 
-const std::unordered_set<std::string> InterpCodegen::kStringLibraryMethods = {"len", "sub", "rep", "reverse", "lower", "upper", "byte", "char", "format", "dump", "find", "match", "gmatch", "gsub"};
-
 InterpCodegen::InterpCodegen(State *s) : s_(s) {
 }
 
@@ -1735,7 +1733,7 @@ int InterpCodegen::CompileFunctioncall(const SyntaxTreeInterfacePtr &functioncal
         std::vector<int> final_args;
         final_args.push_back(method_obj);
         for (int a: arg_regs) final_args.push_back(a);
-        if (kStringLibraryMethods.contains(fc->Name())) {
+        if (StringLibraryMethods().contains(fc->Name())) {
             const int n = static_cast<int>(final_args.size());
             const int base = stack_top_;
             EnsureStack(base + n);

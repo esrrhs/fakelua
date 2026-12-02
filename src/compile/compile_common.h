@@ -21,6 +21,14 @@ namespace fakelua {
 
 inline constexpr const char *kInitFunctionName = "__fakelua_init";
 
+// string 库方法名集合（对齐 Lua 5.4）。供 RegisterPeakChecker、CGen、InterpCodegen 共享。
+inline const std::unordered_set<std::string> &StringLibraryMethods() {
+    static const std::unordered_set<std::string> kStringLibraryMethods = {
+            "len", "sub", "rep", "reverse", "lower", "upper", "byte", "char", "format", "dump", "find", "match", "gmatch", "gsub", "pack", "unpack", "packsize",
+    };
+    return kStringLibraryMethods;
+}
+
 // 运行期 Lua 调用栈上显示的函数名。文件级函数带 package 前缀；匿名函数和
 // __fakelua_init 用固定标签，避免把编译器内部名暴露给报错信息。
 inline std::string LuaCallFrameName(std::string_view name, bool at_file_scope, std::string_view package) {

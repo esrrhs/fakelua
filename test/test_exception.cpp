@@ -2468,3 +2468,47 @@ function slash_text()
 end
 )", "slash_text", 1, kernel);
 }
+
+TEST(exception, leading_and_trailing_dot_floats_default_and_kernel_mode) {
+    // Default mode accepts Lua 5.4 leading/trailing decimal-point float literals.
+    ExpectRuns(R"(
+function dot_floats()
+    if .5 ~= 0.5 then return 1 end
+    if 1. ~= 1.0 then return 2 end
+    if .5e2 ~= 50.0 then return 3 end
+    if 1.e2 ~= 100.0 then return 4 end
+    if -.5 ~= -0.5 then return 5 end
+    if -1. ~= -1.0 then return 6 end
+    if 0x.8 ~= 0.5 then return 7 end
+    if 0x1. ~= 1.0 then return 8 end
+    if 0x.8p2 ~= 2.0 then return 9 end
+    if 0x1.p2 ~= 4.0 then return 10 end
+    if math.type(.5) ~= "float" then return 11 end
+    if math.type(1.) ~= "float" then return 12 end
+    if (1. .. "x") ~= "1.0x" then return 13 end
+    if ("a" .. 5) ~= "a5" then return 14 end
+    return 0
+end
+)", "dot_floats", 0);
+
+    // Malformed dot/exponent forms must still be rejected.
+    for (const char *bad: {
+                 "function f() return 1..2 end\n",
+                 "function f() return 1..\"a\" end\n",
+                 "function f() return 0x. end\n",
+                 "function f() return 1.e end\n",
+                 "function f() return .5e end\n",
+                 "function f() return 1.a end\n",
+                 "function f() return .5a end\n",
+                 "function f() return 1.2. end\n",
+                 "function f() return .5. end\n",
+         }) {
+        ExpectCompileFails(bad, "malformed number");
+    }
+
+    // Kernel profile must reject all newly supported float literal forms.
+    const auto kernel = KernelConfig();
+    for (const char *lit: {".5", "1.", ".5e2", "1.e2", "-.5", "-1.", "0x.8", "0x1.", "0x.8p2", "0x1.p2"}) {
+        ExpectCompileFails(std::string("function f() return ") + lit + " end\n", "floating-point literal is forbidden in --mode=kernel", kernel);
+    }
+}

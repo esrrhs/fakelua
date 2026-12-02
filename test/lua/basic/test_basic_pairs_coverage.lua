@@ -119,9 +119,10 @@ function test_tonumber_invalid_string()
     return 1
 end
 
--- 测试 tonumber - 十六进制
+-- 测试 tonumber - 十六进制（Lua 5.4：无 base 认 0x，显式 base=16 不认 0x）
 function test_tonumber_hex()
-    if tonumber("0x1F", 16) ~= 31 then return 0 end
+    if tonumber("0x1F") ~= 31 then return 0 end
+    if tonumber("0x1F", 16) ~= nil then return 0 end
     if tonumber("FF", 16) ~= 255 then return 0 end
     return 1
 end

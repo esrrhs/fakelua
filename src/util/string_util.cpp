@@ -29,9 +29,47 @@ void TrimInplace(std::string &str) {
     \z: 跳过后续的空格序列
     \ddd: 十进制字节，最多三位。\033 是 33，不是 C 的八进制 ESC。
     \xHH: 十六进制字节，必须正好两位。ESC 写成 \x1b 或 \027。
+    \u{XXX}: UTF-8 码点转义（Lua 5.3/5.4），范围 0..0x7FFFFFFF。
 */
 
 std::string ReplaceEscapeChars(const std::string &str) {
+    auto hex_digit = [](unsigned char h) -> int {
+        if (h >= '0' && h <= '9') return h - '0';
+        if (h >= 'a' && h <= 'f') return h - 'a' + 10;
+        if (h >= 'A' && h <= 'F') return h - 'A' + 10;
+        return -1;
+    };
+    auto append_utf8 = [](std::string &out, uint32_t cp) {
+        if (cp <= 0x7Fu) {
+            out += static_cast<char>(cp);
+        } else if (cp <= 0x7FFu) {
+            out += static_cast<char>(0xC0u | (cp >> 6));
+            out += static_cast<char>(0x80u | (cp & 0x3Fu));
+        } else if (cp <= 0xFFFFu) {
+            out += static_cast<char>(0xE0u | (cp >> 12));
+            out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+            out += static_cast<char>(0x80u | (cp & 0x3Fu));
+        } else if (cp <= 0x1FFFFFu) {
+            out += static_cast<char>(0xF0u | (cp >> 18));
+            out += static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+            out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+            out += static_cast<char>(0x80u | (cp & 0x3Fu));
+        } else if (cp <= 0x3FFFFFFu) {
+            out += static_cast<char>(0xF8u | (cp >> 24));
+            out += static_cast<char>(0x80u | ((cp >> 18) & 0x3Fu));
+            out += static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+            out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+            out += static_cast<char>(0x80u | (cp & 0x3Fu));
+        } else {
+            out += static_cast<char>(0xFCu | (cp >> 30));
+            out += static_cast<char>(0x80u | ((cp >> 24) & 0x3Fu));
+            out += static_cast<char>(0x80u | ((cp >> 18) & 0x3Fu));
+            out += static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+            out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+            out += static_cast<char>(0x80u | (cp & 0x3Fu));
+        }
+    };
+
     std::string result;
     for (auto it = str.begin(); it != str.end();) {
         if (*it == '\\') {
@@ -61,15 +99,7 @@ std::string ReplaceEscapeChars(const std::string &str) {
                         if (it == str.end()) {
                             ThrowFakeluaException("ReplaceEscapeChars failed, invalid hexadecimal escape \\x");
                         }
-                        const unsigned char h = static_cast<unsigned char>(*it);
-                        int digit = -1;
-                        if (h >= '0' && h <= '9') {
-                            digit = h - '0';
-                        } else if (h >= 'a' && h <= 'f') {
-                            digit = h - 'a' + 10;
-                        } else if (h >= 'A' && h <= 'F') {
-                            digit = h - 'A' + 10;
-                        }
+                        const int digit = hex_digit(static_cast<unsigned char>(*it));
                         if (digit < 0) {
                             ThrowFakeluaException("ReplaceEscapeChars failed, invalid hexadecimal escape \\x");
                         }
@@ -77,6 +107,31 @@ std::string ReplaceEscapeChars(const std::string &str) {
                         ++it;
                     }
                     result += static_cast<char>(hex_val);
+                } else if (esc == 'u') {
+                    if (it == str.end() || *it != '{') {
+                        ThrowFakeluaException("ReplaceEscapeChars failed, missing '{' in \\u escape");
+                    }
+                    ++it;
+                    if (it == str.end() || hex_digit(static_cast<unsigned char>(*it)) < 0) {
+                        ThrowFakeluaException("ReplaceEscapeChars failed, hexadecimal digit expected in \\u escape");
+                    }
+                    uint64_t codepoint = 0;
+                    while (it != str.end()) {
+                        const int digit = hex_digit(static_cast<unsigned char>(*it));
+                        if (digit < 0) {
+                            break;
+                        }
+                        codepoint = (codepoint << 4) | static_cast<uint64_t>(digit);
+                        if (codepoint > 0x7FFFFFFFULL) {
+                            ThrowFakeluaException("ReplaceEscapeChars failed, UTF-8 value too large in \\u escape");
+                        }
+                        ++it;
+                    }
+                    if (it == str.end() || *it != '}') {
+                        ThrowFakeluaException("ReplaceEscapeChars failed, missing '}' in \\u escape");
+                    }
+                    ++it;
+                    append_utf8(result, static_cast<uint32_t>(codepoint));
                 } else switch (esc) {
                     case 'a':
                         result += '\a';

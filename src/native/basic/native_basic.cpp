@@ -113,35 +113,31 @@ struct IpairsState {
     int64_t next_idx;
 };
 
+static const char *BasicTypeName(CVar v) {
+    switch (static_cast<VarType>(v.type_)) {
+        case VarType::Nil:
+            return "nil";
+        case VarType::Bool:
+            return "boolean";
+        case VarType::Int:
+        case VarType::Float:
+            return "number";
+        case VarType::String:
+        case VarType::StringId:
+            return "string";
+        case VarType::Table:
+            return "table";
+        case VarType::Closure:
+            return "function";
+        default:
+            return "userdata";
+    }
+}
+
 // pairs 迭代器原生函数
 // 闭包签名：CVar (*)(VarClosure *cl, CVar s, CVar var)
 // upvalues[0] = State* (as int)
 // upvalues[1] = PairIterState* (as int)
-// 辅助：比较 key 是否相等
-static bool KeysEqual(CVar a, CVar b) {
-    if (a.type_ == b.type_) {
-        // Bool only writes data_.b; comparing data_.i can see stale union bytes.
-        if (b.type_ == static_cast<int>(VarType::Bool)) return a.data_.b == b.data_.b;
-        if (b.type_ == static_cast<int>(VarType::Int)) return a.data_.i == b.data_.i;
-        if (b.type_ == static_cast<int>(VarType::Float)) return a.data_.f == b.data_.f;
-        if (b.type_ == static_cast<int>(VarType::StringId)) return a.data_.i == b.data_.i;
-        if (b.type_ == static_cast<int>(VarType::String)) {
-            if (!a.data_.s || !b.data_.s) return a.data_.s == b.data_.s;
-            return a.data_.s->Str() == b.data_.s->Str();
-        }
-        return a.data_.i == b.data_.i;
-    }
-    // 跨 Int 和 Float 比较
-    if (a.type_ == static_cast<int>(VarType::Int) && b.type_ == static_cast<int>(VarType::Float)) return Int64DoubleEqual(a.data_.i, b.data_.f);
-    if (a.type_ == static_cast<int>(VarType::Float) && b.type_ == static_cast<int>(VarType::Int)) return Int64DoubleEqual(b.data_.i, a.data_.f);
-    // 跨 String 和 StringId 比较
-    if ((a.type_ == static_cast<int>(VarType::String) || a.type_ == static_cast<int>(VarType::StringId)) &&
-        (b.type_ == static_cast<int>(VarType::String) || b.type_ == static_cast<int>(VarType::StringId))) {
-        return KeyToStringView(a) == KeyToStringView(b);
-    }
-    return false;
-}
-
 extern "C" CVar BasicPairsIterator(VarClosure *cl, CVar /*s*/, CVar /*var*/) {
     if (!cl || cl->upvalue_count < 2) {
         return CVar{static_cast<int>(VarType::Nil)};
@@ -154,32 +150,15 @@ extern "C" CVar BasicPairsIterator(VarClosure *cl, CVar /*s*/, CVar /*var*/) {
 
     return GuardJitEntry(state, [&]() -> CVar {
         CVar tbl = st->table;
-        CVar last = st->last_key;
-
         if (tbl.type_ != static_cast<int>(VarType::Table) || !tbl.data_.t) {
             return inter::NativeToFakeluaNil(state);
         }
 
-        // 遍历查找 last_key 的下一个（与 GET_TABLE_ENTRY 一致：spec + quick XOR buckets）
-        bool found_last = (last.type_ == static_cast<int>(VarType::Nil));// nil 表示刚开始
         CVar next_key{static_cast<int>(VarType::Nil)};
         CVar next_val{static_cast<int>(VarType::Nil)};
-        bool has_next = false;
-
-        TableHelper::ForEachKV(tbl, [&](CVar k, CVar v) {
-            if (has_next) return;
-            if (found_last) {
-                next_key = k;
-                next_val = v;
-                has_next = true;
-                return;
-            }
-            if (KeysEqual(k, last)) {
-                found_last = true;
-            }
-        });
-
-        if (!has_next) return inter::NativeToFakeluaNil(state);
+        if (TableHelper::NextKV(tbl, st->last_key, next_key, next_val) != TableHelper::NextKVStatus::kFound) {
+            return inter::NativeToFakeluaNil(state);
+        }
 
         st->last_key = next_key;
 
@@ -285,25 +264,12 @@ void RegisterBasicLibraryApi(State *s) {
         CVar a0 = inter::GetNativeArg(state, args, n, 0);
         const auto &v = AsVar(a0);
 
-        if (v.Type() == VarType::Int) return a0;
-        if (v.Type() == VarType::Float) return a0;
-        if (v.Type() != VarType::String && v.Type() != VarType::StringId) {
-            return inter::NativeToFakeluaNil(state);
-        }
-
-        std::string_view raw = v.GetString()->Str();
-        // Trim leading and trailing whitespace per Lua spec（不先拷整串）
-        size_t start = raw.find_first_not_of(" \t\n\r\f\v");
-        if (start == std::string_view::npos) return inter::NativeToFakeluaNil(state);
-        size_t end = raw.find_last_not_of(" \t\n\r\f\v");
-        std::string_view trimmed = raw.substr(start, end - start + 1);
-
         int64_t base_i = 10;
         bool has_custom_base = false;
         if (n >= 2) {
             CVar a1 = inter::GetNativeArg(state, args, n, 1);
             if (a1.type_ != static_cast<int>(VarType::Nil)) {
-                // 标准 Lua 5.3：tonumber 的 base 可以是 number 或可转换为 number 的 string
+                // 标准 Lua 5.4：tonumber 的 base 可以是 number 或可转换为 number 的 string
                 CheckNumberArg(a1, 2, "tonumber");
                 if (a1.type_ == static_cast<int>(VarType::Float)) {
                     if (!DoubleFitsInt64(a1.data_.f, &base_i)) {
@@ -324,9 +290,29 @@ void RegisterBasicLibraryApi(State *s) {
             }
         }
 
-        if (has_custom_base && (base_i < 2 || base_i > 36)) {
-            return inter::NativeToFakeluaNil(state);
+        if (!has_custom_base) {
+            if (v.Type() == VarType::Int) return a0;
+            if (v.Type() == VarType::Float) return a0;
+            if (v.Type() != VarType::String && v.Type() != VarType::StringId) {
+                return inter::NativeToFakeluaNil(state);
+            }
+        } else {
+            // Lua 5.4：带 base 时第 1 参必须是 string，不能隐式接受数字或其他类型。
+            if (v.Type() != VarType::String && v.Type() != VarType::StringId) {
+                ThrowFakeluaException(std::string("bad argument #1 to 'tonumber' (string expected, got ") + BasicTypeName(a0) + ")");
+            }
+            if (base_i < 2 || base_i > 36) {
+                return inter::NativeToFakeluaNil(state);
+            }
         }
+
+        std::string_view raw = v.GetString()->Str();
+        // Trim leading and trailing whitespace per Lua spec（不先拷整串）
+        size_t start = raw.find_first_not_of(" \t\n\r\f\v");
+        if (start == std::string_view::npos) return inter::NativeToFakeluaNil(state);
+        size_t end = raw.find_last_not_of(" \t\n\r\f\v");
+        std::string_view trimmed = raw.substr(start, end - start + 1);
+
         int base = static_cast<int>(base_i);
 
         // Auto-detect 0x/0X prefix when no custom base is provided
@@ -353,7 +339,7 @@ void RegisterBasicLibraryApi(State *s) {
             base = 16;
         }
 
-        if (base == 10) {
+        if (!has_custom_base && base == 10) {
             // 整数：直接在 string_view 上 from_chars，避免拷贝
             std::string_view s_view = trimmed;
             if (!s_view.empty() && s_view[0] == '+') {
@@ -380,8 +366,8 @@ void RegisterBasicLibraryApi(State *s) {
             } else if (str[0] == '+') {
                 i = 1;
             }
-            // Skip 0x/0X prefix for base 16
-            if (base == 16 && i + 2 <= str.size() && str[i] == '0' && (str[i + 1] == 'x' || str[i + 1] == 'X')) {
+            // Lua 5.4：仅无显式 base 自动识别十六进制时剥离 0x/0X；显式 base=16 时 "0x10" 返回 nil。
+            if (!has_custom_base && base == 16 && i + 2 <= str.size() && str[i] == '0' && (str[i + 1] == 'x' || str[i + 1] == 'X')) {
                 i += 2;
             }
             if (i >= str.size()) return inter::NativeToFakeluaNil(state);
@@ -595,27 +581,16 @@ void RegisterBasicLibraryApi(State *s) {
             ThrowFakeluaException("bad argument #1 to 'next' (table expected)");
         }
 
-        bool has_index = (n >= 2);
-        CVar index = has_index ? inter::GetNativeArg(state, args, n, 1) : CVar{static_cast<int>(VarType::Nil)};
-
-        bool found_index = !has_index || index.type_ == static_cast<int>(VarType::Nil);
+        CVar index = (n >= 2) ? inter::GetNativeArg(state, args, n, 1) : CVar{static_cast<int>(VarType::Nil)};
         CVar next_key{static_cast<int>(VarType::Nil)};
         CVar next_val{static_cast<int>(VarType::Nil)};
-        bool has_next = false;
-        TableHelper::ForEachKV(tbl, [&](CVar k, CVar v) {
-            if (has_next) return;
-            if (found_index) {
-                next_key = k;
-                next_val = v;
-                has_next = true;
-                return;
-            }
-            if (KeysEqual(k, index)) {
-                found_index = true;
-            }
-        });
-
-        if (!has_next) return inter::NativeToFakeluaNil(state);
+        const auto status = TableHelper::NextKV(tbl, index, next_key, next_val);
+        if (status == TableHelper::NextKVStatus::kInvalidKey) {
+            ThrowFakeluaException("invalid key to 'next'");
+        }
+        if (status == TableHelper::NextKVStatus::kEnd) {
+            return inter::NativeToFakeluaNil(state);
+        }
         CVar multi = inter::AllocMultiCVar(state, 2);
         inter::SetMultiCVarElement(multi, 0, next_key);
         inter::SetMultiCVarElement(multi, 1, next_val);
