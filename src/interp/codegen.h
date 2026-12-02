@@ -140,8 +140,6 @@ protected:
     enum class PairsIpairsKind { kNone, kPairs, kIpairs };
     [[nodiscard]] PairsIpairsKind TryMatchPairsIpairs(const std::shared_ptr<class SyntaxTreeExplist> &explist_ptr, SyntaxTreeInterfacePtr &out_tbl_arg);
 
-    static const std::unordered_set<std::string> kStringLibraryMethods;
-
     bool check_only_ = false;
     int check_ip_ = 0;// 控制流位置占位，无指令流
     State *s_ = nullptr;

@@ -46,11 +46,17 @@ std::string MyFlexer::RemoveQuotes(const std::string &str) {
         // 需要替换字符串中的转义字符
         return ReplaceEscapeChars(str.substr(1, str.size() - 2));
     } else {
-        // 处理 [[...]] 形式的长字符串（Raw String）
-        DEBUG_ASSERT(str.size() >= 4);
-        DEBUG_ASSERT(str[0] == '[' && str[1] == '[' && str[str.size() - 1] == ']' && str[str.size() - 2] == ']');
+        // 处理 [[...]] / [=[...]=] 形式的长字符串（Raw String）
+        DEBUG_ASSERT(str.size() >= 4 && str.front() == '[' && str.back() == ']');
+        size_t delim_len = 1;
+        while (delim_len < str.size() && str[delim_len] == '=') {
+            ++delim_len;
+        }
+        DEBUG_ASSERT(delim_len < str.size() && str[delim_len] == '[');
+        ++delim_len;// 包含第二个 '['
+        DEBUG_ASSERT(str.size() >= delim_len * 2);
         // 长字符串不需要处理转义字符
-        return str.substr(2, str.size() - 4);
+        return str.substr(delim_len, str.size() - delim_len * 2);
     }
 }
 

@@ -658,6 +658,113 @@ std::vector<TableKV> TableHelper::CollectKVPairs(CVar tbl) {
     return result;
 }
 
+TableHelper::NextKVStatus TableHelper::NextKV(CVar tbl, CVar key, CVar &out_key, CVar &out_val) {
+    if (tbl.type_ != static_cast<int>(VarType::Table) || !tbl.data_.t) return NextKVStatus::kEnd;
+    VarTable *t = tbl.data_.t;
+    EnsureNativeSpecSnapshot(t);
+
+    auto advance_from = [&](int region, uint32_t pos) -> NextKVStatus {
+        if (region == 0) {
+            if (t->spec_keys && t->spec_vals && t->spec_count > 0) {
+                for (uint32_t i = pos; i < t->spec_count; ++i) {
+                    if (t->spec_keys[i].type_ != kNilType && t->spec_vals[i].type_ != kNilType) {
+                        out_key = t->spec_keys[i];
+                        out_val = t->spec_vals[i];
+                        return NextKVStatus::kFound;
+                    }
+                }
+            }
+            region = 1;
+            pos = 0;
+        }
+        if (region == 1) {
+            for (uint32_t i = pos; i < t->arr_size_; ++i) {
+                if (t->arr_[i].type_ != kNilType) {
+                    out_key = CVar{kIntType};
+                    out_key.data_.i = static_cast<int64_t>(i) + 1;
+                    out_val = t->arr_[i];
+                    return NextKVStatus::kFound;
+                }
+            }
+            region = 2;
+            pos = 0;
+        }
+        if (region == 2) {
+            if (t->bucket_count_ == 0) {
+                for (uint32_t i = pos; i < t->count_; ++i) {
+                    const auto &qd = t->quick_data_[i];
+                    if (qd.key.type_ != kNilType && qd.val.type_ != kNilType) {
+                        out_key = qd.key;
+                        out_val = qd.val;
+                        return NextKVStatus::kFound;
+                    }
+                }
+            } else if (t->nodes_ && t->active_list_) {
+                for (uint32_t i = pos; i < t->count_; ++i) {
+                    const auto &entry = t->nodes_[t->active_list_[i]].entry;
+                    if (entry.key.type_ != kNilType && entry.val.type_ != kNilType) {
+                        out_key = entry.key;
+                        out_val = entry.val;
+                        return NextKVStatus::kFound;
+                    }
+                }
+            }
+        }
+        return NextKVStatus::kEnd;
+    };
+
+    if (key.type_ == kNilType) {
+        return advance_from(0, 0);
+    }
+    if (key.type_ == kFloatType && std::isnan(key.data_.f)) {
+        return NextKVStatus::kInvalidKey;
+    }
+    key = NormalizeTableKey(key);
+
+    if (t->spec_keys && t->spec_vals && t->spec_count > 0) {
+        for (uint32_t i = 0; i < t->spec_count; ++i) {
+            if (t->spec_keys[i].type_ != kNilType && t->spec_vals[i].type_ != kNilType && VarKeyEqual(t->spec_keys[i], key)) {
+                return advance_from(0, i + 1);
+            }
+        }
+    }
+
+    if (key.type_ == kIntType && static_cast<uint64_t>(key.data_.i) - 1 < t->arr_size_) {
+        const uint32_t arr_idx = static_cast<uint32_t>(key.data_.i - 1);
+        if (t->arr_[arr_idx].type_ != kNilType) {
+            return advance_from(1, arr_idx + 1);
+        }
+        return NextKVStatus::kInvalidKey;
+    }
+
+    if (t->count_ > 0) {
+        const uint32_t hash = VarKeyHash(key);
+        if (t->bucket_count_ == 0) {
+            for (uint32_t i = 0; i < t->count_; ++i) {
+                const auto &qd = t->quick_data_[i];
+                if (qd.hash == hash && qd.key.type_ != kNilType && qd.val.type_ != kNilType && VarKeyEqual(qd.key, key)) {
+                    return advance_from(2, i + 1);
+                }
+            }
+        } else if (t->nodes_ && t->active_list_) {
+            const uint32_t mask = t->bucket_count_ - 1;
+            uint32_t curr_idx = hash & mask;
+            if (t->nodes_[curr_idx].entry.key.type_ != kNilType) {
+                while (true) {
+                    const auto &node = t->nodes_[curr_idx];
+                    if (node.entry.hash == hash && node.entry.val.type_ != kNilType && VarKeyEqual(node.entry.key, key)) {
+                        return advance_from(2, node.active_pos + 1);
+                    }
+                    if (node.next == VarTable::INVALID_INDEX) break;
+                    curr_idx = node.next;
+                }
+            }
+        }
+    }
+
+    return NextKVStatus::kInvalidKey;
+}
+
 int64_t TableHelper::GetTableLen(CVar tbl) {
     if (tbl.type_ != static_cast<int>(VarType::Table) || !tbl.data_.t) return 0;
     VarTable *t = tbl.data_.t;

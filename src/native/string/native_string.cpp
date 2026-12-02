@@ -1225,9 +1225,16 @@ void RegisterStringLibraryApi(State *s) {
             std::string spec_str(fmt.substr(spec_start, i - spec_start));
             CheckFormatItemSize(spec_str);
 
-            CVar curr_arg = (arg_idx < n) ? inter::GetNativeArg(state, args, n, arg_idx++) : CVar{static_cast<int>(VarType::Nil)};
+            if (arg_idx >= n) {
+                ThrowBadArgument(arg_idx + 1, "format", "no value");
+            }
+            const int curr_arg_num = arg_idx + 1;
+            CVar curr_arg = inter::GetNativeArg(state, args, n, arg_idx++);
 
             if (spec == 'q') {
+                if (spec_str != "%q") {
+                    ThrowFakeluaException("specifier '%q' cannot have modifiers");
+                }
                 if (curr_arg.type_ == static_cast<int>(VarType::Nil)) {
                     res.append("nil");
                 } else if (curr_arg.type_ == static_cast<int>(VarType::Bool)) {
@@ -1280,6 +1287,9 @@ void RegisterStringLibraryApi(State *s) {
                 if (spec_str == "%s") {
                     res.append(sval);
                 } else {
+                    if (sval.find('\0') != std::string::npos) {
+                        ThrowBadArgument(curr_arg_num, "format", "string contains zeros");
+                    }
                     int needed = snprintf(nullptr, 0, spec_str.c_str(), sval.c_str());
                     if (needed > 0) {
                         std::vector<char> buf(static_cast<size_t>(needed) + 1);
@@ -1290,7 +1300,7 @@ void RegisterStringLibraryApi(State *s) {
             } else if (spec == 'd' || spec == 'i') {
                 // Lua 5.4 luaL_checkinteger：float 必须有精确整数表示
                 // （3.9 / 1e20 / inf 报 "number has no integer representation"）
-                int64_t ival = CheckIntegerArg(curr_arg, arg_idx + 1, "format");
+                int64_t ival = CheckIntegerArg(curr_arg, curr_arg_num, "format");
                 std::string llspec = spec_str;
                 llspec.insert(llspec.size() - 1, "ll");
                 int needed = snprintf(nullptr, 0, llspec.c_str(), static_cast<long long>(ival));
@@ -1301,7 +1311,7 @@ void RegisterStringLibraryApi(State *s) {
                 }
             } else if (spec == 'u' || spec == 'x' || spec == 'X' || spec == 'o') {
                 // 同 %d：无符号格式同样要求精确整数表示（Lua 共用 intcase）
-                uint64_t uval = static_cast<uint64_t>(CheckIntegerArg(curr_arg, arg_idx + 1, "format"));
+                uint64_t uval = static_cast<uint64_t>(CheckIntegerArg(curr_arg, curr_arg_num, "format"));
                 std::string llspec = spec_str;
                 llspec.insert(llspec.size() - 1, "ll");
                 int needed = snprintf(nullptr, 0, llspec.c_str(), static_cast<unsigned long long>(uval));
@@ -1324,7 +1334,7 @@ void RegisterStringLibraryApi(State *s) {
                 }
             } else if (spec == 'c') {
                 // Lua 5.4 %c 同样走 luaL_checkinteger：float 必须有精确整数表示
-                int64_t cval = CheckIntegerArg(curr_arg, arg_idx + 1, "format");
+                int64_t cval = CheckIntegerArg(curr_arg, curr_arg_num, "format");
                 res.push_back(static_cast<char>(cval));
             } else if (spec == 'p') {
                 // fakelua 扩展：%p 接受 number 或 nil（输出指针地址），Bool/Table/String 不合法

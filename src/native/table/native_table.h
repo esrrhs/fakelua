@@ -31,6 +31,13 @@ public:
     static CVar CreateTable(State *s);
     // 与 GET_TABLE_ENTRY 一致：spec + (quick XOR buckets)，互斥遍历。
     static void ForEachKV(CVar tbl, const std::function<void(CVar key, CVar val)> &fn);
+    enum class NextKVStatus {
+        kFound,
+        kEnd,
+        kInvalidKey,
+    };
+    // 按与 ForEachKV 相同的顺序 O(1) 定位 key 并返回其后继；key 为 nil 时返回首个条目。
+    static NextKVStatus NextKV(CVar tbl, CVar key, CVar &out_key, CVar &out_val);
     static std::vector<TableKV> CollectKVPairs(CVar tbl);
 };
 

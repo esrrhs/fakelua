@@ -1167,3 +1167,201 @@ TEST(test_string, alignment_lookahead_zero_hex_and_position_capture_replacements
     CallAll(state.GetState(), "test_additional_format_and_capture_contracts", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_string, utf8_escapes_follow_lua54) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    CompileConfig cfg;
+    cfg.debug_mode = false;
+    ASSERT_NO_THROW(CompileString(state.GetState(), R"(
+function utf8_escapes()
+    if #"\u{0}" ~= 1 or string.byte("\u{0}") ~= 0 then return 1 end
+    if "\u{41}" ~= "A" then return 2 end
+    if "\u{0000000000000041}" ~= "A" then return 3 end
+    if string.byte("\u{7f}") ~= 0x7f then return 4 end
+    local s80 = "\u{80}"
+    if #s80 ~= 2 or string.byte(s80, 1) ~= 0xc2 or string.byte(s80, 2) ~= 0x80 then return 5 end
+    local s7ff = "\u{7ff}"
+    if #s7ff ~= 2 or string.byte(s7ff, 1) ~= 0xdf or string.byte(s7ff, 2) ~= 0xbf then return 6 end
+    local s800 = "\u{800}"
+    if #s800 ~= 3 or string.byte(s800, 1) ~= 0xe0 or string.byte(s800, 2) ~= 0xa0 or string.byte(s800, 3) ~= 0x80 then return 7 end
+    if "\u{4e2d}" ~= utf8.char(0x4e2d) then return 8 end
+    local sd800 = "\u{d800}"
+    if #sd800 ~= 3 or string.byte(sd800, 1) ~= 0xed or string.byte(sd800, 2) ~= 0xa0 or string.byte(sd800, 3) ~= 0x80 then return 9 end
+    if "\u{1f600}" ~= utf8.char(0x1f600) then return 10 end
+    if "\u{10ffff}" ~= utf8.char(0x10ffff) then return 11 end
+    local s110000 = "\u{110000}"
+    if #s110000 ~= 4 or string.byte(s110000, 1) ~= 0xf4 or string.byte(s110000, 2) ~= 0x90 then return 12 end
+    local smax = "\u{7fffffff}"
+    if #smax ~= 6 or string.byte(smax, 1) ~= 0xfd or string.byte(smax, 6) ~= 0xbf then return 13 end
+    if "\x41\u{42}\067" ~= "ABC" then return 14 end
+    return 0
+end
+)", cfg));
+    for (auto backend: AllJitTypes()) {
+        int64_t result = -1;
+        Call(state.GetState(), backend, "utf8_escapes", result);
+        EXPECT_EQ(result, 0) << JitTypeName(backend);
+    }
+
+    struct BadCase {
+        const char *src;
+        const char *needle;
+    };
+    const BadCase bad_cases[] = {
+            {"function f() return \"\\u\" end\n", "missing '{'"},
+            {"function f() return \"\\u1234\" end\n", "missing '{'"},
+            {"function f() return \"\\u{}\" end\n", "hexadecimal digit expected"},
+            {"function f() return \"\\u{41\" end\n", "missing '}'"},
+            {"function f() return \"\\u{41g}\" end\n", "missing '}'"},
+            {"function f() return \"\\u{80000000}\" end\n", "UTF-8 value too large"},
+            {"function f() return \"\\u{10000000000000000}\" end\n", "UTF-8 value too large"},
+    };
+    for (const auto &bc: bad_cases) {
+        FakeluaStateGuard bad;
+        SetDebugLogLevel(bad.GetState(), LogLevel::Off);
+        try {
+            CompileString(bad.GetState(), bc.src, cfg);
+            FAIL() << bc.src;
+        } catch (const std::exception &e) {
+            EXPECT_NE(std::string(e.what()).find(bc.needle), std::string::npos) << bc.src << " -> " << e.what();
+        }
+    }
+}
+
+TEST(test_string, long_strings_multilevel_and_unfinished) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    CompileConfig cfg;
+    cfg.debug_mode = false;
+    const std::string src = std::string(R"LUA(
+--[=[comment with ]] and a[1]]=]
+function long_strings()
+    local s1 = [[hello]]
+    if s1 ~= "hello" then return 1 end
+    local s2 = [=[hello]=]
+    if s2 ~= "hello" then return 2 end
+    local s3 = [==[a[=[b]=]c]==]
+    if s3 ~= "a[=[b]=]c" then return 3 end
+    local s4 = [=[a[1]]=]
+    if s4 ~= "a[1]" then return 4 end
+    local s5 = [=[a[1]]]=]
+    if s5 ~= "a[1]]" then return 5 end
+    local s6 = [==[a]=]==]
+    if s6 ~= "a]=" then return 6 end
+    local s7 = [[a]b]]
+    if s7 ~= "a]b" then return 7 end
+    local s8 = [[
+hello]]
+    if s8 ~= "hello" then return 8 end
+    local s9 = [[
+
+hello]]
+    if s9 ~= "\nhello" then return 9 end
+    return 0
+end
+)LUA") + "\nfunction crlf_long()\n    local a = [[\r\nhi]]\n    local b = [[x\r\ny\rz\n\rw]]\n    if a ~= \"hi\" then return 1 end\n    if b ~= \"x\\ny\\nz\\nw\" then return 2 end\n    return 0\nend\n";
+    ASSERT_NO_THROW(CompileString(state.GetState(), src, cfg));
+    for (auto backend: AllJitTypes()) {
+        int64_t r1 = -1;
+        int64_t r2 = -1;
+        Call(state.GetState(), backend, "long_strings", r1);
+        Call(state.GetState(), backend, "crlf_long", r2);
+        EXPECT_EQ(r1, 0) << JitTypeName(backend);
+        EXPECT_EQ(r2, 0) << JitTypeName(backend);
+    }
+
+    for (const char *bad_src: {
+                 "function f() return [[unterminated end\n",
+                 "function f() return [=[unterminated end\n",
+                 "function f() return [=[wrong closer]] end\n",
+                 "function f() return [=[wrong closer]==] end\n",
+                 "function f() return [=[almost]=",
+         }) {
+        FakeluaStateGuard bad;
+        SetDebugLogLevel(bad.GetState(), LogLevel::Off);
+        try {
+            CompileString(bad.GetState(), bad_src, cfg);
+            FAIL() << bad_src;
+        } catch (const std::exception &e) {
+            EXPECT_NE(std::string(e.what()).find("unfinished long string"), std::string::npos) << bad_src << " -> " << e.what();
+        }
+    }
+}
+
+TEST(test_string, colon_pack_unpack_packsize) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    CompileConfig cfg;
+    cfg.debug_mode = false;
+    ASSERT_NO_THROW(CompileString(state.GetState(), R"(
+function test_colon_pack()
+    local packed = (">I4"):pack(42)
+    if packed ~= string.pack(">I4", 42) then return 1 end
+    if (">I4"):packsize() ~= 4 then return 2 end
+    local v, next_pos = (">I4"):unpack(packed)
+    if v ~= 42 or next_pos ~= 5 then return 3 end
+    local fmt = "<i2H"
+    local p2 = fmt:pack(-3, 7)
+    if fmt:packsize() ~= 4 then return 4 end
+    local a, b, pos2 = fmt:unpack(p2)
+    if a ~= -3 or b ~= 7 or pos2 ~= 5 then return 5 end
+    return 0
+end
+)", cfg));
+    for (auto backend: AllJitTypes()) {
+        int64_t result = -1;
+        Call(state.GetState(), backend, "test_colon_pack", result);
+        EXPECT_EQ(result, 0) << JitTypeName(backend);
+    }
+}
+
+TEST(test_string, format_missing_args_nul_modifiers_and_q_modifiers) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    CompileConfig cfg;
+    cfg.debug_mode = false;
+    ASSERT_NO_THROW(CompileString(state.GetState(), R"(
+local function must_err(fn, needle)
+    local ok, err = pcall(fn)
+    if ok then return false end
+    return string.find(tostring(err), needle, 1, true) ~= nil
+end
+
+function test_format_edges()
+    -- Missing args must error with "no value"
+    if not must_err(function() return string.format("%s") end, "no value") then return 1 end
+    if not must_err(function() return string.format("%d") end, "no value") then return 2 end
+    if not must_err(function() return string.format("%q") end, "no value") then return 3 end
+    if not must_err(function() return string.format("%p") end, "no value") then return 4 end
+    if not must_err(function() return string.format("%d %s", 1) end, "no value") then return 5 end
+
+    -- Explicit nil remains valid for %s and %q
+    if string.format("%s", nil) ~= "nil" then return 6 end
+    if string.format("%q", nil) ~= "nil" then return 7 end
+
+    -- Plain %s allows embedded NUL; modified %s rejects embedded NUL
+    local with_nul = "a\0b"
+    if string.format("%s", with_nul) ~= with_nul then return 8 end
+    if not must_err(function() return string.format("%10s", with_nul) end, "string contains zeros") then return 9 end
+    if not must_err(function() return string.format("%-5s", with_nul) end, "string contains zeros") then return 10 end
+    if not must_err(function() return string.format("%.2s", with_nul) end, "string contains zeros") then return 11 end
+    if string.format("%5s", "hi") ~= "   hi" then return 12 end
+
+    -- %q cannot have modifiers
+    if not must_err(function() return string.format("%10q", "abc") end, "specifier '%q' cannot have modifiers") then return 13 end
+    if not must_err(function() return string.format("%-q", "abc") end, "specifier '%q' cannot have modifiers") then return 14 end
+    if not must_err(function() return string.format("%.2q", "abc") end, "specifier '%q' cannot have modifiers") then return 15 end
+
+    -- Existing contract: string.format("%s", {}) errors
+    if not must_err(function() return string.format("%s", {}) end, "string expected") then return 16 end
+
+    return 0
+end
+)", cfg));
+    for (auto backend: AllJitTypes()) {
+        int64_t result = -1;
+        Call(state.GetState(), backend, "test_format_edges", result);
+        EXPECT_EQ(result, 0) << JitTypeName(backend);
+    }
+}

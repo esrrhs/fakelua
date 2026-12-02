@@ -1929,8 +1929,6 @@ private:
     enum class PairsIpairsKind { kNone, kPairs, kIpairs };
     [[nodiscard]] PairsIpairsKind TryMatchPairsIpairs(const std::shared_ptr<class SyntaxTreeExplist> &explist_ptr, SyntaxTreeInterfacePtr &out_tbl_arg);
 
-    static const std::unordered_set<std::string> kStringLibraryMethods;
-
     int check_ip_ = 0;
     std::string file_name_;
     const AnalysisResult *ar_ = nullptr;
@@ -1983,9 +1981,6 @@ private:
 };
 
 }// namespace
-
-const std::unordered_set<std::string> RegisterPeakChecker::kStringLibraryMethods = {"len",  "sub",    "rep",  "reverse", "lower", "upper",  "byte",
-                                                                                    "char", "format", "dump", "find",    "match", "gmatch", "gsub"};
 
 [[noreturn]] void RegisterPeakChecker::ThrowError(const std::string &msg, const SyntaxTreeInterfacePtr &ptr) {
     ThrowFakeluaException(std::format("Code generate failed, {} at {}", msg, SyntaxTreeLocationStr(file_name_, ptr)));
@@ -3461,7 +3456,7 @@ int RegisterPeakChecker::CompileFunctioncall(const SyntaxTreeInterfacePtr &funct
         std::vector<int> final_args;
         final_args.push_back(method_obj);
         for (int a: arg_regs) final_args.push_back(a);
-        if (kStringLibraryMethods.contains(fc->Name())) {
+        if (StringLibraryMethods().contains(fc->Name())) {
             return place_callname("string." + fc->Name(), final_args);
         }
         const int k = AllocReg();

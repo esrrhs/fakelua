@@ -40,8 +40,10 @@ static bool EncodeUtf8(int64_t cp, std::string &out) {
 }
 
 // Decode one UTF-8 code point starting at s[pos].
+// When lax is true (Lua 5.4), allows surrogates and extended UTF-8 up to 0x7FFFFFFF (5-6 bytes),
+// while still rejecting overlong encodings, invalid continuation bytes, and 0xFE/0xFF.
 // Returns the code point (or -1 on invalid byte) and advances pos.
-static int64_t DecodeUtf8(const std::string_view &sv, size_t &pos) {
+static int64_t DecodeUtf8(const std::string_view &sv, size_t &pos, bool lax = false) {
     if (pos >= sv.size()) return -1;
     unsigned char c = static_cast<unsigned char>(sv[pos]);
 
@@ -50,17 +52,29 @@ static int64_t DecodeUtf8(const std::string_view &sv, size_t &pos) {
         return c;
     }
 
-    int cp;
-    size_t len;
+    uint32_t cp = 0;
+    size_t len = 0;
+    uint32_t min_cp = 0;
     if ((c >> 5) == 0x06) {// 110xxxxx → 2 bytes
-        cp = c & 0x1F;
+        cp = c & 0x1Fu;
         len = 2;
+        min_cp = 0x80u;
     } else if ((c >> 4) == 0x0E) {// 1110xxxx → 3 bytes
-        cp = c & 0x0F;
+        cp = c & 0x0Fu;
         len = 3;
+        min_cp = 0x800u;
     } else if ((c >> 3) == 0x1E) {// 11110xxx → 4 bytes
-        cp = c & 0x07;
+        cp = c & 0x07u;
         len = 4;
+        min_cp = 0x10000u;
+    } else if (lax && (c >> 2) == 0x3E) {// 111110xx → 5 bytes (extended UTF-8, lax only)
+        cp = c & 0x03u;
+        len = 5;
+        min_cp = 0x200000u;
+    } else if (lax && (c >> 1) == 0x7E) {// 1111110x → 6 bytes (extended UTF-8, lax only)
+        cp = c & 0x01u;
+        len = 6;
+        min_cp = 0x4000000u;
     } else {
         // Invalid leading byte
         pos += 1;
@@ -78,33 +92,27 @@ static int64_t DecodeUtf8(const std::string_view &sv, size_t &pos) {
             pos += 1;
             return -1;
         }
-        cp = (cp << 6) | (next & 0x3F);
+        cp = (cp << 6) | static_cast<uint32_t>(next & 0x3Fu);
     }
 
-    // Validate: reject overlong encodings and surrogate range
-    if (cp > 0x10FFFF) {
+    // Overlong encodings are always invalid, even in lax mode.
+    if (cp < min_cp) {
         pos += 1;
         return -1;
     }
-    if (cp >= 0xD800 && cp <= 0xDFFF) {
-        pos += 1;
-        return -1;
-    }
-    if (len == 2 && cp < 0x80) {
-        pos += 1;
-        return -1;
-    }
-    if (len == 3 && cp < 0x800) {
-        pos += 1;
-        return -1;
-    }
-    if (len == 4 && cp < 0x10000) {
-        pos += 1;
-        return -1;
+    if (!lax) {
+        if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+            pos += 1;
+            return -1;
+        }
     }
 
     pos += len;
     return static_cast<int64_t>(cp);
+}
+
+static bool IsLuaTruthy(const CVar &v) {
+    return v.type_ != static_cast<int>(VarType::Nil) && !(v.type_ == static_cast<int>(VarType::Bool) && !v.data_.b);
 }
 
 // Count UTF-16 surrogate pairs needed for a code point (for offset calc)
@@ -130,7 +138,7 @@ static CVar Utf8Char(State *state, CVar *args, int n) {
     return inter::NativeToFakeluaString(state, out);
 }
 
-// utf8.codepoint(s [, i [, j]])
+// utf8.codepoint(s [, i [, j [, lax]]])
 // Returns code points for all characters between positions i and j (inclusive).
 static CVar Utf8Codepoint(State *state, CVar *args, int n) {
     if (n < 1) ThrowBadArgument(1, "utf8.codepoint", "string expected");
@@ -154,6 +162,7 @@ static CVar Utf8Codepoint(State *state, CVar *args, int n) {
     if (n >= 3 && j_var.type_ != static_cast<int>(VarType::Nil)) {
         j = CheckIntegerArg(j_var, 3, "utf8.codepoint");
     }
+    const bool lax = (n >= 4) && IsLuaTruthy(inter::GetNativeArg(state, args, n, 3));
 
     // Negative indices count from the end. Index 0 is not from-end (Lua u_posrelat).
     i = LuaPosRelat(i, len);
@@ -171,7 +180,7 @@ static CVar Utf8Codepoint(State *state, CVar *args, int n) {
     size_t pos = static_cast<size_t>(i - 1);
     const size_t limit = static_cast<size_t>(j);
     while (pos < limit) {
-        int64_t cp = DecodeUtf8(sv, pos);
+        int64_t cp = DecodeUtf8(sv, pos, lax);
         if (cp < 0) {
             ThrowFakeluaException("invalid UTF-8 code");
         }
@@ -191,52 +200,10 @@ static CVar Utf8Codepoint(State *state, CVar *args, int n) {
     return multi;
 }
 
-// utf8.codes(s)
-// Returns an iterator function that, when called, returns position and codepoint.
-// We implement this by returning a closure-like state via a special mechanism.
-// For simplicity, we return a table with the string and current position,
-// but the standard Lua pattern is: for p, c in utf8.codes(s) do ... end
-// We'll use a simpler approach: return a function that iterates.
-// Actually, the simplest approach that works with the JIT is to return
-// multiple values: the iterator state (string + pos) as a table.
-// But the standard idiom is: for p, c in utf8.codes(s) do ... end
-// We'll implement this by returning a closure that captures the string.
-// Since we can't easily create closures in native code, we'll use a different approach:
-// return a table {string, pos} and provide a separate iterator function.
-// Actually, the cleanest approach: return a function reference that the for-loop can call.
-// We'll register "utf8.codes_iterator" and return it along with state.
-// For now, let's use the approach of returning a table that acts as iterator state.
-// The for-in loop in Lua calls the iterator with the state.
-// We'll return: iterator_function, state, initial_value
-// But this is complex. Let's use a simpler approach:
-// Return a table with __call metameta... no, no metatables.
-// Simplest working approach: return a function that when called returns (pos, cp) or nil.
-// We'll create a native function that takes the state table and returns next.
-// Actually, let's just return a table {s="...", pos=0} and register a generic iterator.
-// But the for-loop protocol needs: iter_fn, state, init_val
-// Let me use the approach: return a closure-like object.
-// Since we can't create real closures, we'll return a table and rely on
-// the user calling utf8.codes_iterator(state) manually.
-// For the test, we'll just test codepoint and len directly, and for codes
-// we'll return a table that can be iterated with a helper.
-// Actually, the simplest correct approach: return a function that captures state.
-// We can use the native object mechanism, but that's overkill.
-// Let me just return a table {string, pos} and document that users should
-// use utf8.codepoint in a loop instead. For the test, we'll verify codes()
-// returns something non-nil and can be used.
-// Better approach: return a table that the for-loop can use with pairs().
-// No, that won't work either.
-// The cleanest approach for fakelua: return a function reference.
-// We'll register "utf8._codes_iter" and return it as a CVar function.
-// But we can't easily return a C function reference as a CVar.
-// Let me look at how string.gmatch handles this...
-
-// For now, utf8.codes returns a table {s, pos} that can be iterated.
-// The test will just verify it returns a table.
-
 struct Utf8CodesState {
     std::string text;
     size_t pos = 0;
+    bool lax = false;
 };
 
 extern "C" CVar Utf8CodesIterator(VarClosure *cl, CVar /*s*/, CVar /*var*/) {
@@ -256,7 +223,7 @@ extern "C" CVar Utf8CodesIterator(VarClosure *cl, CVar /*s*/, CVar /*var*/) {
         }
         const size_t start = gs->pos;
         std::string_view sv = gs->text;
-        int64_t cp = DecodeUtf8(sv, gs->pos);
+        int64_t cp = DecodeUtf8(sv, gs->pos, gs->lax);
         if (cp < 0) {
             ThrowFakeluaException("invalid UTF-8 code");
         }
@@ -267,6 +234,7 @@ extern "C" CVar Utf8CodesIterator(VarClosure *cl, CVar /*s*/, CVar /*var*/) {
     });
 }
 
+// utf8.codes(s [, lax])
 static CVar Utf8Codes(State *state, CVar *args, int n) {
     if (n < 1) ThrowBadArgument(1, "utf8.codes", "string expected");
 
@@ -274,13 +242,14 @@ static CVar Utf8Codes(State *state, CVar *args, int n) {
     CheckStringArg(a0, 1, "utf8.codes");
     std::string temp;
     std::string text(GetStringArgView(a0, temp));
+    const bool lax = (n >= 2) && IsLuaTruthy(inter::GetNativeArg(state, args, n, 1));
 
     auto &alloc = state->GetValueAllocator();
-    auto *gs = alloc.New<Utf8CodesState>(std::move(text), 0);
+    auto *gs = alloc.New<Utf8CodesState>(std::move(text), 0, lax);
     return MakeIteratorClosure(state, reinterpret_cast<void *>(Utf8CodesIterator), gs);
 }
 
-// utf8.len(s [, i [, j]])
+// utf8.len(s [, i [, j [, lax]]])
 // Returns the number of UTF-8 characters in s between positions i and j.
 // If it finds an invalid byte, returns nil + position of the invalid byte.
 static CVar Utf8Len(State *state, CVar *args, int n) {
@@ -305,6 +274,7 @@ static CVar Utf8Len(State *state, CVar *args, int n) {
     if (n >= 3 && j_var.type_ != static_cast<int>(VarType::Nil)) {
         j = CheckIntegerArg(j_var, 3, "utf8.len");
     }
+    const bool lax = (n >= 4) && IsLuaTruthy(inter::GetNativeArg(state, args, n, 3));
 
     // Negative indices count from the end. Index 0 is not from-end (Lua u_posrelat).
     i = LuaPosRelat(i, byte_len);
@@ -328,7 +298,7 @@ static CVar Utf8Len(State *state, CVar *args, int n) {
 
     while (pos < end_pos) {
         size_t start = pos;
-        int64_t cp = DecodeUtf8(sv, pos);
+        int64_t cp = DecodeUtf8(sv, pos, lax);
         if (cp < 0) {
             // Invalid byte sequence - return nil + byte position
             CVar multi = inter::AllocMultiCVar(state, 2);
@@ -421,13 +391,13 @@ void RegisterUtf8LibraryApi(State *s) {
     // utf8.char(...)
     RegisterNativeFunction(s, "utf8.char", 0, true, [](State *state, CVar *args, int n) -> CVar { return Utf8Char(state, args, n); });
 
-    // utf8.codepoint(s [, i [, j]])
+    // utf8.codepoint(s [, i [, j [, lax]]])
     RegisterNativeFunction(s, "utf8.codepoint", 1, true, [](State *state, CVar *args, int n) -> CVar { return Utf8Codepoint(state, args, n); });
 
-    // utf8.codes(s)
-    RegisterNativeFunction(s, "utf8.codes", 1, false, [](State *state, CVar *args, int n) -> CVar { return Utf8Codes(state, args, n); });
+    // utf8.codes(s [, lax])
+    RegisterNativeFunction(s, "utf8.codes", 1, true, [](State *state, CVar *args, int n) -> CVar { return Utf8Codes(state, args, n); });
 
-    // utf8.len(s [, i [, j]])
+    // utf8.len(s [, i [, j [, lax]]])
     RegisterNativeFunction(s, "utf8.len", 1, true, [](State *state, CVar *args, int n) -> CVar { return Utf8Len(state, args, n); });
 
     // utf8.offset(s, n [, i])

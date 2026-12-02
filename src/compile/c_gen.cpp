@@ -211,13 +211,10 @@ void CGen::UniquifyFuncCNames() {
 // 第一部分：核心调度与编排
 // ===========================================================================
 
-// string 库方法名集合（对齐 Lua 5.4）。
-const std::unordered_set<std::string> CGen::kStringLibraryMethods = {"len", "sub", "rep", "reverse", "lower", "upper", "byte", "char", "format", "dump", "find", "match", "gmatch", "gsub"};
-
 // 非表值的 colon 方法调用转发（s:match() ≡ string.match(s, ...)）。
 // 返回空串表示不匹配，调用方回退到 FlGetTableStrId。
 std::string CGen::TryBuildLibraryMethodCall(const std::string &method_name, const std::vector<std::string> &args) {
-    if (!kStringLibraryMethods.contains(method_name)) {
+    if (!StringLibraryMethods().contains(method_name)) {
         return {};
     }
     std::string arg_list;
@@ -4754,7 +4751,7 @@ std::string CGen::TryCompileBuiltinStringCall(const std::shared_ptr<SyntaxTreeFu
     }
 
     const std::string method_name = callee_var->GetName();
-    if (!CGen::kStringLibraryMethods.contains(method_name)) {
+    if (!StringLibraryMethods().contains(method_name)) {
         return {};
     }
 
