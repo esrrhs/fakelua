@@ -32,6 +32,7 @@
 //   --once           run init + fini only, without the update loop
 //                    (one-shot script / self-check)
 //   --jit_type=n     0=tcc 1=gcc 2=interp (default 0)
+//   --mode=kernel    reject float literals and '/' at compile time
 //   --debug          enable debug mode
 //
 // Services whose logic is entirely in Lua can use flua's built-in modules (e.g.
@@ -54,6 +55,7 @@ using namespace fakelua;
 DEFINE_bool(debug, false, "enable debug mode");
 DEFINE_bool(once, false, "run init + fini only, without the update loop (one-shot script)");
 DEFINE_int32(jit_type, 0, "jit type: 0=tcc, 1=gcc, 2=interp");
+DEFINE_string(mode, "default", "language profile: default, or kernel (reject float literals and '/')");
 // 常驻服务会把 stdout 当日志用，编译期的 INFO 噪音盖掉真实错误，所以宿主默认只到 Warn。
 DEFINE_int32(log_level, static_cast<int>(LogLevel::Warn), "min log level: 0=Trace 1=Debug 2=Info 3=Warn 4=Error 5=Critical 6=Off");
 
@@ -213,6 +215,8 @@ int main(int argc, char **argv) {
                             "\n"
                             "update is called back-to-back; the script paces itself if it needs\n"
                             "to (os.sleep takes milliseconds). --once runs init + fini only.\n"
+                            "--mode=kernel rejects floating-point literals and '/' at compile time.\n"
+                            "The default profile is unchanged.\n"
                             "\n"
                             "Graceful exit, runs fini first:\n"
                             "  return a non-zero code from update\n"
@@ -247,6 +251,12 @@ int main(int argc, char **argv) {
         }
         CompileConfig cfg;
         cfg.debug_mode = FLAGS_debug;
+        if (FLAGS_mode == "kernel") {
+            cfg.mode = CompileMode::Kernel;
+        } else if (FLAGS_mode != "default") {
+            std::cerr << "flua: invalid --mode=" << FLAGS_mode << " (expected default or kernel)" << std::endl;
+            return 1;
+        }
         // 只编译并初始化实际选中的那一个后端，避免 __fakelua_init 在多个后端重复执行副作用。
         const auto chosen = static_cast<JITType>(FLAGS_jit_type);
         cfg.disable_jit[JIT_TCC] = (chosen != JIT_TCC);

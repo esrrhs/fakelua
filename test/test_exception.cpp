@@ -2302,3 +2302,169 @@ TEST(exception, cross_engine_closure_throw_merges_gcc_and_interp_frames) {
         EXPECT_TRUE(e.Loc().ends_with(":2")) << e.Loc() << "\n" << e.what();
     }
 }
+
+namespace {
+
+CompileConfig QuietConfig() {
+    CompileConfig cfg;
+    cfg.debug_mode = false;
+    return cfg;
+}
+
+CompileConfig KernelConfig() {
+    CompileConfig cfg = QuietConfig();
+    cfg.mode = CompileMode::Kernel;
+    return cfg;
+}
+
+void ExpectCompileFails(const std::string &src, const std::string &needle, const CompileConfig &cfg = QuietConfig()) {
+    FakeluaStateGuard sg;
+    SetDebugLogLevel(sg.GetState(), LogLevel::Off);
+    try {
+        CompileString(sg.GetState(), src, cfg);
+        FAIL() << "expected compile failure containing \"" << needle << "\"\n" << src;
+    } catch (const std::exception &e) {
+        EXPECT_NE(std::string(e.what()).find(needle), std::string::npos) << e.what();
+    }
+}
+
+void ExpectRuns(const std::string &src, const char *fn, int expected, const CompileConfig &cfg = QuietConfig()) {
+    FakeluaStateGuard sg;
+    SetDebugLogLevel(sg.GetState(), LogLevel::Off);
+    ASSERT_NO_THROW(CompileString(sg.GetState(), src, cfg)) << src;
+    for (const auto jit: AllJitTypes()) {
+        int ret = -1;
+        Call(sg.GetState(), jit, fn, ret);
+        EXPECT_EQ(ret, expected) << static_cast<int>(jit);
+    }
+}
+
+}// namespace
+
+TEST(exception, file_level_executable_statements_fail) {
+    ExpectCompileFails("function f() return 1 end\nf()\n", "unsupported file-level statement");
+    ExpectCompileFails("a = 1\n", "unsupported file-level statement");
+    ExpectCompileFails("return 1\n", "unsupported file-level statement");
+    ExpectCompileFails("if true then end\n", "unsupported file-level statement");
+    ExpectCompileFails("while false do end\n", "unsupported file-level statement");
+}
+
+TEST(exception, file_level_local_cannot_be_reassigned) {
+    ExpectCompileFails(R"(
+local a = 1
+function f()
+    a = 2
+    return a
+end
+)", "cannot reassign file-level constant");
+}
+
+TEST(exception, implicit_global_read_and_write_fail) {
+    ExpectCompileFails("function main()\n    x = 1\n    return x\nend\n", "no implicit globals");
+    ExpectCompileFails("function main()\n    return x\nend\n", "no implicit globals");
+}
+
+TEST(exception, direct_call_arity_is_compile_time) {
+    const char *header = R"(
+local function g(a, b)
+    return a
+end
+local function h(...)
+    return 7
+end
+)";
+    ExpectCompileFails(std::string(header) + "function few() return g(1) end\n", "wrong number of arguments");
+    ExpectCompileFails(std::string(header) + "function many() return g(1, 2, 3) end\n", "wrong number of arguments");
+    ExpectRuns(std::string(header) + "function vararg_ok() return h(1, 2, 3) end\n", "vararg_ok", 7);
+}
+
+TEST(exception, named_call_arity_is_runtime) {
+    FakeluaStateGuard sg;
+    auto *s = sg.GetState();
+    SetDebugLogLevel(s, LogLevel::Off);
+    const auto cfg = QuietConfig();
+    ASSERT_NO_THROW(CompileString(s, "package \"Lib\"\nfunction g(a, b)\n    return a\nend\n", cfg));
+    ASSERT_NO_THROW(CompileString(s, R"(
+function call_few()
+    return Lib.g(1)
+end
+function call_many()
+    return Lib.g(1, 2, 3)
+end
+function call_ok()
+    return Lib.g(4, 5)
+end
+)", cfg));
+    for (const auto jit: AllJitTypes()) {
+        int ret = 0;
+        EXPECT_THROW(Call(s, jit, "call_few", ret), std::exception);
+        EXPECT_THROW(Call(s, jit, "call_many", ret), std::exception);
+        ret = 0;
+        Call(s, jit, "call_ok", ret);
+        EXPECT_EQ(ret, 4);
+    }
+}
+
+TEST(exception, string_arithmetic_is_not_coerced) {
+    const char *src = "function bad()\n    return \"10\" + 1\nend\n";
+    FakeluaStateGuard sg;
+    SetDebugLogLevel(sg.GetState(), LogLevel::Off);
+    ASSERT_NO_THROW(CompileString(sg.GetState(), src, QuietConfig()));
+    for (const auto jit: AllJitTypes()) {
+        int ret = 0;
+        try {
+            Call(sg.GetState(), jit, "bad", ret);
+            FAIL() << "\"10\" + 1 must not become 11";
+        } catch (const std::exception &e) {
+            EXPECT_NE(std::string(e.what()).find("non-numeric"), std::string::npos) << e.what();
+            EXPECT_EQ(ret, 0);
+        }
+    }
+}
+
+TEST(exception, method_definition_and_missing_self_fail) {
+    ExpectCompileFails("function T:f(x)\n    return x\nend\n", "Unsupported function name with method definition");
+    ExpectCompileFails(R"(
+local function f(self, x)
+    return x
+end
+function missing()
+    return f()
+end
+)", "wrong number of arguments");
+}
+
+TEST(exception, kernel_mode_rejects_float_literal_and_division) {
+    const auto kernel = KernelConfig();
+    ExpectCompileFails("function f() return 3.14 end\n", "floating-point literal is forbidden in --mode=kernel", kernel);
+    ExpectCompileFails("function f() return 1.0 end\n", "floating-point literal is forbidden in --mode=kernel", kernel);
+    ExpectCompileFails("function f() return 1e2 end\n", "floating-point literal is forbidden in --mode=kernel", kernel);
+    ExpectCompileFails("function f() return -1.5 end\n", "floating-point literal is forbidden in --mode=kernel", kernel);
+    ExpectCompileFails("function f() return 1 / 2 end\n", "float division '/' is forbidden in --mode=kernel", kernel);
+    ExpectCompileFails("function f(a, b)\n    return a / b\nend\n", "float division '/' is forbidden in --mode=kernel", kernel);
+    ExpectRuns(R"(
+function half()
+    local x = 1 / 2
+    local y = 3.14
+    if x == 0.5 and y > 3 then return 1 end
+    return 0
+end
+)", "half", 1);
+    ExpectRuns(R"(
+function kernel_int()
+    local n = 1 + 2 * 3
+    local q = 7 // 2
+    local s = "3.14"
+    if #s ~= 4 then return 0 end
+    if 0x10 ~= 16 then return 0 end
+    return n + q
+end
+)", "kernel_int", 10, kernel);
+    ExpectRuns(R"(
+function slash_text()
+    local s = "1 / 2"
+    if s ~= "1 / 2" then return 0 end
+    return 1
+end
+)", "slash_text", 1, kernel);
+}

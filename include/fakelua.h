@@ -366,6 +366,13 @@ inline JitTypeSpan CCodeJitTypes() {
     return span;
 }
 
+// 语言 profile。Default 保持宿主 JIT 和浮点。Kernel 只在编译期拒绝浮点字面量和 `/`，
+// 不改 CVar、运行时头文件，也不把 C 后端变成裸机后端。
+enum class CompileMode {
+    Default = 0,
+    Kernel,
+};
+
 // 控制编译器的配置项
 struct CompileConfig {
     // 跳过 JIT 编译。仅进行词法分析和语法解析。
@@ -377,6 +384,8 @@ struct CompileConfig {
     // 记录生成的 C 代码（全局变量、函数声明、函数实现，不含公共头部）。
     // 开启后可通过 GetLastRecordedCCode(State*) 获取最近一次编译产生的代码片段。
     bool record_c_code = false;
+    // flua 的 `--mode=kernel` 对应 CompileMode::Kernel。默认值不要改成 Kernel。
+    CompileMode mode = CompileMode::Default;
 };
 
 inline void DisableAllJit(CompileConfig &cfg) {

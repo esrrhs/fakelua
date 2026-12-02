@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Language
+
+- `flua --mode=kernel` (`CompileConfig::mode = CompileMode::Kernel`) rejects floating-point literals and `/` at compile time. The default profile, float specialization, and the 16-byte `CVar` stay as they are.
+- Short-string `\xHH` escapes follow Lua (exactly two hex digits). `\ddd` stays decimal, so `\033` is byte 33.
+
 ## 2.1.0
 
 This release covers the work after v2.0.0. The public ABI stays at `SOVERSION` 2.
