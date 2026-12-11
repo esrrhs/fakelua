@@ -53,8 +53,9 @@ include_directories(./)
 include_directories(../include)
 include_directories(../src)
 include_directories(../src/platform)
-# Boost.JSON include for unit tests
-if (FAKELUA_WITH_BOOST)
+# Boost.JSON include for unit tests（FAKELUA_WITH_BOOST 是 src/ 作用域的派生变量，
+# 兄弟目录 test/ 看不到，这里用缓存开关 FAKELUA_WITH_JSON 直接判定。）
+if (FAKELUA_WITH_JSON)
     include_directories(${BOOST_SOURCE_DIR}/libs/json/include)
 endif ()
 
@@ -144,7 +145,13 @@ endif ()
 if (FAKELUA_WITH_COMPRESS)
     list(APPEND _fl_test_libs lz4_static)
 endif ()
-if (FAKELUA_WITH_OPENSSL)
+# FAKELUA_WITH_OPENSSL 是 src/ 作用域派生变量，test/ 看不到，按同一规则从缓存开关重派生：
+# OpenSSL 在 crypto/http/libevent 任一开启时需要。
+set(_fl_test_with_openssl OFF)
+if (FAKELUA_WITH_CRYPTO OR FAKELUA_WITH_HTTP OR FAKELUA_WITH_NET OR FAKELUA_WITH_EVENT OR FAKELUA_WITH_MYSQL OR FAKELUA_WITH_REDIS)
+    set(_fl_test_with_openssl ON)
+endif ()
+if (_fl_test_with_openssl)
     list(APPEND _fl_test_libs OpenSSL::SSL OpenSSL::Crypto)
 endif ()
 target_link_libraries(unit_tests PRIVATE ${_fl_test_libs})
