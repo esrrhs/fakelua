@@ -1,18 +1,32 @@
 #include "common.h"
 
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/trim.hpp>
-#include <boost/charconv.hpp>
-#include <locale>
+#include "charconv_wrap.h"
 
 namespace fakelua {
 
 std::string JoinString(const std::vector<std::string> &strs, const std::string &sep) {
-    return boost::algorithm::join(strs, sep);
+    std::string out;
+    for (size_t i = 0; i < strs.size(); ++i) {
+        if (i != 0) out += sep;
+        out += strs[i];
+    }
+    return out;
 }
 
 void TrimInplace(std::string &str) {
-    boost::algorithm::trim(str, std::locale::classic());
+    // 与 boost::algorithm::trim(s, classic locale) 一致：C locale 的 isspace 恰是
+    // 这 6 个 ASCII 空白字节。手写集合可避免 std::isspace(c, locale) 在
+    // unsigned char 形参下找不到 ctype facet 抛 bad_cast（libstdc++ 实测行为）。
+    const auto is_space = [](char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+    };
+    size_t begin = 0;
+    while (begin < str.size() && is_space(str[begin])) ++begin;
+    size_t end = str.size();
+    while (end > begin && is_space(str[end - 1])) --end;
+    if (begin == 0 && end == str.size()) return;
+    str.erase(end);
+    str.erase(0, begin);
 }
 
 /*
@@ -305,7 +319,7 @@ const char *SkipPlus(const char *first, const char *last) {
     return first;
 }
 
-bool ConsumeAll(boost::charconv::from_chars_result r, const char *last) {
+bool ConsumeAll(flchar::from_chars_result r, const char *last) {
     return r.ec == std::errc{} && r.ptr == last;
 }
 
@@ -322,7 +336,7 @@ bool TryParseInt64(const std::string_view &input, int64_t &out) {
         return false;
     }
 
-    auto r = boost::charconv::from_chars(first, last, out, 10);
+    auto r = flchar::from_chars(first, last, out, 10);
     return ConsumeAll(r, last);
 }
 
@@ -337,7 +351,7 @@ bool TryParseDouble(const std::string_view &input, double &out) {
         return false;
     }
 
-    auto r = boost::charconv::from_chars(first, last, out);
+    auto r = flchar::from_chars(first, last, out);
     if (!ConsumeAll(r, last)) {
         return false;
     }
@@ -379,7 +393,7 @@ int64_t ToInteger(const std::string_view &input) {
         // For negative hex, parse as unsigned so the magnitude 0x8000000000000000
         // (which is INT64_MIN) does not overflow a signed from_chars.
         uint64_t uval = 0;
-        auto r = boost::charconv::from_chars(first, last, uval, base);
+        auto r = flchar::from_chars(first, last, uval, base);
         if (!ConsumeAll(r, last)) {
             if (r.ec == std::errc::result_out_of_range) {
                 ThrowFakeluaException(std::format("ToInteger failed, result out of range: {}", input));
@@ -399,7 +413,7 @@ int64_t ToInteger(const std::string_view &input) {
             result = -result;// 其他情况取负
         }
     } else {
-        auto r = boost::charconv::from_chars(first, last, result, base);
+        auto r = flchar::from_chars(first, last, result, base);
         if (!ConsumeAll(r, last)) {
             if (r.ec == std::errc::result_out_of_range) {
                 ThrowFakeluaException(std::format("ToInteger failed, result out of range: {}", input));
@@ -456,7 +470,7 @@ double ToFloat(const std::string_view &input) {
             // to correctly handle values >= 0x8000000000000000 (e.g. 0xFFFFFFFFFFFFFFFF).
             const char *digits = input.data() + prefix_len;
             uint64_t uval = 0;
-            auto r = boost::charconv::from_chars(digits, last, uval, 16);
+            auto r = flchar::from_chars(digits, last, uval, 16);
             if (!ConsumeAll(r, last)) {
                 if (r.ec == std::errc::result_out_of_range) {
                     ThrowFakeluaException(std::format("ToFloat failed, result out of range: {}", input));
@@ -467,7 +481,7 @@ double ToFloat(const std::string_view &input) {
         }
     } else {
         first = SkipPlus(first, last);
-        auto r = boost::charconv::from_chars(first, last, result);
+        auto r = flchar::from_chars(first, last, result);
         if (!ConsumeAll(r, last)) {
             if (r.ec == std::errc::result_out_of_range) {
                 ThrowFakeluaException(std::format("ToFloat failed, result out of range: {}", input));
