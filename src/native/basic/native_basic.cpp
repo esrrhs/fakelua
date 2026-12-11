@@ -12,7 +12,7 @@
 #include "var/var_multi.h"
 #include "var/var_string.h"
 #include "var/var_table.h"
-#include <boost/charconv.hpp>
+#include "util/charconv_wrap.h"
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
@@ -37,7 +37,7 @@ static bool LuaStrToFloat(std::string_view s, double &out) {
         }
     }
     double dval = 0.0;
-    auto r = boost::charconv::from_chars(s.data(), s.data() + s.size(), dval);
+    auto r = flchar::from_chars(s.data(), s.data() + s.size(), dval);
     if (r.ptr != s.data() + s.size()) {
         return false;
     }
@@ -346,7 +346,7 @@ void RegisterBasicLibraryApi(State *s) {
                 s_view.remove_prefix(1);
             }
             int64_t ival = 0;
-            auto r = boost::charconv::from_chars(s_view.data(), s_view.data() + s_view.size(), ival);
+            auto r = flchar::from_chars(s_view.data(), s_view.data() + s_view.size(), ival);
             if (r.ec == std::errc{} && r.ptr == s_view.data() + s_view.size()) {
                 return inter::NativeToFakeluaInt(state, ival);
             }
@@ -372,7 +372,7 @@ void RegisterBasicLibraryApi(State *s) {
             }
             if (i >= str.size()) return inter::NativeToFakeluaNil(state);
             uint64_t acc = 0;
-            auto ir = boost::charconv::from_chars(str.data() + i, str.data() + str.size(), acc, base);
+            auto ir = flchar::from_chars(str.data() + i, str.data() + str.size(), acc, base);
             if (ir.ec != std::errc{} || ir.ptr != str.data() + str.size()) {
                 // 无自定义进制时 Lua 接受 0x1p1 / 0x1.8 这类十六进制浮点。
                 if (!has_custom_base) return try_lua_float();

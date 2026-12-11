@@ -14,12 +14,49 @@ CPMAddPackage(
 )
 
 file(GLOB TEST_SRC_LIST "*.cpp")
+# 模块关掉（FAKELUA_WITH_<X>=OFF 或 FAKELUA_MINIMAL=ON）时对应测试源不编译：
+# 它依赖的注册函数、Lua 模块、第三方头都不在，留着编不过、编过也跑不过。
+set(_fl_test_module_map
+    COMPRESS:test_compress.cpp
+    CONTAINER:test_container.cpp
+    CRYPTO:test_crypto.cpp
+    CSV:test_csv.cpp
+    EVENT:test_event.cpp
+    HTTP:test_http.cpp
+    INI:test_ini.cpp
+    JSON:test_json.cpp
+    LOG:test_log.cpp
+    MYSQL:test_mysql.cpp
+    NET:test_net.cpp
+    PROCESS:test_process.cpp
+    PROTOBUF:test_protobuf.cpp
+    RANDOM:test_random.cpp
+    REDIS:test_redis.cpp
+    RUNTIME:test_runtime.cpp
+    SERIALIZE:test_serialize.cpp
+    SQLITE:test_sqlite.cpp
+    TIMER:test_timer.cpp
+    TOML:test_toml.cpp
+    URL:test_url.cpp
+    XML:test_xml.cpp
+    YAML:test_yaml.cpp
+)
+foreach (_fl_entry IN LISTS _fl_test_module_map)
+    string(REPLACE ":" ";" _fl_pair "${_fl_entry}")
+    list(GET _fl_pair 0 _fl_mod)
+    list(GET _fl_pair 1 _fl_file)
+    if (NOT FAKELUA_WITH_${_fl_mod})
+        list(REMOVE_ITEM TEST_SRC_LIST ${CMAKE_CURRENT_SOURCE_DIR}/${_fl_file})
+    endif ()
+endforeach ()
 include_directories(./)
 include_directories(../include)
 include_directories(../src)
 include_directories(../src/platform)
 # Boost.JSON include for unit tests
-include_directories(${BOOST_SOURCE_DIR}/libs/json/include)
+if (FAKELUA_WITH_BOOST)
+    include_directories(${BOOST_SOURCE_DIR}/libs/json/include)
+endif ()
 
 find_package(PkgConfig QUIET)
 set(LUA_FOUND FALSE)
@@ -78,6 +115,10 @@ ELSE ()
 ENDIF ()
 
 add_executable(unit_tests ${TEST_SRC_LIST})
+# 模块开关宏（0/1）：个别测试把可选模块当夹具时用 #if FAKELUA_WITH_X 门控自己。
+foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
+    target_compile_definitions(unit_tests PRIVATE FAKELUA_WITH_${_fl_mod}=$<BOOL:${FAKELUA_WITH_${_fl_mod}}>)
+endforeach ()
 # Direct MySQL connection/pool unit tests use their internal dependency headers.
 foreach (_fl_test_dependency event_core mariadbclient libmariadb)
     if (TARGET ${_fl_test_dependency})
@@ -95,7 +136,18 @@ endif ()
 find_package(Threads REQUIRED)
 # test_crypto calls OpenSSL APIs directly; Windows fakelua.dll does not
 # re-export them (--exclude-libs,ALL), so unit_tests must link OpenSSL itself.
-target_link_libraries(unit_tests PRIVATE fakelua gtest_main ${LUA_LIBRARIES} Threads::Threads Boost::container lz4_static OpenSSL::SSL OpenSSL::Crypto)
+# 模块关掉时对应目标不存在，按开关挑（与 src 的 TARGET_LIB 同口径）。
+set(_fl_test_libs fakelua gtest_main ${LUA_LIBRARIES} Threads::Threads)
+if (FAKELUA_WITH_CONTAINER)
+    list(APPEND _fl_test_libs Boost::container)
+endif ()
+if (FAKELUA_WITH_COMPRESS)
+    list(APPEND _fl_test_libs lz4_static)
+endif ()
+if (FAKELUA_WITH_OPENSSL)
+    list(APPEND _fl_test_libs OpenSSL::SSL OpenSSL::Crypto)
+endif ()
+target_link_libraries(unit_tests PRIVATE ${_fl_test_libs})
 
 add_test(NAME unit COMMAND ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}/unit_tests
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR})

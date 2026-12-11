@@ -3,33 +3,79 @@
 #include <cstring>
 #include "fakelua.h"
 #include "jit/tcc_jit.h"
+#ifdef FAKELUA_WITH_COMPRESS
 #include "native/compress/native_compress.h"
+#endif
+#ifdef FAKELUA_WITH_CONTAINER
 #include "native/container/native_container.h"
+#endif
+#ifdef FAKELUA_WITH_CRYPTO
 #include "native/crypto/native_crypto.h"
+#endif
+#ifdef FAKELUA_WITH_CSV
 #include "native/csv/native_csv.h"
+#endif
+#ifdef FAKELUA_WITH_EVENT
 #include "native/event/native_event.h"
+#endif
+#ifdef FAKELUA_WITH_HTTP
 #include "native/http/native_http.h"
+#endif
+#ifdef FAKELUA_WITH_INI
 #include "native/ini/native_ini.h"
+#endif
 #include "native/io/native_io.h"
+#ifdef FAKELUA_WITH_JSON
 #include "native/json/native_json.h"
+#endif
+#ifdef FAKELUA_WITH_LOG
 #include "native/log/native_log.h"
+#endif
+#ifdef FAKELUA_WITH_MYSQL
 #include "native/mysql/native_mysql.h"
+#endif
 #include "native/native_io_context.h"
+#ifdef FAKELUA_WITH_NET
 #include "native/net/native_net.h"
+#endif
 #include "native/os/native_os.h"
+#ifdef FAKELUA_WITH_PROCESS
 #include "native/process/native_process.h"
+#endif
+#ifdef FAKELUA_WITH_PROTOBUF
 #include "native/protobuf/native_protobuf.h"
+#endif
+#ifdef FAKELUA_WITH_RANDOM
 #include "native/random/native_random.h"
+#endif
+#ifdef FAKELUA_WITH_REDIS
 #include "native/redis/native_redis.h"
+#endif
+#ifdef FAKELUA_WITH_RUNTIME
 #include "native/runtime/native_runtime.h"
+#endif
+#ifdef FAKELUA_WITH_SERIALIZE
 #include "native/serialize/native_serialize.h"
+#endif
+#ifdef FAKELUA_WITH_SQLITE
 #include "native/sqlite/native_sqlite.h"
+#endif
+#ifdef FAKELUA_WITH_TIMER
 #include "native/timer/native_timer.h"
+#endif
+#ifdef FAKELUA_WITH_TOML
 #include "native/toml/native_toml.h"
+#endif
+#ifdef FAKELUA_WITH_URL
 #include "native/url/native_url.h"
+#endif
 #include "native/utf8/native_utf8.h"
+#ifdef FAKELUA_WITH_XML
 #include "native/xml/native_xml.h"
+#endif
+#ifdef FAKELUA_WITH_YAML
 #include "native/yaml/native_yaml.h"
+#endif
 #include "util/logging.h"
 #include "util/utf8_io.h"
 
@@ -328,31 +374,78 @@ State::State(const StateConfig &config) : config_(config), compiler_(this), heap
         log_sink_ = decltype(log_sink_)(CreateLogSink(config_.log_file, config_.log_max_size, config_.log_max_files), &DestroyLogSink);
     }
 
+    // 核心模块（basic/math/table/string/os/utf8/io）在 RegisterNativeObjectApi 里注册。
     RegisterNativeObjectApi(this);
+#ifdef FAKELUA_WITH_NET
     net::RegisterNetLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_HTTP
     http::RegisterHttpLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_URL
     url::RegisterUrlLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_TIMER
     timer::RegisterTimerLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_RUNTIME
     runtime::RegisterRuntimeLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_SERIALIZE
     serialize::RegisterSerializeLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_PROTOBUF
     protobuf::RegisterProtobufLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_CRYPTO
     crypto::RegisterCryptoLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_COMPRESS
     compress::RegisterCompressLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_JSON
     json::RegisterJsonLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_CSV
     csv::RegisterCsvLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_SQLITE
     sqlite::RegisterSqliteLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_MYSQL
     mysql::RegisterMysqlLibraryApi(this);
     mysql::RegisterMysqlPoolApi(this);
+#endif
+#ifdef FAKELUA_WITH_REDIS
     redis::RegisterRedisLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_PROCESS
     process::RegisterProcessLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_EVENT
     event::RegisterEventLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_RANDOM
     random::RegisterRandomLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_CONTAINER
     container::RegisterContainerLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_YAML
     yaml::RegisterYamlLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_XML
     xml::RegisterXmlLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_TOML
     toml::RegisterTomlLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_INI
     ini::RegisterIniLibraryApi(this);
+#endif
+#ifdef FAKELUA_WITH_LOG
     log::RegisterLogLibraryApi(this);
+#endif
 }
 
 }// namespace fakelua

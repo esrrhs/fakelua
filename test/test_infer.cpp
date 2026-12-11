@@ -151,6 +151,8 @@ TEST(infer, test_infer_degrade_func_call) {
 // Regression (issue #36): a method call on a call result (`make():get(k)`)
 // inside a parameterised function used to SIGSEGV during math-parameter
 // discovery. It must now compile, and still evaluate like the two-step form.
+// Lua 夹具用了 container.map，container 模块关闭（minimal）时跳过。
+#if FAKELUA_WITH_CONTAINER
 TEST(infer, test_infer_method_call_on_call) {
     const auto code = InferGetCCode("./infer/test_infer_method_call_on_call.lua");
     ASSERT_NE(code.find("FlCallClosure"), std::string::npos);
@@ -166,6 +168,7 @@ TEST(infer, test_infer_method_call_on_call) {
         ASSERT_EQ(ret, 45);
     });
 }
+#endif
 
 // Mid-way degradation: a parameter-bound for loop. n is a math param.
 // int 特化：sum/i 都是 int64_t。float 特化：Lua 5.4 仍走整数 for（FlForLimitToInt），

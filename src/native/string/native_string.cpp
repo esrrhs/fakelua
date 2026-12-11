@@ -11,8 +11,7 @@
 #include "var/var_multi.h"
 #include "var/var_string.h"
 #include <algorithm>
-#include <boost/algorithm/string.hpp>
-#include <boost/endian/conversion.hpp>
+#include <bit>
 #include <cctype>
 #include <cinttypes>
 #include <climits>
@@ -28,6 +27,7 @@
 #include <shared_mutex>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -245,24 +245,31 @@ struct PackMachine {
     int align = 0;// 0 = no alignment
 
     static bool NativeIsBig() {
-        return boost::endian::order::native == boost::endian::order::big;
+        return std::endian::native == std::endian::big;
     }
 
+    // 与 boost::endian::endian_store<T, N, order> 同义：把 v 的低 N 字节按
+    // 指定字节序写出（N 小于 sizeof(T) 时截断，调用方都是无符号整型）。
     template<class T, std::size_t N>
     static void StoreN(unsigned char *p, T v, bool big) {
-        if (big) {
-            boost::endian::endian_store<T, N, boost::endian::order::big>(p, v);
-        } else {
-            boost::endian::endian_store<T, N, boost::endian::order::little>(p, v);
+        using U = std::make_unsigned_t<T>;
+        const U u = static_cast<U>(v);
+        for (std::size_t i = 0; i < N; ++i) {
+            const unsigned shift = static_cast<unsigned>(8 * (big ? (N - 1 - i) : i));
+            p[i] = static_cast<unsigned char>((u >> shift) & 0xff);
         }
     }
 
+    // 与 boost::endian::endian_load<T, N, order> 同义：读 N 字节零扩展成 T。
     template<class T, std::size_t N>
     static T LoadN(const unsigned char *p, bool big) {
-        if (big) {
-            return boost::endian::endian_load<T, N, boost::endian::order::big>(p);
+        using U = std::make_unsigned_t<T>;
+        U u = 0;
+        for (std::size_t i = 0; i < N; ++i) {
+            const unsigned shift = static_cast<unsigned>(8 * (big ? (N - 1 - i) : i));
+            u = static_cast<U>(u | (static_cast<U>(p[i]) << shift));
         }
-        return boost::endian::endian_load<T, N, boost::endian::order::little>(p);
+        return static_cast<T>(u);
     }
 
     // data 指向主机字节序下的整数/IEEE 位型。n=3,5,6,7 时调用方传入的是 uint64_t*。
@@ -730,6 +737,59 @@ std::string_view GetStringArgView(CVar a, std::string &temp) {
     return {};
 }
 
+// ── Boost.Algorithm 替代实现（语义与 boost::algorithm::*（classic locale）一致）──
+
+// 按 classic locale 裁剪两端（left/right 独立控制）。C locale 的 isspace 就是
+// 6 个 ASCII 空白字节，手写集合避免 std::isspace(c, locale) 在 unsigned char
+// 形参下找不到 ctype facet 抛 bad_cast（libstdc++ 实测行为）。
+static bool IsSpaceClassic(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+static void TrimClassic(std::string &str, bool left, bool right) {
+    size_t begin = 0;
+    if (left) {
+        while (begin < str.size() && IsSpaceClassic(str[begin])) ++begin;
+    }
+    size_t end = str.size();
+    if (right) {
+        while (end > begin && IsSpaceClassic(str[end - 1])) --end;
+    }
+    if (begin == 0 && end == str.size()) return;
+    str.erase(end);
+    str.erase(0, begin);
+}
+
+// classic locale 的 tolower 只折叠 ASCII A-Z（>=128 的字节原样通过）。
+static char LowerClassic(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+static bool IEqualsSv(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (LowerClassic(a[i]) != LowerClassic(b[i])) return false;
+    }
+    return true;
+}
+
+static bool IContainsSv(std::string_view sv, std::string_view needle) {
+    if (needle.size() > sv.size()) return false;
+    if (needle.empty()) return true;
+    for (size_t i = 0; i + needle.size() <= sv.size(); ++i) {
+        if (IEqualsSv(sv.substr(i, needle.size()), needle)) return true;
+    }
+    return false;
+}
+
+static bool IStartsWithSv(std::string_view sv, std::string_view prefix) {
+    return prefix.size() <= sv.size() && IEqualsSv(sv.substr(0, prefix.size()), prefix);
+}
+
+static bool IEndsWithSv(std::string_view sv, std::string_view suffix) {
+    return suffix.size() <= sv.size() && IEqualsSv(sv.substr(sv.size() - suffix.size()), suffix);
+}
+
 void RegisterStringLibraryApi(State *s) {
     if (!s) return;
 
@@ -872,7 +932,7 @@ void RegisterStringLibraryApi(State *s) {
         CheckStringArg(a0, 1, "string.trim");
         std::string temp;
         std::string out(GetStringArgView(a0, temp));
-        boost::algorithm::trim(out, std::locale::classic());
+        TrimClassic(out, true, true);
         return inter::NativeToFakeluaStringView(state, out);
     });
 
@@ -883,7 +943,7 @@ void RegisterStringLibraryApi(State *s) {
         CheckStringArg(a0, 1, "string.trim_left");
         std::string temp;
         std::string out(GetStringArgView(a0, temp));
-        boost::algorithm::trim_left(out, std::locale::classic());
+        TrimClassic(out, true, false);
         return inter::NativeToFakeluaStringView(state, out);
     });
 
@@ -893,7 +953,7 @@ void RegisterStringLibraryApi(State *s) {
         CheckStringArg(a0, 1, "string.trim_right");
         std::string temp;
         std::string out(GetStringArgView(a0, temp));
-        boost::algorithm::trim_right(out, std::locale::classic());
+        TrimClassic(out, false, true);
         return inter::NativeToFakeluaStringView(state, out);
     });
 
@@ -912,7 +972,18 @@ void RegisterStringLibraryApi(State *s) {
             ThrowFakeluaException("bad argument #2 to 'string.split' (separator must be non-empty)");
         }
         std::vector<std::string> parts;
-        boost::algorithm::iter_split(parts, input, boost::algorithm::first_finder(sep));
+        {
+            size_t start = 0;
+            for (;;) {
+                const size_t pos = input.find(sep, start);
+                if (pos == std::string::npos) {
+                    parts.push_back(input.substr(start));
+                    break;
+                }
+                parts.push_back(input.substr(start, pos - start));
+                start = pos + sep.size();
+            }
+        }
         CVar tbl = table::TableHelper::CreateTable(state);
         for (size_t i = 0; i < parts.size(); ++i) {
             table::TableHelper::SetTableInt(state, tbl, static_cast<int64_t>(i + 1), inter::NativeToFakeluaStringView(state, parts[i]));
@@ -944,7 +1015,12 @@ void RegisterStringLibraryApi(State *s) {
             std::string temp;
             parts.emplace_back(GetStringArgView(item, temp));
         }
-        return inter::NativeToFakeluaStringView(state, boost::algorithm::join(parts, sep));
+        std::string joined;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (i != 0) joined += sep;
+            joined += parts[i];
+        }
+        return inter::NativeToFakeluaStringView(state, joined);
     });
 
     // string.starts_with(s, prefix)
@@ -958,7 +1034,7 @@ void RegisterStringLibraryApi(State *s) {
         std::string temp0, temp1;
         std::string_view sv = GetStringArgView(a0, temp0);
         std::string_view prefix = GetStringArgView(a1, temp1);
-        return inter::NativeToFakeluaBool(state, boost::algorithm::starts_with(sv, prefix));
+        return inter::NativeToFakeluaBool(state, sv.starts_with(prefix));
     });
 
     // string.ends_with(s, suffix)
@@ -972,7 +1048,7 @@ void RegisterStringLibraryApi(State *s) {
         std::string temp0, temp1;
         std::string_view sv = GetStringArgView(a0, temp0);
         std::string_view suffix = GetStringArgView(a1, temp1);
-        return inter::NativeToFakeluaBool(state, boost::algorithm::ends_with(sv, suffix));
+        return inter::NativeToFakeluaBool(state, sv.ends_with(suffix));
     });
 
     // string.contains(s, needle)
@@ -986,7 +1062,7 @@ void RegisterStringLibraryApi(State *s) {
         std::string temp0, temp1;
         std::string_view sv = GetStringArgView(a0, temp0);
         std::string_view needle = GetStringArgView(a1, temp1);
-        return inter::NativeToFakeluaBool(state, boost::algorithm::contains(sv, needle));
+        return inter::NativeToFakeluaBool(state, sv.contains(needle));
     });
 
     // string.replace(s, from, to) — 字面量全局替换（Boost.Algorithm）
@@ -1007,7 +1083,21 @@ void RegisterStringLibraryApi(State *s) {
         if (from.empty()) {
             ThrowFakeluaException("bad argument #2 to 'string.replace' (search string must be non-empty)");
         }
-        boost::algorithm::replace_all(out, from, to);
+        {
+            std::string replaced;
+            size_t pos = 0;
+            for (;;) {
+                const size_t found = out.find(from, pos);
+                if (found == std::string::npos) {
+                    replaced.append(out, pos, std::string::npos);
+                    break;
+                }
+                replaced.append(out, pos, found - pos);
+                replaced += to;
+                pos = found + from.size();
+            }
+            out = std::move(replaced);
+        }
         return inter::NativeToFakeluaStringView(state, out);
     });
 
@@ -1022,7 +1112,7 @@ void RegisterStringLibraryApi(State *s) {
         std::string temp0, temp1;
         std::string_view a = GetStringArgView(a0, temp0);
         std::string_view b = GetStringArgView(a1, temp1);
-        return inter::NativeToFakeluaBool(state, boost::algorithm::iequals(a, b, std::locale::classic()));
+        return inter::NativeToFakeluaBool(state, IEqualsSv(a, b));
     });
 
     // string.icontains(s, needle) — ASCII 大小写不敏感包含
@@ -1036,7 +1126,7 @@ void RegisterStringLibraryApi(State *s) {
         std::string temp0, temp1;
         std::string_view sv = GetStringArgView(a0, temp0);
         std::string_view needle = GetStringArgView(a1, temp1);
-        return inter::NativeToFakeluaBool(state, boost::algorithm::icontains(sv, needle, std::locale::classic()));
+        return inter::NativeToFakeluaBool(state, IContainsSv(sv, needle));
     });
 
     // string.istarts_with(s, prefix) / string.iends_with(s, suffix) — ASCII 大小写不敏感
@@ -1050,7 +1140,7 @@ void RegisterStringLibraryApi(State *s) {
         std::string temp0, temp1;
         std::string_view sv = GetStringArgView(a0, temp0);
         std::string_view prefix = GetStringArgView(a1, temp1);
-        return inter::NativeToFakeluaBool(state, boost::algorithm::istarts_with(sv, prefix, std::locale::classic()));
+        return inter::NativeToFakeluaBool(state, IStartsWithSv(sv, prefix));
     });
 
     RegisterNativeFunction(s, "string.iends_with", 2, false, [](State *state, CVar *args, int n) -> CVar {
@@ -1063,7 +1153,7 @@ void RegisterStringLibraryApi(State *s) {
         std::string temp0, temp1;
         std::string_view sv = GetStringArgView(a0, temp0);
         std::string_view suffix = GetStringArgView(a1, temp1);
-        return inter::NativeToFakeluaBool(state, boost::algorithm::iends_with(sv, suffix, std::locale::classic()));
+        return inter::NativeToFakeluaBool(state, IEndsWithSv(sv, suffix));
     });
 
     RegisterNativeFunction(s, "string.byte", 1, true, [](State *state, CVar *args, int n) -> CVar {
