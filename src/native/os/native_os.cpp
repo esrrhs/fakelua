@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <random>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -40,6 +41,25 @@ static int64_t GetIntArg(State *state, CVar *args, int n, int index, int64_t def
     if (index >= n) return default_val;
     CVar a = inter::GetNativeArg(state, args, n, index);
     return inter::CVarToInteger(a, default_val);
+}
+
+// boost::filesystem::unique_path 的替代：把 model 里的每个 '%' 换成随机十六进制数字。
+// std::filesystem 没有 unique_path（MinGW 的 libstdc++ 也没有），只能手写。
+static fs::path UniquePathModel(const std::string &model) {
+    thread_local std::mt19937_64 rng([] {
+        std::random_device rd;
+        uint64_t seed = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+        seed ^= static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+        return seed;
+    }());
+    std::string out = model;
+    for (char &c: out) {
+        if (c == '%') {
+            const unsigned v = static_cast<unsigned>(rng() % 16);
+            c = v < 10 ? static_cast<char>('0' + v) : static_cast<char>('a' + (v - 10));
+        }
+    }
+    return fs::path(out);
 }
 
 static fs::path PathArg(State *state, CVar *args, int n, int index, const char *fname) {
@@ -449,7 +469,7 @@ void RegisterOsLibraryApi(State *s) {
         return inter::NativeToFakeluaStringView(state, std::string_view(buf.data()));
 #else
         for (int i = 0; i < 32; ++i) {
-            auto p = dir / fs::unique_path("lua_%%%%-%%%%-%%%%-%%%%", ec);
+            auto p = dir / UniquePathModel("lua_%%%%-%%%%-%%%%-%%%%");
             if (ec) return inter::NativeToFakeluaNil(state);
             HANDLE h = ::CreateFileW(p.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (h == INVALID_HANDLE_VALUE) continue;
@@ -460,7 +480,7 @@ void RegisterOsLibraryApi(State *s) {
 #endif
     });
 
-    // --- Boost.Filesystem 扩展（Lua 5.4 os 没有这些）---
+    // --- 文件系统扩展（Lua 5.4 os 没有这些）---
 
     RegisterNativeFunction(s, "os.exists", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.exists");
@@ -493,9 +513,13 @@ void RegisterOsLibraryApi(State *s) {
         std::error_code ec;
         auto ft = fs::last_write_time(p, ec);
         if (ec) return inter::NativeToFakeluaNil(state);
-        // std::filesystem::file_time_type 的纪元未定义，用 clock_cast 换到 system_clock 再取秒。
-        auto syst = std::chrono::clock_cast<std::chrono::system_clock>(ft);
-        auto secs = std::chrono::duration_cast<std::chrono::seconds>(syst.time_since_epoch()).count();
+        // std::filesystem::file_time_type 的纪元未定义，换到系统纪元再取秒。
+        // 不用 clock_cast：部分 libc++ 版本没有该 API。用两个时钟各自的
+        // now() 差出纪元偏移（两次 now 间隔微秒级，对秒精度足够）。
+        const auto delta = std::chrono::system_clock::now().time_since_epoch() -
+                           fs::file_time_type::clock::now().time_since_epoch();
+        const auto since_epoch = ft.time_since_epoch() + delta;
+        auto secs = std::chrono::duration_cast<std::chrono::seconds>(since_epoch).count();
         return inter::NativeToFakeluaLonglong(state, static_cast<long long>(secs));
     });
 
