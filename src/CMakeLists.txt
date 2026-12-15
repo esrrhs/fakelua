@@ -771,6 +771,99 @@ target_include_directories(fakelua PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/fakelua>
 )
 
+# AOT 链接依赖清单：flua --aot 在运行时按它拼链接行（仅静态构建生成，放在 flua 旁边）。
+# 格式逐行 KEY=VALUE：INCLUDE_DIR（可多行）/ DEFINE / LIBRARY（归档路径，顺序即链接顺序，
+# fakelua 本身放最后）/ LIBFLAG（-l 或 -pthread 这类系统旗标）。
+# INTERFACE 目标（纯头文件 Boost 库等）没有归档，用 genex 条件跳过。
+if (NOT FAKELUA_BUILD_SHARED)
+    set(_fl_aot_deps "# fakelua AOT link deps (generated for static builds; consumed by flua --aot)\n")
+    # fakelua 本身必须排在最前面：它引用依赖符号，归档单遍扫描时依赖在它后面才拉得进来。
+    string(APPEND _fl_aot_deps "LIBRARY=$<TARGET_FILE:fakelua>\n")
+    string(APPEND _fl_aot_deps "INCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}\n")
+    string(APPEND _fl_aot_deps "INCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../include\n")
+    string(APPEND _fl_aot_deps "INCLUDE_DIR=${CMAKE_BINARY_DIR}/generated\n")
+    # src/ 目录的全部包含目录（platform 的 FlexLexer.h、Boost 各子库头、libevent 构建头等）：
+    # 胶水代码 include 了 state.h 链条，缺任何一个都会在没有系统头的地方编译失败。
+    get_property(_fl_inc_dirs DIRECTORY PROPERTY INCLUDE_DIRECTORIES)
+    foreach (_fl_inc IN LISTS _fl_inc_dirs)
+        string(APPEND _fl_aot_deps "INCLUDE_DIR=${_fl_inc}\n")
+    endforeach ()
+    foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
+        if (FAKELUA_WITH_${_fl_mod})
+            string(APPEND _fl_aot_deps "DEFINE=FAKELUA_WITH_${_fl_mod}=1\n")
+        endif ()
+    endforeach ()
+    if (FAKELUA_WITH_LIBEVENT)
+        string(APPEND _fl_aot_deps "DEFINE=FAKELUA_WITH_LIBEVENT=1\n")
+    endif ()
+    if (FAKELUA_WITH_BOOST)
+        string(APPEND _fl_aot_deps "DEFINE=FAKELUA_WITH_BOOST=1\n")
+    endif ()
+    foreach (_fl_dep IN LISTS TARGET_LIB)
+        if (_fl_dep STREQUAL "Threads::Threads")
+            string(APPEND _fl_aot_deps "LIBFLAG=-pthread\n")
+        elseif (TARGET ${_fl_dep})
+            # INTERFACE 目标（pugixml::pugixml、event_core、Boost::* 等）本身没有归档，
+            # 顺着 INTERFACE_LINK_LIBRARIES 展开，找到背后的真库目标再写路径；
+            # 非 INTERFACE 目标直接写。展开在配置期做，输出行只剩具体归档路径。
+            # 此外还要跟 LINK_LIBRARIES：静态库的 PRIVATE 依赖（如 boost_stacktrace_backtrace
+            # 的纯库名 backtrace）只在最终链接时才需要，接口里看不到，必须补上。
+            set(_fl_queue ${_fl_dep})
+            set(_fl_seen "")
+            while (_fl_queue)
+                list(POP_FRONT _fl_queue _fl_t)
+                list(FIND _fl_seen ${_fl_t} _fl_seen_pos)
+                if (NOT _fl_seen_pos EQUAL -1)
+                    continue()
+                endif ()
+                list(APPEND _fl_seen ${_fl_t})
+                if (NOT TARGET ${_fl_t})
+                    # 非目标条目：纯库名（boost_stacktrace_backtrace 的 backtrace）补 -l，
+                    # 绝对路径直写，旗标原样带过；其余（genex 等）跳过。
+                    if (_fl_t MATCHES "^/")
+                        string(APPEND _fl_aot_deps "LIBRARY=${_fl_t}\n")
+                    elseif (_fl_t MATCHES "^-")
+                        string(APPEND _fl_aot_deps "LIBFLAG=${_fl_t}\n")
+                    elseif (_fl_t MATCHES "^[A-Za-z0-9_.-]+$")
+                        string(APPEND _fl_aot_deps "LIBFLAG=-l${_fl_t}\n")
+                    endif ()
+                    continue()
+                endif ()
+                # 别名先解到真目标：别名上查 LINK_LIBRARIES 等属性会拿到 NOTFOUND。
+                get_target_property(_fl_real_t ${_fl_t} ALIASED_TARGET)
+                if (_fl_real_t)
+                    set(_fl_t ${_fl_real_t})
+                    list(FIND _fl_seen ${_fl_t} _fl_seen_pos)
+                    if (NOT _fl_seen_pos EQUAL -1)
+                        continue()
+                    endif ()
+                    list(APPEND _fl_seen ${_fl_t})
+                endif ()
+                get_target_property(_fl_t_type ${_fl_t} TYPE)
+                if (NOT _fl_t_type STREQUAL "INTERFACE_LIBRARY")
+                    string(APPEND _fl_aot_deps "LIBRARY=$<TARGET_FILE:${_fl_t}>\n")
+                endif ()
+                foreach (_fl_prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+                    get_target_property(_fl_ilink ${_fl_t} ${_fl_prop})
+                    if (_fl_ilink)
+                        foreach (_fl_e IN LISTS _fl_ilink)
+                            string(REGEX REPLACE "^\\$<LINK_ONLY:(.*)>$" "\\1" _fl_e "${_fl_e}")
+                            string(REGEX REPLACE "^\\$<BUILD_INTERFACE:(.*)>$" "\\1" _fl_e "${_fl_e}")
+                            list(APPEND _fl_queue ${_fl_e})
+                        endforeach ()
+                    endif ()
+                endforeach ()
+            endwhile ()
+        else ()
+            string(APPEND _fl_aot_deps "LIBFLAG=-l${_fl_dep}\n")
+        endif ()
+    endforeach ()
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}/fakelua_aot_deps.txt" CONTENT "${_fl_aot_deps}")
+else ()
+    # 切回共享构建时删掉上次静态配置留下的 deps 文件，避免 shared flua 误以为可 AOT。
+    file(REMOVE "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}/fakelua_aot_deps.txt")
+endif ()
+
 set_target_properties(fakelua PROPERTIES
     VERSION 2.1.0
     SOVERSION 2

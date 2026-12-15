@@ -120,6 +120,7 @@ add_executable(unit_tests ${TEST_SRC_LIST})
 foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
     target_compile_definitions(unit_tests PRIVATE FAKELUA_WITH_${_fl_mod}=$<BOOL:${FAKELUA_WITH_${_fl_mod}}>)
 endforeach ()
+target_compile_definitions(unit_tests PRIVATE FAKELUA_BUILD_SHARED=$<BOOL:${FAKELUA_BUILD_SHARED}>)
 # Direct MySQL connection/pool unit tests use their internal dependency headers.
 foreach (_fl_test_dependency event_core mariadbclient libmariadb)
     if (TARGET ${_fl_test_dependency})

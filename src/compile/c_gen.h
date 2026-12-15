@@ -95,6 +95,8 @@ private:
     void GenerateImpl(const SyntaxTreeInterfacePtr &chunk, GenResult &gr);
     // 加载时一次性绑定 State、堆槽及字符串驻留 ID。
     void GenerateBindings();
+    // AOT 模式时输出函数清单（__fakelua_aot_manifest），供独立可执行文件的胶水代码注册函数。
+    void GenerateAotManifest(const GenResult &gr);
 
     // 根据 AST 节点生成符合规范的 C 函数名称
     std::string CompileFuncName(const SyntaxTreeInterfacePtr &ptr);

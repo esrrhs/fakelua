@@ -281,4 +281,40 @@ TEST(flua_host, empty_directory_exits) {
     EXPECT_EQ(result.err.find("main.init"), std::string::npos) << result.err;
 }
 
+// AOT：flua --aot 把脚本编译成独立可执行文件，产物不依赖 flua 本体即可运行
+// （init 里的 flua.set_exit(7) 成为进程退出码）。仅静态构建有 deps 文件可链。
+#if !FAKELUA_BUILD_SHARED
+TEST(flua_host, aot_executable_runs_standalone) {
+    const auto flua = FluaBinary();
+    ASSERT_TRUE(std::filesystem::exists(flua)) << flua;
+    const auto dir = std::filesystem::temp_directory_path() / "fakelua_flua_host_aot";
+    const auto script = WriteScript(dir, "aot_hello.lua", R"(package "main"
+function init()
+    local a = flua.args()
+    print("AOT-INIT", #a)
+    if #a > 0 then
+        print("AOT-ARG", a[1])
+    end
+    flua.set_exit(7)
+    return 0
+end
+function fini()
+    print("AOT-FINI")
+    return 0
+end
+)");
+    const auto exe = dir / "aot_hello.bin";
+    const auto built = RunFlua(flua, {script.string(), "--aot_out=" + exe.string()});
+    ASSERT_EQ(built.code, 0) << built.err;
+    ASSERT_TRUE(std::filesystem::exists(exe));
+
+    const auto run = RunFlua(exe.string(), {"hello-arg"});
+    EXPECT_EQ(run.code, 7) << run.err;
+    EXPECT_NE(run.out.find("AOT-INIT"), std::string::npos) << run.out;
+    EXPECT_NE(run.out.find("AOT-ARG"), std::string::npos) << run.out;
+    EXPECT_NE(run.out.find("hello-arg"), std::string::npos) << run.out;
+    EXPECT_NE(run.out.find("AOT-FINI"), std::string::npos) << run.out;
+}
+#endif
+
 #endif
