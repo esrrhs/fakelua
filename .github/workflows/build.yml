@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build_type: [debug, release, asan, cov]
+        build_type: [debug, release, asan, cov, static]
 
     runs-on: ubuntu-24.04
     # Cold ASAN builds plus the full instrumented suite can exceed one hour.
@@ -171,6 +171,9 @@ jobs:
               ;;
             cov)
               CMAKE_FLAGS="-DUSE_COV=ON"
+              ;;
+            static)
+              CMAKE_FLAGS="-DCMAKE_BUILD_TYPE=Release -DFAKELUA_BUILD_SHARED=OFF"
               ;;
           esac
 
