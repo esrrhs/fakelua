@@ -6,11 +6,13 @@ AOT 产出（`flua --aot_out=<exe> compiler.lua`）。
 ## 路线
 
 - **种子**：现有 C++ 实现编译出的 `flua`（v0）。
-- **Stage 1（当前）**：纯 Lua 词法分析器 `lexer.lua`，与 `src/compile/flex/scanner.l`
+- **Stage 1（已完成）**：纯 Lua 词法分析器 `lexer.lua`，与 `src/compile/flex/scanner.l`
   逐 token 差分验证（`test_selfhost_lexer`，对 `test/lua` 全语料比对种类/文本/起止行列/错误短语）。
-- **Stage 2**：纯 Lua 解析器（AST），与 bison 前端差分。
-- **Stage 3**：语义分析 + 代码生成（输出与 CGen 兼容的 C 或字节码），
-  由种子/AOT 编译器编译自身，两代产物不动点比对即自举成立。
+- **Stage 2（已完成）**：纯 Lua 解析器 + 语义分析 + 代码生成（`compiler.lua`，单文件），
+  输出与宿主运行时兼容的 C 翻译单元。种子编译出的编译器 exe 再编译自身，
+  两代生成代码逐字节一致（`test_selfhost_compiler` 不动点测试，静态构建启用）。
+  代码生成走通用 CVar 路径，不含数学特化/表特化；不支持的构造（goto、方法定义、
+  generic for 的非 pairs 迭代器等）明确报错，编译器源码本身避开这些用法。
 
 ## 约束
 

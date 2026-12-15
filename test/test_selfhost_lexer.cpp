@@ -158,6 +158,7 @@ TEST(selfhost_lexer, tokenize_matches_flexer_on_corpus) {
     files.push_back(root / "cmd" / "test.lua");
     files.push_back(lexer_lua);
     files.push_back(harness_lua);
+    files.push_back(root / "selfhost" / "compiler.lua");
     std::sort(files.begin(), files.end());
     ASSERT_FALSE(files.empty());
 
