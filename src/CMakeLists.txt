@@ -781,6 +781,13 @@ if (NOT FAKELUA_BUILD_SHARED)
     string(APPEND _fl_aot_deps "LIBRARY=$<TARGET_FILE:fakelua>\n")
     string(APPEND _fl_aot_deps "INCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}\n")
     string(APPEND _fl_aot_deps "INCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../include\n")
+    string(APPEND _fl_aot_deps "INCLUDE_DIR=${CMAKE_BINARY_DIR}/generated\n")
+    # src/ 目录的全部包含目录（platform 的 FlexLexer.h、Boost 各子库头、libevent 构建头等）：
+    # 胶水代码 include 了 state.h 链条，缺任何一个都会在没有系统头的地方编译失败。
+    get_property(_fl_inc_dirs DIRECTORY PROPERTY INCLUDE_DIRECTORIES)
+    foreach (_fl_inc IN LISTS _fl_inc_dirs)
+        string(APPEND _fl_aot_deps "INCLUDE_DIR=${_fl_inc}\n")
+    endforeach ()
     foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
         if (FAKELUA_WITH_${_fl_mod})
             string(APPEND _fl_aot_deps "DEFINE=FAKELUA_WITH_${_fl_mod}=1\n")
