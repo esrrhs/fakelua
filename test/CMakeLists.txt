@@ -138,7 +138,7 @@ find_package(Threads REQUIRED)
 # test_crypto calls OpenSSL APIs directly; Windows fakelua.dll does not
 # re-export them (--exclude-libs,ALL), so unit_tests must link OpenSSL itself.
 # 模块关掉时对应目标不存在，按开关挑（与 src 的 TARGET_LIB 同口径）。
-set(_fl_test_libs fakelua gtest_main ${LUA_LIBRARIES} Threads::Threads)
+set(_fl_test_libs gtest_main ${LUA_LIBRARIES} Threads::Threads)
 if (FAKELUA_WITH_CONTAINER)
     list(APPEND _fl_test_libs Boost::container)
 endif ()
@@ -154,6 +154,7 @@ endif ()
 if (_fl_test_with_openssl)
     list(APPEND _fl_test_libs OpenSSL::SSL OpenSSL::Crypto)
 endif ()
+fakelua_link_fakelua(unit_tests)
 target_link_libraries(unit_tests PRIVATE ${_fl_test_libs})
 
 add_test(NAME unit COMMAND ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}/unit_tests

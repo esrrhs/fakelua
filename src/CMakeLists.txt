@@ -192,7 +192,11 @@ if (FAKELUA_WITH_INI)
     set(FAKELUA_SRC_LIST ${FAKELUA_SRC_LIST} ${inih_SOURCE_DIR}/ini.c)
 endif ()
 
-add_library(fakelua SHARED ${FAKELUA_SRC_LIST})
+if (FAKELUA_BUILD_SHARED)
+    add_library(fakelua SHARED ${FAKELUA_SRC_LIST})
+else ()
+    add_library(fakelua STATIC ${FAKELUA_SRC_LIST})
+endif ()
 # 模块开关同步为源码守卫：注册处用 #ifdef FAKELUA_WITH_<X>。
 foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
     if (FAKELUA_WITH_${_fl_mod})
@@ -205,7 +209,7 @@ endif ()
 if (FAKELUA_WITH_BOOST)
     target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_BOOST=1)
 endif ()
-if (WIN32)
+if (WIN32 AND FAKELUA_BUILD_SHARED)
     # MinGW ld stops auto-exporting as soon as any linked .a (Boost.Filesystem, …)
     # contains a dllexport symbol, so fakelua APIs never reach libfakelua.dll.a.
     # --export-all-symbols forces this target's objects out; --exclude-libs,ALL
@@ -737,7 +741,15 @@ if (WIN32)
     set(TARGET_LIB ${TARGET_LIB} crypt32 bcrypt ws2_32)
 endif()
 
-target_link_libraries(fakelua PRIVATE ${TARGET_LIB})
+if (FAKELUA_BUILD_SHARED)
+    target_link_libraries(fakelua PRIVATE ${TARGET_LIB})
+else ()
+    # 静态库进 export 时，PRIVATE 依赖会被要求一并导出，而第三方多是 CPM
+    # 构建树目标（无法导出，configure 直接报错）。静态形态只在构建树内使用
+    # （flua/AOT 链接静态库），故依赖只写 BUILD_INTERFACE，不进安装接口；
+    # 安装出的 .a 需消费者自行补齐第三方依赖（打包成自包含静态包是后续工作）。
+    target_link_libraries(fakelua PRIVATE $<BUILD_INTERFACE:${TARGET_LIB}>)
+endif ()
 
 # MinGW runtime: drop libgcc_s_seh-1.dll and libwinpthread-1.dll from the shipped DLL.
 #

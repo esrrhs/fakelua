@@ -17,4 +17,4 @@ include_directories(./)
 # via the build_fuzz.sh script.
 
 add_library(fuzz_bridge STATIC fuzz_bridge.cpp fuzz_bridge.h)
-target_link_libraries(fuzz_bridge PRIVATE fakelua)
+fakelua_link_fakelua(fuzz_bridge)

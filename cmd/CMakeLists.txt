@@ -31,7 +31,8 @@ ENDIF ()
 
 add_executable(flua ${LUA_SRC_LIST})
 
-target_link_libraries(flua PRIVATE fakelua gflags::gflags)
+fakelua_link_fakelua(flua)
+target_link_libraries(flua PRIVATE gflags::gflags)
 
 set_target_properties(flua PROPERTIES
     INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}"

@@ -83,6 +83,22 @@ endif ()
 
 option(FAKELUA_BUILD_TESTS "Build unit tests" ON)
 option(FAKELUA_BUILD_BENCHMARKS "Build benchmarks" ON)
+option(FAKELUA_BUILD_SHARED "Build libfakelua as a shared library (OFF = static .a)" ON)
+
+# 静态库被可执行文件链接时必须整包拉入：运行时 JIT 生成的 .so 会回调 libfakelua
+# 内部符号（FL_* 宏展开的 State 方法），这些符号宿主未必直接引用，普通归档链接
+# 会把对应目标文件丢弃，dlopen 时报 undefined symbol。共享库形态直接链即可。
+function (fakelua_link_fakelua target)
+    if (FAKELUA_BUILD_SHARED)
+        target_link_libraries(${target} PRIVATE fakelua)
+    elseif (CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+        target_link_libraries(${target} PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,fakelua>)
+    elseif (APPLE)
+        target_link_libraries(${target} PRIVATE "-Wl,-all_load" fakelua)
+    else ()
+        target_link_libraries(${target} PRIVATE "-Wl,--whole-archive" fakelua "-Wl,--no-whole-archive")
+    endif ()
+endfunction ()
 
 add_subdirectory(src)
 add_subdirectory(cmd)
