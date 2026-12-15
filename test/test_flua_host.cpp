@@ -130,6 +130,8 @@ std::filesystem::path WriteScript(const std::filesystem::path &dir, const char *
 
 }// namespace
 
+// 脚本夹具用了 container.map，container 模块关闭（minimal）时跳过。
+#if FAKELUA_WITH_CONTAINER
 TEST(flua_host, set_exit_code_after_frames) {
     const auto flua = FluaBinary();
     ASSERT_TRUE(std::filesystem::exists(flua)) << flua;
@@ -159,6 +161,7 @@ end
     const auto result = RunFlua(flua, {"--jit_type=2", script.string()});
     EXPECT_EQ(result.code, 4) << result.err;
 }
+#endif
 
 TEST(flua_host, missing_return_is_a_host_error) {
     const auto flua = FluaBinary();

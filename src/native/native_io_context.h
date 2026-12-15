@@ -4,8 +4,10 @@
 // 粒度定在 State：State 是单线程实体，runtime.tick() 里 EVLOOP_NONBLOCK 驱动。
 // 不要另开线程跑 event_base_dispatch / loop(0)。
 
+#if defined(FAKELUA_WITH_LIBEVENT)
 #include <event2/dns.h>
 #include <event2/event.h>
+#endif
 
 #include <cstddef>
 #include <memory>
@@ -27,6 +29,7 @@ public:
     IoContext(const IoContext &) = delete;
     IoContext &operator=(const IoContext &) = delete;
 
+#if defined(FAKELUA_WITH_LIBEVENT)
     event_base *Get() {
         return base_;
     }
@@ -35,6 +38,17 @@ public:
         if (!dns_ && base_) dns_ = evdns_base_new(base_, 1);
         return dns_;
     }
+#else
+    // 无 libevent 的构建（minimal）：State 仍持有 IoContext，但没有任何模块
+    // 会驱动它，Get/Dns 返回 nullptr，Poll 是空转；DispatchScope 语义不变。
+    void *Get() {
+        return nullptr;
+    }
+
+    void *Dns() {
+        return nullptr;
+    }
+#endif
 
     std::size_t Poll();
 
@@ -68,8 +82,10 @@ public:
     };
 
 private:
+#if defined(FAKELUA_WITH_LIBEVENT)
     event_base *base_ = nullptr;
     evdns_base *dns_ = nullptr;
+#endif
     int dispatch_depth_ = 0;
 };
 

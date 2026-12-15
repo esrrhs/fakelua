@@ -1083,6 +1083,8 @@ TEST(test_native_version, same_child_in_multiple_fields) {
     FakeluaDeleteState(s);
 }
 
+// Lua 夹具用了 container.deque，container 模块关闭（minimal）时跳过。
+#if FAKELUA_WITH_CONTAINER
 TEST(test_native_version, lua_paths_and_container) {
     for (auto jit_type: AllJitTypes()) {
         auto *s = FakeluaNewState();
@@ -1130,6 +1132,7 @@ TEST(test_native_version, lua_paths_and_container) {
         FakeluaDeleteState(s);
     }
 }
+#endif
 
 TEST(native, gcc_cache_binds_native_callbacks_per_state) {
     StateConfig config;

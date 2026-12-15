@@ -1,6 +1,7 @@
 #include "jit/gcc_cache.h"
 #include "jit_build_identity.h"
 #include "util/file_util.h"
+#include "util/sha256.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -10,7 +11,6 @@
 #include <iomanip>
 #include <map>
 #include <mutex>
-#include <openssl/sha.h>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -166,8 +166,9 @@ void RemoveTree(const fs::path &p, std::error_code &ec) {
 #endif
 
 std::string Digest(const std::string &data) {
-    std::array<unsigned char, SHA256_DIGEST_LENGTH> hash{};
-    if (!SHA256(reinterpret_cast<const unsigned char *>(data.data()), data.size(), hash.data())) throw std::runtime_error("cache digest failed");
+    // 自包含 SHA-256（util/sha256.h）：输出与 OpenSSL SHA256() 一致，
+    // 且 minimal 构建不依赖 OpenSSL。
+    const auto hash = Sha256(reinterpret_cast<const unsigned char *>(data.data()), data.size());
     std::ostringstream out;
     for (auto c: hash) out << std::hex << std::setw(2) << std::setfill('0') << unsigned(c);
     return out.str();

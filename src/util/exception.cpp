@@ -1,6 +1,14 @@
 #include "common.h"
 
+// 栈回溯三级回退：Boost（完整构建，行为不变）→ std::stacktrace（C++23，
+// 无 Boost 时用）→ 只输出 "stacktrace:" 头。__has_include 判定头文件存在，
+// __cpp_lib_stacktrace 判定库实际可用（GCC 14+ / MSVC 2022+）。
+#if defined(FAKELUA_WITH_BOOST)
 #include <boost/stacktrace.hpp>
+#elif __has_include(<stacktrace>) && defined(__cpp_lib_stacktrace) && __cpp_lib_stacktrace >= 201907L
+#include <stacktrace>
+#define FAKELUA_EXCEPTION_STD_STACKTRACE 1
+#endif
 
 namespace fakelua {
 
@@ -8,7 +16,11 @@ std::string CaptureStacktrace() {
     std::string ret;
     ret.reserve(1024);
     ret += "stacktrace:\n";
+#if defined(FAKELUA_WITH_BOOST)
     ret += boost::stacktrace::to_string(boost::stacktrace::stacktrace());
+#elif defined(FAKELUA_EXCEPTION_STD_STACKTRACE)
+    ret += std::to_string(std::stacktrace::current());
+#endif
     return ret;
 }
 

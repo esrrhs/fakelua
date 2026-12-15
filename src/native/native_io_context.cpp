@@ -1,5 +1,7 @@
 #include "native/native_io_context.h"
 
+#if defined(FAKELUA_WITH_LIBEVENT)
+
 #ifdef _WIN32
 #include <winsock2.h>
 #endif
@@ -32,3 +34,20 @@ std::size_t IoContext::Poll() {
 }
 
 }// namespace fakelua::native
+
+#else
+
+namespace fakelua::native {
+
+// 无 libevent 的构建：没有事件循环可泵（调用方模块都不会被编译进来），
+// Poll 恒返回 0；构造/析构无事可做。
+IoContext::IoContext() = default;
+IoContext::~IoContext() = default;
+
+std::size_t IoContext::Poll() {
+    return 0;
+}
+
+}// namespace fakelua::native
+
+#endif

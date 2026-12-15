@@ -6,6 +6,75 @@ include(ExternalProject)
 include(GNUInstallDirs)
 include(ProcessorCount)
 
+# ── native 模块可选编译 ──
+# 核心模块常开：basic/io/math/object/os/string/table/utf8（object 的注册入口在
+# native_object.cpp 里，顺带注册这组核心库）。其余模块默认全开（保持既有行为），
+# 可逐个用 -DFAKELUA_WITH_<X>=OFF 关掉；FAKELUA_MINIMAL=ON 是只留核心的预设，
+# 显式给出的 -DFAKELUA_WITH_<X>=ON 优先（option 不覆盖已有缓存项）。
+option(FAKELUA_MINIMAL "仅编译核心 native 模块" OFF)
+set(_fakelua_module_default ON)
+if (FAKELUA_MINIMAL)
+    set(_fakelua_module_default OFF)
+endif ()
+option(FAKELUA_WITH_NET "native net 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_HTTP "native http 模块（依赖 net）" ${_fakelua_module_default})
+option(FAKELUA_WITH_URL "native url 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_TIMER "native timer 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_RUNTIME "native runtime（runtime.tick）模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_EVENT "native event 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_MYSQL "native mysql 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_REDIS "native redis 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_CRYPTO "native crypto 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_COMPRESS "native compress 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_JSON "native json 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_SERIALIZE "native serialize 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_PROTOBUF "native protobuf 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_CONTAINER "native container 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_YAML "native yaml 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_XML "native xml 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_TOML "native toml 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_INI "native ini 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_CSV "native csv 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_SQLITE "native sqlite 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_PROCESS "native process 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_LOG "native log 模块" ${_fakelua_module_default})
+option(FAKELUA_WITH_RANDOM "native random 模块" ${_fakelua_module_default})
+
+# http 的实现直接用 net 的 net_common，关 net 时强制连带打开。
+if (FAKELUA_WITH_HTTP AND NOT FAKELUA_WITH_NET)
+    message(STATUS "FAKELUA_WITH_HTTP requires FAKELUA_WITH_NET; enabling net")
+    set(FAKELUA_WITH_NET ON CACHE BOOL "native net 模块" FORCE)
+endif ()
+# 派生依赖：IoContext（每 State 一份 event_base）被 net/http/event/mysql/redis 共用，
+# 任一开启就需要 libevent；libevent 的 openssl 后端与 crypto/http 一起需要 OpenSSL。
+set(FAKELUA_WITH_LIBEVENT OFF)
+foreach (_fl_mod NET HTTP EVENT MYSQL REDIS)
+    if (FAKELUA_WITH_${_fl_mod})
+        set(FAKELUA_WITH_LIBEVENT ON)
+    endif ()
+endforeach ()
+set(FAKELUA_WITH_OPENSSL OFF)
+if (FAKELUA_WITH_CRYPTO OR FAKELUA_WITH_HTTP OR FAKELUA_WITH_LIBEVENT)
+    set(FAKELUA_WITH_OPENSSL ON)
+endif ()
+# Boost 只在用它的可选模块开启时才拉超级构建（核心模块已不再依赖 Boost）。
+set(FAKELUA_WITH_BOOST OFF)
+foreach (_fl_mod URL HTTP JSON CONTAINER CRYPTO SERIALIZE PROCESS)
+    if (FAKELUA_WITH_${_fl_mod})
+        set(FAKELUA_WITH_BOOST ON)
+    endif ()
+endforeach ()
+message(STATUS "fakelua native modules: "
+    "net=${FAKELUA_WITH_NET} http=${FAKELUA_WITH_HTTP} url=${FAKELUA_WITH_URL} "
+    "timer=${FAKELUA_WITH_TIMER} runtime=${FAKELUA_WITH_RUNTIME} event=${FAKELUA_WITH_EVENT} "
+    "mysql=${FAKELUA_WITH_MYSQL} redis=${FAKELUA_WITH_REDIS} crypto=${FAKELUA_WITH_CRYPTO} "
+    "compress=${FAKELUA_WITH_COMPRESS} json=${FAKELUA_WITH_JSON} serialize=${FAKELUA_WITH_SERIALIZE} "
+    "protobuf=${FAKELUA_WITH_PROTOBUF} container=${FAKELUA_WITH_CONTAINER} yaml=${FAKELUA_WITH_YAML} "
+    "xml=${FAKELUA_WITH_XML} toml=${FAKELUA_WITH_TOML} ini=${FAKELUA_WITH_INI} csv=${FAKELUA_WITH_CSV} "
+    "sqlite=${FAKELUA_WITH_SQLITE} process=${FAKELUA_WITH_PROCESS} log=${FAKELUA_WITH_LOG} "
+    "random=${FAKELUA_WITH_RANDOM} (libevent=${FAKELUA_WITH_LIBEVENT} "
+    "openssl=${FAKELUA_WITH_OPENSSL} boost=${FAKELUA_WITH_BOOST})")
+
 aux_source_directory(compile/bison FAKELUA_SRC_LIST)
 aux_source_directory(compile/flex FAKELUA_SRC_LIST)
 aux_source_directory(./compile FAKELUA_SRC_LIST)
@@ -16,37 +85,48 @@ aux_source_directory(./jit FAKELUA_SRC_LIST)
 aux_source_directory(./interp FAKELUA_SRC_LIST)
 aux_source_directory(./var FAKELUA_SRC_LIST)
 aux_source_directory(./native FAKELUA_SRC_LIST)
+# 核心模块（常开）
 aux_source_directory(./native/basic FAKELUA_SRC_LIST)
 aux_source_directory(./native/io FAKELUA_SRC_LIST)
 aux_source_directory(./native/math FAKELUA_SRC_LIST)
-aux_source_directory(./native/net FAKELUA_SRC_LIST)
-aux_source_directory(./native/http FAKELUA_SRC_LIST)
-aux_source_directory(./native/url FAKELUA_SRC_LIST)
-aux_source_directory(./native/redis FAKELUA_SRC_LIST)
 aux_source_directory(./native/object FAKELUA_SRC_LIST)
 aux_source_directory(./native/os FAKELUA_SRC_LIST)
-aux_source_directory(./native/process FAKELUA_SRC_LIST)
 aux_source_directory(./native/string FAKELUA_SRC_LIST)
 aux_source_directory(./native/table FAKELUA_SRC_LIST)
-aux_source_directory(./native/timer FAKELUA_SRC_LIST)
-aux_source_directory(./native/runtime FAKELUA_SRC_LIST)
-aux_source_directory(./native/serialize FAKELUA_SRC_LIST)
-aux_source_directory(./native/protobuf FAKELUA_SRC_LIST)
-aux_source_directory(./native/crypto FAKELUA_SRC_LIST)
-aux_source_directory(./native/mysql FAKELUA_SRC_LIST)
-aux_source_directory(./native/compress FAKELUA_SRC_LIST)
-aux_source_directory(./native/json FAKELUA_SRC_LIST)
-aux_source_directory(./native/csv FAKELUA_SRC_LIST)
-aux_source_directory(./native/sqlite FAKELUA_SRC_LIST)
-aux_source_directory(./native/event FAKELUA_SRC_LIST)
-aux_source_directory(./native/random FAKELUA_SRC_LIST)
-aux_source_directory(./native/container FAKELUA_SRC_LIST)
 aux_source_directory(./native/utf8 FAKELUA_SRC_LIST)
-aux_source_directory(./native/yaml FAKELUA_SRC_LIST)
-aux_source_directory(./native/xml FAKELUA_SRC_LIST)
-aux_source_directory(./native/toml FAKELUA_SRC_LIST)
-aux_source_directory(./native/ini FAKELUA_SRC_LIST)
-aux_source_directory(./native/log FAKELUA_SRC_LIST)
+# 可选模块（按开关）
+function (fakelua_aux_native _opt _dir)
+    if (${_opt})
+        # aux_source_directory 写的是函数局部变量，借临时变量收集再回写父作用域。
+        set(_fl_native_srcs "")
+        aux_source_directory(./native/${_dir} _fl_native_srcs)
+        list(APPEND FAKELUA_SRC_LIST ${_fl_native_srcs})
+        set(FAKELUA_SRC_LIST ${FAKELUA_SRC_LIST} PARENT_SCOPE)
+    endif ()
+endfunction ()
+fakelua_aux_native(FAKELUA_WITH_NET net)
+fakelua_aux_native(FAKELUA_WITH_HTTP http)
+fakelua_aux_native(FAKELUA_WITH_URL url)
+fakelua_aux_native(FAKELUA_WITH_REDIS redis)
+fakelua_aux_native(FAKELUA_WITH_PROCESS process)
+fakelua_aux_native(FAKELUA_WITH_TIMER timer)
+fakelua_aux_native(FAKELUA_WITH_RUNTIME runtime)
+fakelua_aux_native(FAKELUA_WITH_SERIALIZE serialize)
+fakelua_aux_native(FAKELUA_WITH_PROTOBUF protobuf)
+fakelua_aux_native(FAKELUA_WITH_CRYPTO crypto)
+fakelua_aux_native(FAKELUA_WITH_MYSQL mysql)
+fakelua_aux_native(FAKELUA_WITH_COMPRESS compress)
+fakelua_aux_native(FAKELUA_WITH_JSON json)
+fakelua_aux_native(FAKELUA_WITH_CSV csv)
+fakelua_aux_native(FAKELUA_WITH_SQLITE sqlite)
+fakelua_aux_native(FAKELUA_WITH_EVENT event)
+fakelua_aux_native(FAKELUA_WITH_RANDOM random)
+fakelua_aux_native(FAKELUA_WITH_CONTAINER container)
+fakelua_aux_native(FAKELUA_WITH_YAML yaml)
+fakelua_aux_native(FAKELUA_WITH_XML xml)
+fakelua_aux_native(FAKELUA_WITH_TOML toml)
+fakelua_aux_native(FAKELUA_WITH_INI ini)
+fakelua_aux_native(FAKELUA_WITH_LOG log)
 aux_source_directory(./ FAKELUA_SRC_LIST)
 include_directories(./)
 include_directories(../include)
@@ -84,31 +164,47 @@ include_directories(${TINYCC_LIBTCC_INCLUDE_DIR})
 
 # SQLite3 amalgamation via CPM — compiled directly into fakelua (not a separate static lib)
 # to avoid CRT mismatch issues on Windows/MSYS2.
-CPMAddPackage(
-    NAME sqlite3_amalgamation
-    URL https://www.sqlite.org/2024/sqlite-amalgamation-3450000.zip
-    DOWNLOAD_ONLY YES
-)
-if (NOT sqlite3_amalgamation_ADDED)
-    message(FATAL_ERROR "Failed to fetch SQLite3 amalgamation")
+if (FAKELUA_WITH_SQLITE)
+    CPMAddPackage(
+        NAME sqlite3_amalgamation
+        URL https://www.sqlite.org/2024/sqlite-amalgamation-3450000.zip
+        DOWNLOAD_ONLY YES
+    )
+    if (NOT sqlite3_amalgamation_ADDED)
+        message(FATAL_ERROR "Failed to fetch SQLite3 amalgamation")
+    endif ()
+    include_directories(${sqlite3_amalgamation_SOURCE_DIR})
+    set(FAKELUA_SRC_LIST ${FAKELUA_SRC_LIST} ${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c)
 endif ()
-include_directories(${sqlite3_amalgamation_SOURCE_DIR})
-set(FAKELUA_SRC_LIST ${FAKELUA_SRC_LIST} ${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c)
 
 # INI (inih) — pure C single-file, compile ini.c directly (like sqlite3)
-CPMAddPackage(
-    NAME inih
-    GITHUB_REPOSITORY benhoyt/inih
-    GIT_TAG r56
-    DOWNLOAD_ONLY YES
-)
-if (NOT inih_ADDED)
-    message(FATAL_ERROR "Failed to fetch inih")
+if (FAKELUA_WITH_INI)
+    CPMAddPackage(
+        NAME inih
+        GITHUB_REPOSITORY benhoyt/inih
+        GIT_TAG r56
+        DOWNLOAD_ONLY YES
+    )
+    if (NOT inih_ADDED)
+        message(FATAL_ERROR "Failed to fetch inih")
+    endif ()
+    include_directories(${inih_SOURCE_DIR})
+    set(FAKELUA_SRC_LIST ${FAKELUA_SRC_LIST} ${inih_SOURCE_DIR}/ini.c)
 endif ()
-include_directories(${inih_SOURCE_DIR})
-set(FAKELUA_SRC_LIST ${FAKELUA_SRC_LIST} ${inih_SOURCE_DIR}/ini.c)
 
 add_library(fakelua SHARED ${FAKELUA_SRC_LIST})
+# 模块开关同步为源码守卫：注册处用 #ifdef FAKELUA_WITH_<X>。
+foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
+    if (FAKELUA_WITH_${_fl_mod})
+        target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_${_fl_mod}=1)
+    endif ()
+endforeach ()
+if (FAKELUA_WITH_LIBEVENT)
+    target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_LIBEVENT=1)
+endif ()
+if (FAKELUA_WITH_BOOST)
+    target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_BOOST=1)
+endif ()
 if (WIN32)
     # MinGW ld stops auto-exporting as soon as any linked .a (Boost.Filesystem, …)
     # contains a dllexport symbol, so fakelua APIs never reach libfakelua.dll.a.
@@ -203,110 +299,122 @@ endif ()
 # ── Compression libraries via CPM ──
 
 # LZ4
-CPMAddPackage(
-    NAME lz4
-    GITHUB_REPOSITORY lz4/lz4
-    GIT_TAG v1.9.4
-    SOURCE_SUBDIR build/cmake
-    EXCLUDE_FROM_ALL YES
-    OPTIONS
-        "BUILD_SHARED_LIBS OFF"
-        "CMAKE_POSITION_INDEPENDENT_CODE ON"
-        "LZ4_BUILD_CLI OFF"
-        "LZ4_BUILD_LEGACY_LZ4C OFF"
-)
-if (NOT lz4_ADDED)
-    message(FATAL_ERROR "Failed to fetch LZ4")
+if (FAKELUA_WITH_COMPRESS)
+    CPMAddPackage(
+        NAME lz4
+        GITHUB_REPOSITORY lz4/lz4
+        GIT_TAG v1.9.4
+        SOURCE_SUBDIR build/cmake
+        EXCLUDE_FROM_ALL YES
+        OPTIONS
+            "BUILD_SHARED_LIBS OFF"
+            "CMAKE_POSITION_INDEPENDENT_CODE ON"
+            "LZ4_BUILD_CLI OFF"
+            "LZ4_BUILD_LEGACY_LZ4C OFF"
+    )
+    if (NOT lz4_ADDED)
+        message(FATAL_ERROR "Failed to fetch LZ4")
+    endif ()
+    set(TARGET_LIB ${TARGET_LIB} lz4_static)
 endif ()
-set(TARGET_LIB ${TARGET_LIB} lz4_static)
 
-# zlib
-CPMAddPackage(
-    NAME zlib
-    GITHUB_REPOSITORY madler/zlib
-    GIT_TAG v1.3.1
-    EXCLUDE_FROM_ALL YES
-    OPTIONS
-        "BUILD_SHARED_LIBS OFF"
-        "CMAKE_POSITION_INDEPENDENT_CODE ON"
-        "ZLIB_BUILD_EXAMPLES OFF"
-)
-if (NOT zlib_ADDED)
-    message(FATAL_ERROR "Failed to fetch zlib")
+# zlib — compress 用它，mysql 连接器也复用 zlibstatic（见下方 mariadb 段）。
+if (FAKELUA_WITH_COMPRESS OR FAKELUA_WITH_MYSQL)
+    CPMAddPackage(
+        NAME zlib
+        GITHUB_REPOSITORY madler/zlib
+        GIT_TAG v1.3.1
+        EXCLUDE_FROM_ALL YES
+        OPTIONS
+            "BUILD_SHARED_LIBS OFF"
+            "CMAKE_POSITION_INDEPENDENT_CODE ON"
+            "ZLIB_BUILD_EXAMPLES OFF"
+    )
+    if (NOT zlib_ADDED)
+        message(FATAL_ERROR "Failed to fetch zlib")
+    endif ()
+    set(TARGET_LIB ${TARGET_LIB} zlibstatic)
 endif ()
-set(TARGET_LIB ${TARGET_LIB} zlibstatic)
 
 # Zstd
-CPMAddPackage(
-    NAME zstd
-    GITHUB_REPOSITORY facebook/zstd
-    GIT_TAG v1.5.6
-    SOURCE_SUBDIR build/cmake
-    EXCLUDE_FROM_ALL YES
-    OPTIONS
-        "ZSTD_BUILD_SHARED_LIB OFF"
-        "ZSTD_BUILD_PROGRAMS OFF"
-        "ZSTD_BUILD_CONTRIB OFF"
-        "ZSTD_BUILD_TESTS OFF"
-        "ZSTD_DISABLE_ASM ON"
-        "BUILD_SHARED_LIBS OFF"
-        "CMAKE_POSITION_INDEPENDENT_CODE ON"
-)
-if (NOT zstd_ADDED)
-    message(FATAL_ERROR "Failed to fetch zstd")
+if (FAKELUA_WITH_COMPRESS)
+    CPMAddPackage(
+        NAME zstd
+        GITHUB_REPOSITORY facebook/zstd
+        GIT_TAG v1.5.6
+        SOURCE_SUBDIR build/cmake
+        EXCLUDE_FROM_ALL YES
+        OPTIONS
+            "ZSTD_BUILD_SHARED_LIB OFF"
+            "ZSTD_BUILD_PROGRAMS OFF"
+            "ZSTD_BUILD_CONTRIB OFF"
+            "ZSTD_BUILD_TESTS OFF"
+            "ZSTD_DISABLE_ASM ON"
+            "BUILD_SHARED_LIBS OFF"
+            "CMAKE_POSITION_INDEPENDENT_CODE ON"
+    )
+    if (NOT zstd_ADDED)
+        message(FATAL_ERROR "Failed to fetch zstd")
+    endif ()
+    set(TARGET_LIB ${TARGET_LIB} libzstd_static)
 endif ()
-set(TARGET_LIB ${TARGET_LIB} libzstd_static)
 
 # ── Config format libraries via CPM ──
 
 # YAML (yaml-cpp)
-CPMAddPackage(
-    NAME yaml_cpp
-    GITHUB_REPOSITORY jbeder/yaml-cpp
-    GIT_TAG 0.8.0
-    EXCLUDE_FROM_ALL YES
-    OPTIONS
-        "BUILD_SHARED_LIBS OFF"
-        "CMAKE_POSITION_INDEPENDENT_CODE ON"
-        "YAML_CPP_BUILD_TESTS OFF"
-        "YAML_CPP_BUILD_TOOLS OFF"
-        "YAML_CPP_BUILD_CONTRIB OFF"
-        "YAML_CPP_INSTALL OFF"
-)
-if (NOT yaml_cpp_ADDED)
-    message(FATAL_ERROR "Failed to fetch yaml-cpp")
+if (FAKELUA_WITH_YAML)
+    CPMAddPackage(
+        NAME yaml_cpp
+        GITHUB_REPOSITORY jbeder/yaml-cpp
+        GIT_TAG 0.8.0
+        EXCLUDE_FROM_ALL YES
+        OPTIONS
+            "BUILD_SHARED_LIBS OFF"
+            "CMAKE_POSITION_INDEPENDENT_CODE ON"
+            "YAML_CPP_BUILD_TESTS OFF"
+            "YAML_CPP_BUILD_TOOLS OFF"
+            "YAML_CPP_BUILD_CONTRIB OFF"
+            "YAML_CPP_INSTALL OFF"
+    )
+    if (NOT yaml_cpp_ADDED)
+        message(FATAL_ERROR "Failed to fetch yaml-cpp")
+    endif ()
+    set(TARGET_LIB ${TARGET_LIB} yaml-cpp::yaml-cpp)
 endif ()
-set(TARGET_LIB ${TARGET_LIB} yaml-cpp::yaml-cpp)
 
 # XML (pugixml)
-CPMAddPackage(
-    NAME pugixml
-    GITHUB_REPOSITORY zeux/pugixml
-    GIT_TAG v1.14
-    EXCLUDE_FROM_ALL YES
-    OPTIONS
-        "BUILD_SHARED_LIBS OFF"
-        "CMAKE_POSITION_INDEPENDENT_CODE ON"
-)
-if (NOT pugixml_ADDED)
-    message(FATAL_ERROR "Failed to fetch pugixml")
+if (FAKELUA_WITH_XML)
+    CPMAddPackage(
+        NAME pugixml
+        GITHUB_REPOSITORY zeux/pugixml
+        GIT_TAG v1.14
+        EXCLUDE_FROM_ALL YES
+        OPTIONS
+            "BUILD_SHARED_LIBS OFF"
+            "CMAKE_POSITION_INDEPENDENT_CODE ON"
+    )
+    if (NOT pugixml_ADDED)
+        message(FATAL_ERROR "Failed to fetch pugixml")
+    endif ()
+    set(TARGET_LIB ${TARGET_LIB} pugixml::pugixml)
 endif ()
-set(TARGET_LIB ${TARGET_LIB} pugixml::pugixml)
 
 # TOML (toml++) — header-only
-CPMAddPackage(
-    NAME tomlplusplus
-    GITHUB_REPOSITORY marzer/tomlplusplus
-    GIT_TAG v3.4.0
-    EXCLUDE_FROM_ALL YES
-    OPTIONS
-        "BUILD_SHARED_LIBS OFF"
-        "CMAKE_POSITION_INDEPENDENT_CODE ON"
-)
-if (NOT tomlplusplus_ADDED)
-    message(FATAL_ERROR "Failed to fetch tomlplusplus")
+if (FAKELUA_WITH_TOML)
+    CPMAddPackage(
+        NAME tomlplusplus
+        GITHUB_REPOSITORY marzer/tomlplusplus
+        GIT_TAG v3.4.0
+        EXCLUDE_FROM_ALL YES
+        OPTIONS
+            "BUILD_SHARED_LIBS OFF"
+            "CMAKE_POSITION_INDEPENDENT_CODE ON"
+    )
+    if (NOT tomlplusplus_ADDED)
+        message(FATAL_ERROR "Failed to fetch tomlplusplus")
+    endif ()
+    set(TARGET_LIB ${TARGET_LIB} tomlplusplus::tomlplusplus)
 endif ()
-set(TARGET_LIB ${TARGET_LIB} tomlplusplus::tomlplusplus)
 
 if (WIN32)
     add_compile_definitions(WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0601 _CRT_SECURE_NO_WARNINGS)
@@ -338,16 +446,17 @@ endif ()
 # The shared libcrypto derives its module directory from the DLL location at runtime, so it
 # finds legacy.dll. Ship those two DLLs next to libfakelua.dll in the release archive.
 
-if (WIN32 AND NOT OPENSSL_ROOT_DIR)
-    get_filename_component(_fakelua_mingw_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    get_filename_component(_fakelua_mingw_root "${_fakelua_mingw_bin}" DIRECTORY)
-    if (EXISTS "${_fakelua_mingw_root}/include/openssl/ssl.h")
-        set(OPENSSL_ROOT_DIR "${_fakelua_mingw_root}")
-        list(APPEND CMAKE_PREFIX_PATH "${_fakelua_mingw_root}")
-        message(STATUS "Using OpenSSL from compiler prefix: ${OPENSSL_ROOT_DIR}")
+if (FAKELUA_WITH_OPENSSL)
+    if (WIN32 AND NOT OPENSSL_ROOT_DIR)
+        get_filename_component(_fakelua_mingw_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        get_filename_component(_fakelua_mingw_root "${_fakelua_mingw_bin}" DIRECTORY)
+        if (EXISTS "${_fakelua_mingw_root}/include/openssl/ssl.h")
+            set(OPENSSL_ROOT_DIR "${_fakelua_mingw_root}")
+            list(APPEND CMAKE_PREFIX_PATH "${_fakelua_mingw_root}")
+            message(STATUS "Using OpenSSL from compiler prefix: ${OPENSSL_ROOT_DIR}")
+        endif()
     endif()
-endif()
-find_package(OpenSSL REQUIRED)
+    find_package(OpenSSL REQUIRED)
 # Imported OpenSSL targets live in this directory scope. Mark them global so
 # test/ can link them without a second find_package (which would miss the
 # MinGW OPENSSL_ROOT_DIR / static-vs-shared policy set above).
@@ -372,8 +481,10 @@ if (OPENSSL_USE_STATIC_LIBS)
                 "${_fl_openssl_shared}. The shipped library will depend on OpenSSL at runtime.")
     endif ()
 endif ()
+endif () # FAKELUA_WITH_OPENSSL
 
 # libevent: per-State event_base, driven by runtime.tick() via EVLOOP_NONBLOCK.
+if (FAKELUA_WITH_LIBEVENT)
 CPMAddPackage(
     NAME libevent
     GITHUB_REPOSITORY libevent/libevent
@@ -401,8 +512,10 @@ endif ()
 if (libevent_BINARY_DIR)
     include_directories(${libevent_BINARY_DIR}/include)
 endif ()
+endif () # FAKELUA_WITH_LIBEVENT
 
 # hiredis: official Redis C client, async API attached to the State libevent base.
+if (FAKELUA_WITH_REDIS)
 CPMAddPackage(
     NAME hiredis
     GITHUB_REPOSITORY redis/hiredis
@@ -419,6 +532,7 @@ if (NOT TARGET hiredis)
 endif ()
 set_property(TARGET hiredis PROPERTY POSITION_INDEPENDENT_CODE ON)
 include_directories(${hiredis_SOURCE_DIR})
+endif () # FAKELUA_WITH_REDIS
 
 # libmysqlclient C API via MariaDB Connector/C (static). MYSQL_OPT_NONBLOCK
 # lets us wait on mysql_get_socket() with the same libevent base.
@@ -426,6 +540,7 @@ include_directories(${hiredis_SOURCE_DIR})
 # INSTALL(TARGETS ... DESTINATION) which CMake 3.31+ rejects for MODULE libs.
 # Connector/C's bundled zlib also names its target `zlib`, which collides with
 # madler/zlib's shared target; reuse zlibstatic instead.
+if (FAKELUA_WITH_MYSQL)
 set(ZLIB_FOUND TRUE)
 set(ZLIB_LIBRARY zlibstatic)
 set(ZLIB_LIBRARIES zlibstatic)
@@ -477,8 +592,11 @@ foreach (_fl_mysql_tgt mariadb_obj mariadbclient libmariadb mariadb)
         target_compile_options(${_fl_mysql_tgt} PRIVATE -std=gnu11)
     endif ()
 endforeach ()
+endif () # FAKELUA_WITH_MYSQL
 
 # Boost remains for JSON/filesystem/url/etc. No Asio, Beast, Redis, MySQL, Process, Math.
+# 只有用到它的可选模块开启时才拉超级构建；核心模块已改走 std，minimal 下不拉 Boost。
+if (FAKELUA_WITH_BOOST)
 # BOOST_CHARCONV_NO_QUADMATH: Charconv 探测到 libquadmath 会 PUBLIC 链上它；我们只用
 # int/double from_chars，不需要 __float128。
 set(BOOST_CHARCONV_NO_QUADMATH ON)
@@ -576,9 +694,45 @@ include_directories(${BOOST_SOURCE_DIR}/libs/serialization/include)
 include_directories(${BOOST_SOURCE_DIR}/libs/any/include)
 include_directories(${BOOST_SOURCE_DIR}/libs/pool/include)
 include_directories(${BOOST_SOURCE_DIR}/libs/array/include)
+endif () # FAKELUA_WITH_BOOST
 
-# boost_charconv / boost_system / boost_json are compiled; other Boost libs are headers.
-set(TARGET_LIB ${TARGET_LIB} OpenSSL::SSL OpenSSL::Crypto Threads::Threads event_core event_extra event_openssl hiredis ${FAKELUA_MYSQLCLIENT_LIB} boost_charconv boost_system boost_json Boost::stacktrace Boost::url Boost::uuid Boost::crc Boost::endian Boost::algorithm Boost::container Boost::filesystem Boost::serialization Boost::nowide Boost::hash2)
+# 按模块开关挑链接目标（原来是全量一条，现在只链启用的）。
+if (FAKELUA_WITH_LIBEVENT)
+    set(TARGET_LIB ${TARGET_LIB} event_core event_extra event_openssl)
+endif ()
+if (FAKELUA_WITH_REDIS)
+    set(TARGET_LIB ${TARGET_LIB} hiredis)
+endif ()
+if (FAKELUA_WITH_MYSQL)
+    set(TARGET_LIB ${TARGET_LIB} ${FAKELUA_MYSQLCLIENT_LIB})
+endif ()
+if (FAKELUA_WITH_OPENSSL)
+    set(TARGET_LIB ${TARGET_LIB} OpenSSL::SSL OpenSSL::Crypto)
+endif ()
+set(TARGET_LIB ${TARGET_LIB} Threads::Threads)
+if (FAKELUA_WITH_BOOST)
+    # charconv/system/stacktrace 给核心的 fallback 路径（无 Boost 时改走 std 实现）；
+    # filesystem/nowide 只剩 process 在用。
+    set(TARGET_LIB ${TARGET_LIB} boost_charconv boost_system Boost::stacktrace Boost::nowide)
+    if (FAKELUA_WITH_JSON)
+        set(TARGET_LIB ${TARGET_LIB} boost_json)
+    endif ()
+    if (FAKELUA_WITH_HTTP OR FAKELUA_WITH_URL)
+        set(TARGET_LIB ${TARGET_LIB} Boost::url)
+    endif ()
+    if (FAKELUA_WITH_CRYPTO)
+        set(TARGET_LIB ${TARGET_LIB} Boost::uuid Boost::crc Boost::hash2 Boost::algorithm)
+    endif ()
+    if (FAKELUA_WITH_CONTAINER)
+        set(TARGET_LIB ${TARGET_LIB} Boost::container)
+    endif ()
+    if (FAKELUA_WITH_SERIALIZE)
+        set(TARGET_LIB ${TARGET_LIB} Boost::serialization)
+    endif ()
+    if (FAKELUA_WITH_PROCESS)
+        set(TARGET_LIB ${TARGET_LIB} Boost::filesystem Boost::nowide)
+    endif ()
+endif ()
 if (WIN32)
     set(TARGET_LIB ${TARGET_LIB} crypt32 bcrypt ws2_32)
 endif()

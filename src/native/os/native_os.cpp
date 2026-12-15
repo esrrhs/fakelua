@@ -6,16 +6,16 @@
 #include "util/utf8_io.h"
 #include "var/var.h"
 #include <algorithm>
-#include <boost/filesystem.hpp>
-#include <boost/system/error_code.hpp>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <limits>
+#include <random>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -34,13 +34,32 @@ namespace fakelua::os {
 
 using string::GetStringArgView;
 using table::TableHelper;
-namespace fs = boost::filesystem;
+namespace fs = std::filesystem;
 
 // Helper: extract int64 from CVar arg, return default if not numeric
 static int64_t GetIntArg(State *state, CVar *args, int n, int index, int64_t default_val) {
     if (index >= n) return default_val;
     CVar a = inter::GetNativeArg(state, args, n, index);
     return inter::CVarToInteger(a, default_val);
+}
+
+// boost::filesystem::unique_path 的替代：把 model 里的每个 '%' 换成随机十六进制数字。
+// std::filesystem 没有 unique_path（MinGW 的 libstdc++ 也没有），只能手写。
+static fs::path UniquePathModel(const std::string &model) {
+    thread_local std::mt19937_64 rng([] {
+        std::random_device rd;
+        uint64_t seed = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+        seed ^= static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+        return seed;
+    }());
+    std::string out = model;
+    for (char &c: out) {
+        if (c == '%') {
+            const unsigned v = static_cast<unsigned>(rng() % 16);
+            c = v < 10 ? static_cast<char>('0' + v) : static_cast<char>('a' + (v - 10));
+        }
+    }
+    return fs::path(out);
 }
 
 static fs::path PathArg(State *state, CVar *args, int n, int index, const char *fname) {
@@ -302,7 +321,7 @@ void RegisterOsLibraryApi(State *s) {
         if (filename.empty()) {
             return inter::NativeToFakeluaNil(state);
         }
-        boost::system::error_code ec;
+        std::error_code ec;
         bool removed = fs::remove(fs::path(std::string(filename)), ec);
         return BoolOrNil(state, removed && !ec);
     });
@@ -319,7 +338,7 @@ void RegisterOsLibraryApi(State *s) {
         if (oldname.empty() || newname.empty()) {
             return inter::NativeToFakeluaNil(state);
         }
-        boost::system::error_code ec;
+        std::error_code ec;
         fs::rename(fs::path(std::string(oldname)), fs::path(std::string(newname)), ec);
         return BoolOrNil(state, !ec);
     });
@@ -432,7 +451,7 @@ void RegisterOsLibraryApi(State *s) {
     RegisterNativeFunction(s, "os.tmpname", 0, false, [](State *state, CVar *args, int n) -> CVar {
         (void) args;
         (void) n;
-        boost::system::error_code ec;
+        std::error_code ec;
         auto dir = fs::temp_directory_path(ec);
         if (ec) return inter::NativeToFakeluaNil(state);
 #if !defined(_WIN32)
@@ -450,7 +469,7 @@ void RegisterOsLibraryApi(State *s) {
         return inter::NativeToFakeluaStringView(state, std::string_view(buf.data()));
 #else
         for (int i = 0; i < 32; ++i) {
-            auto p = dir / fs::unique_path("lua_%%%%-%%%%-%%%%-%%%%", ec);
+            auto p = dir / UniquePathModel("lua_%%%%-%%%%-%%%%-%%%%");
             if (ec) return inter::NativeToFakeluaNil(state);
             HANDLE h = ::CreateFileW(p.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (h == INVALID_HANDLE_VALUE) continue;
@@ -461,29 +480,29 @@ void RegisterOsLibraryApi(State *s) {
 #endif
     });
 
-    // --- Boost.Filesystem 扩展（Lua 5.4 os 没有这些）---
+    // --- 文件系统扩展（Lua 5.4 os 没有这些）---
 
     RegisterNativeFunction(s, "os.exists", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.exists");
-        boost::system::error_code ec;
+        std::error_code ec;
         return inter::NativeToFakeluaBool(state, fs::exists(p, ec) && !ec);
     });
 
     RegisterNativeFunction(s, "os.isfile", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.isfile");
-        boost::system::error_code ec;
+        std::error_code ec;
         return inter::NativeToFakeluaBool(state, fs::is_regular_file(p, ec) && !ec);
     });
 
     RegisterNativeFunction(s, "os.isdir", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.isdir");
-        boost::system::error_code ec;
+        std::error_code ec;
         return inter::NativeToFakeluaBool(state, fs::is_directory(p, ec) && !ec);
     });
 
     RegisterNativeFunction(s, "os.filesize", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.filesize");
-        boost::system::error_code ec;
+        std::error_code ec;
         auto sz = fs::file_size(p, ec);
         if (ec) return inter::NativeToFakeluaNil(state);
         return inter::NativeToFakeluaLonglong(state, static_cast<long long>(sz));
@@ -491,15 +510,22 @@ void RegisterOsLibraryApi(State *s) {
 
     RegisterNativeFunction(s, "os.mtime", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.mtime");
-        boost::system::error_code ec;
+        std::error_code ec;
         auto ft = fs::last_write_time(p, ec);
         if (ec) return inter::NativeToFakeluaNil(state);
-        return inter::NativeToFakeluaLonglong(state, static_cast<long long>(ft));
+        // std::filesystem::file_time_type 的纪元未定义，换到系统纪元再取秒。
+        // 不用 clock_cast：部分 libc++ 版本没有该 API。用两个时钟各自的
+        // now() 差出纪元偏移（两次 now 间隔微秒级，对秒精度足够）。
+        const auto delta = std::chrono::system_clock::now().time_since_epoch() -
+                           fs::file_time_type::clock::now().time_since_epoch();
+        const auto since_epoch = ft.time_since_epoch() + delta;
+        auto secs = std::chrono::duration_cast<std::chrono::seconds>(since_epoch).count();
+        return inter::NativeToFakeluaLonglong(state, static_cast<long long>(secs));
     });
 
     RegisterNativeFunction(s, "os.mkdir", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.mkdir");
-        boost::system::error_code ec;
+        std::error_code ec;
         fs::create_directories(p, ec);
         if (ec) return inter::NativeToFakeluaNil(state);
         return BoolOrNil(state, fs::is_directory(p, ec) && !ec);
@@ -507,7 +533,7 @@ void RegisterOsLibraryApi(State *s) {
 
     RegisterNativeFunction(s, "os.remove_all", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.remove_all");
-        boost::system::error_code ec;
+        std::error_code ec;
         auto nrm = fs::remove_all(p, ec);
         if (ec) return inter::NativeToFakeluaNil(state);
         return inter::NativeToFakeluaLonglong(state, static_cast<long long>(nrm));
@@ -516,14 +542,14 @@ void RegisterOsLibraryApi(State *s) {
     RegisterNativeFunction(s, "os.copy", 2, false, [](State *state, CVar *args, int n) -> CVar {
         auto from = PathArg(state, args, n, 0, "os.copy");
         auto to = PathArg(state, args, n, 1, "os.copy");
-        boost::system::error_code ec;
+        std::error_code ec;
         fs::copy(from, to, fs::copy_options::overwrite_existing | fs::copy_options::recursive, ec);
         return BoolOrNil(state, !ec);
     });
 
     RegisterNativeFunction(s, "os.listdir", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.listdir");
-        boost::system::error_code ec;
+        std::error_code ec;
         if (!fs::is_directory(p, ec) || ec) return inter::NativeToFakeluaNil(state);
         std::vector<std::string> names;
         fs::directory_iterator it(p, ec), end;
@@ -540,7 +566,7 @@ void RegisterOsLibraryApi(State *s) {
     });
 
     RegisterNativeFunction(s, "os.getcwd", 0, false, [](State *state, CVar * /*args*/, int /*n*/) -> CVar {
-        boost::system::error_code ec;
+        std::error_code ec;
         auto p = fs::current_path(ec);
         if (ec) return inter::NativeToFakeluaNil(state);
         return inter::NativeToFakeluaStringView(state, p.string());
@@ -548,14 +574,14 @@ void RegisterOsLibraryApi(State *s) {
 
     RegisterNativeFunction(s, "os.chdir", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.chdir");
-        boost::system::error_code ec;
+        std::error_code ec;
         fs::current_path(p, ec);
         return BoolOrNil(state, !ec);
     });
 
     RegisterNativeFunction(s, "os.absolute", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.absolute");
-        boost::system::error_code ec;
+        std::error_code ec;
         auto abs = fs::absolute(p, ec);
         if (ec) return inter::NativeToFakeluaNil(state);
         return inter::NativeToFakeluaStringView(state, abs.lexically_normal().string());
@@ -563,7 +589,7 @@ void RegisterOsLibraryApi(State *s) {
 
     RegisterNativeFunction(s, "os.canonical", 1, false, [](State *state, CVar *args, int n) -> CVar {
         auto p = PathArg(state, args, n, 0, "os.canonical");
-        boost::system::error_code ec;
+        std::error_code ec;
         auto c = fs::weakly_canonical(p, ec);
         if (ec) return inter::NativeToFakeluaNil(state);
         return inter::NativeToFakeluaStringView(state, c.string());
