@@ -86,7 +86,7 @@ ParseResult Compiler::Compile(MyFlexer &f, const CompileConfig &cfg) {
     InferResult ir = inferencer.InferTypes(pr, ar, cfg);
 
     // 寄存器高峰已在 step 4 的 SemanticAnalysis::Analyze（CheckRegisterLimits）中按 Alloc* 寿命规则检查。
-    const bool need_c = !cfg.disable_jit[JIT_TCC] || !cfg.disable_jit[JIT_GCC] || cfg.record_c_code;
+    const bool need_c = !cfg.disable_jit[JIT_TCC] || !cfg.disable_jit[JIT_GCC] || cfg.record_c_code || cfg.aot_mode;
     const bool want_interp = !cfg.disable_jit[JIT_INTERP];
 
     // 6. 转译为C（TCC/GCC 需要；仅解释器时跳过）
@@ -120,6 +120,10 @@ ParseResult Compiler::Compile(MyFlexer &f, const CompileConfig &cfg) {
     if (cfg.record_c_code) {
         last_recorded_c_code_ = gr.recorded_c_code;
         LOG_DEBUG(s_, "engine", "record_c_code: {} bytes", gr.recorded_c_code.size());
+    }
+    if (cfg.aot_mode) {
+        last_generated_c_code_ = gr.c_code;
+        LOG_DEBUG(s_, "engine", "aot generated_c_code: {} bytes", gr.c_code.size());
     }
 
     LOG_INFO(s_, "engine", "compile finished: {}, functions: {}", pr.file_name, gr.function_names.size());

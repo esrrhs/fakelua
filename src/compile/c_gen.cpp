@@ -1,6 +1,7 @@
 #include "compile/c_gen.h"
 
 #include "var/var_string.h"
+#include <algorithm>
 #include <map>
 #include <ranges>
 
@@ -357,6 +358,11 @@ GenResult CGen::Build(const ParseResult &pr, const CompileConfig &cfg) {
     // 4. 遍历生成所有函数特化与通用的具体 C 代码实现
     GenerateImpl(pr.chunk, gr);
 
+    // 4.5 AOT 模式时在实现区末尾输出函数清单（声明已在前面，可以引用全部符号）
+    if (cfg.aot_mode) {
+        GenerateAotManifest(gr);
+    }
+
     // 5. 根据配置记录生成的 C 核心区代码，或组合全部代码块输出最终结果
     if (cfg.record_c_code) {
         gr.recorded_c_code = GetSectionStr(Section::Globals) + GetSectionStr(Section::Decls) + GetSectionStr(Section::Impls);
@@ -413,6 +419,25 @@ void CGen::GenerateBindings() {
         Out() << "    __fakelua_cache_sid_" << i << " = intern(s, \"" << EscapeCStringLiteral(string_literals_[i]) << "\", " << string_literals_[i].size() << ");\n";
     }
     Out() << "    return &fl_lua_loc;\n}\n";
+}
+
+// AOT 函数清单：与 gr.function_names 一一对应（名字→C 符号地址+签名），
+// 独立可执行文件的胶水代码遍历它向 Vm 注册函数，替代运行时逐个 dlsym。
+// 按 Lua 名排序输出：function_names 是 unordered_map，顺序不定会导致
+// 同一源文件两次 AOT 的生成代码不一致（破坏可复现性，也破坏后续自举不动点比对）。
+void CGen::GenerateAotManifest(const GenResult &gr) {
+    SectionGuard sg(*this, Section::Impls);
+    std::vector<std::pair<std::string, JitFunctionInfo>> entries(gr.function_names.begin(), gr.function_names.end());
+    std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    Out() << "\n// ===== AOT Function Manifest =====\n";
+    Out() << "typedef struct FlAotFunction { const char *lua_name; const void *addr; int params_count; int is_vararg; } FlAotFunction;\n";
+    Out() << "const FlAotFunction __fakelua_aot_manifest[] = {\n";
+    for (const auto &[name, info]: entries) {
+        const std::string &sym = info.c_symbol_name.empty() ? name : info.c_symbol_name;
+        Out() << "    {\"" << EscapeCStringLiteral(name) << "\", (const void *)" << sym << ", " << info.params_count << ", " << (info.is_vararg ? 1 : 0) << "},\n";
+    }
+    Out() << "};\n";
+    Out() << "const unsigned int __fakelua_aot_manifest_count = " << entries.size() << ";\n";
 }
 
 // EmitSpecAccessorBody —— 按 key kind（string / int / float / bool）发射

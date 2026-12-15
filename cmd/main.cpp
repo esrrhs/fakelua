@@ -42,12 +42,24 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
+
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 using namespace fakelua;
 
@@ -56,6 +68,7 @@ DEFINE_bool(debug, false, "enable debug mode");
 DEFINE_bool(once, false, "run init + fini only, without the update loop (one-shot script)");
 DEFINE_int32(jit_type, 0, "jit type: 0=tcc, 1=gcc, 2=interp");
 DEFINE_string(mode, "default", "language profile: default, or kernel (reject float literals and '/')");
+DEFINE_string(aot_out, "", "AOT: compile the single script file to a standalone executable at this path (requires a static build; link deps are read from fakelua_aot_deps.txt next to flua)");
 // 常驻服务会把 stdout 当日志用，编译期的 INFO 噪音盖掉真实错误，所以宿主默认只到 Warn。
 DEFINE_int32(log_level, static_cast<int>(LogLevel::Warn), "min log level: 0=Trace 1=Debug 2=Info 3=Warn 4=Error 5=Critical 6=Off");
 
@@ -202,6 +215,293 @@ int RunLifecycle(State *s, JITType jit) {
     return exit_code;
 }
 
+// ── AOT：把单个 Lua 文件编译成独立可执行文件 ──
+// 链路：本进程用 aot_mode 生成完整 C 翻译单元 → 系统 gcc 编译成 .o →
+// 与胶水 main.o、静态 libfakelua.a 及依赖一起链接成 exe。
+// 依赖清单 fakelua_aot_deps.txt 由 CMake 在静态构建时生成到 flua 同目录，
+// 所以本功能只在 -DFAKELUA_BUILD_SHARED=OFF 的构建里可用。
+
+std::filesystem::path AotExeDir() {
+    std::error_code ec;
+#if defined(__linux__)
+    auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec) return p.parent_path();
+#elif defined(__APPLE__)
+    char buf[1024];
+    uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) == 0) return std::filesystem::path(buf).parent_path();
+#elif defined(_WIN32)
+    char buf[MAX_PATH];
+    if (::GetModuleFileNameA(nullptr, buf, static_cast<DWORD>(sizeof(buf))) > 0) {
+        return std::filesystem::path(buf).parent_path();
+    }
+#endif
+    return {};
+}
+
+std::string AotQuote(const std::string &s) {
+#if defined(_WIN32)
+    std::string out = "\"";
+    for (char c: s) {
+        if (c == '"' || c == '\\') out += '\\';
+        out += c;
+    }
+    out += '"';
+    return out;
+#else
+    std::string out = "'";
+    for (char c: s) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    out += "'";
+    return out;
+#endif
+}
+
+bool AotRunCmd(const std::string &cmd) {
+    const int rc = std::system(cmd.c_str());
+    if (rc != 0) {
+        std::fprintf(stderr, "flua --aot: command failed (status %d): %s\n", rc, cmd.c_str());
+        return false;
+    }
+    return true;
+}
+
+struct AotDeps {
+    std::vector<std::string> include_dirs;
+    std::vector<std::string> defines;
+    std::vector<std::string> libraries;// 归档路径，保持清单顺序（fakelua 在最后）
+    std::vector<std::string> libflags; // -pthread / -ldl 这类系统旗标
+};
+
+bool AotLoadDeps(const std::filesystem::path &path, AotDeps &out) {
+    std::ifstream ifs(path);
+    if (!ifs.is_open()) return false;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line.front() == '#') continue;
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = line.substr(0, eq);
+        const std::string value = line.substr(eq + 1);
+        if (value.empty()) continue;// genex 条件跳过的 INTERFACE 目标是空行，跳过
+        if (key == "INCLUDE_DIR") out.include_dirs.push_back(value);
+        else if (key == "DEFINE") out.defines.push_back(value);
+        else if (key == "LIBRARY") out.libraries.push_back(value);
+        else if (key == "LIBFLAG") out.libflags.push_back(value);
+    }
+    return !out.libraries.empty();
+}
+
+// AOT 胶水：生成的程序翻译单元之外的主函数。它经手清单注册函数、跑
+// __fakelua_init，再按 package "main" 的 init/update/fini 生命周期执行。
+// update/fini 缺席时跳过（一次性编译器类程序在 init 里返回即可）。
+constexpr const char *kAotGlueMain = R"GLUEEOF(
+#include "fakelua.h"
+#include "jit/code_binding.h"
+#include "jit/vm_function.h"
+#include "native/table/native_table.h"
+#include "state/state.h"
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <format>
+#include <string>
+#include <vector>
+
+using namespace fakelua;
+
+extern "C" {
+typedef struct FlAotFunction {
+    const char *lua_name;
+    const void *addr;
+    int params_count;
+    int is_vararg;
+} FlAotFunction;
+extern const FlAotFunction __fakelua_aot_manifest[];
+extern const unsigned int __fakelua_aot_manifest_count;
+extern void *__fakelua_bind(void *, void *, void *, const char *, int64_t (*)(void *, const char *, size_t), void *, const void *, void *, int *, const bool *);
+}
+
+namespace {
+std::atomic<bool> g_aot_exit_requested{false};
+std::atomic<int> g_aot_exit_code{0};
+std::vector<std::string> g_aot_args;
+
+int ReadAotEntryCode(State *s, const char *name) {
+    int code = 0;
+    Call(s, JIT_GCC, name, code);
+    return code;
+}
+}// namespace
+
+int main(int argc, char **argv) {
+    for (int i = 1; i < argc; ++i) g_aot_args.emplace_back(argv[i]);
+    StateConfig cfg;
+    cfg.log_level = LogLevel::Warn;
+    const FakeluaStateGuard guard{cfg};
+    State *s = guard.GetState();
+    try {
+        RegisterNativeFunction(s, "flua.set_exit", 0, true, [](State *state, CVar *args, int n) -> CVar {
+            g_aot_exit_code.store(static_cast<int>(GetNativeIntArg(state, args, n, 0, 0)));
+            g_aot_exit_requested.store(true);
+            return NativeNil(state);
+        });
+        RegisterNativeFunction(s, "flua.args", 0, false, [](State *state, CVar *, int) -> CVar {
+            CVar tbl = table::TableHelper::CreateTable(state);
+            for (size_t i = 0; i < g_aot_args.size(); ++i) {
+                table::TableHelper::SetTableInt(state, tbl, static_cast<int64_t>(i + 1), inter::NativeToFakeluaString(state, g_aot_args[i]));
+            }
+            return tbl;
+        });
+        (void) BindGeneratedCode(reinterpret_cast<void *>(&__fakelua_bind), s, JIT_GCC, "<aot>");
+        const uint64_t anon_seq = s->NextAnonFnSeq();
+        const void *init_addr = nullptr;
+        for (unsigned i = 0; i < __fakelua_aot_manifest_count; ++i) {
+            const auto &e = __fakelua_aot_manifest[i];
+            const std::string vm_name = std::string_view(e.lua_name).starts_with("__fl_func_")
+                                              ? std::format("{}#{}", e.lua_name, anon_seq)
+                                              : std::string(e.lua_name);
+            s->GetVM().RegisterFunction(VmFunction(vm_name, e.params_count, JIT_GCC,
+                                                    const_cast<void *>(e.addr), JITHandlePtr{}, e.is_vararg != 0));
+            if (std::strcmp(e.lua_name, "__fakelua_init") == 0) init_addr = e.addr;
+        }
+        if (init_addr) {
+            State::ConstAllocScope const_alloc(s);
+            inter::DispatchCall(s, const_cast<void *>(init_addr), nullptr, 0, JIT_GCC);
+        }
+        if (!HasEntryFunction(s, JIT_GCC, "main.init")) {
+            std::fprintf(stderr, "aot: entry 'main.init' not found (script must define package \"main\" with function init)\n");
+            return 1;
+        }
+        const int init_code = ReadAotEntryCode(s, "main.init");
+        if (init_code != 0) {
+            std::fprintf(stderr, "aot: init returned %d, exit\n", init_code);
+            return init_code;
+        }
+        int exit_code = 0;
+        if (HasEntryFunction(s, JIT_GCC, "main.update")) {
+            while (!g_aot_exit_requested.load()) {
+                const int update_code = ReadAotEntryCode(s, "main.update");
+                if (update_code != 0) {
+                    exit_code = update_code;
+                    break;
+                }
+            }
+        }
+        if (exit_code == 0 && g_aot_exit_requested.load()) exit_code = g_aot_exit_code.load();
+        if (HasEntryFunction(s, JIT_GCC, "main.fini")) {
+            (void) ReadAotEntryCode(s, "main.fini");
+        }
+        return exit_code;
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "aot: %s\n", e.what());
+        return 1;
+    }
+}
+)GLUEEOF";
+
+int RunAot(State *s, const std::string &out_path, const std::vector<std::string> &files, const CompileConfig &cfg_base) {
+    if (files.size() != 1) {
+        std::fprintf(stderr, "flua --aot: v1 supports exactly one script file, got %zu (multi-file linking needs per-file symbol prefixing)\n", files.size());
+        return 1;
+    }
+    const auto exe_dir = AotExeDir();
+    const auto deps_path = exe_dir / "fakelua_aot_deps.txt";
+    AotDeps deps;
+    if (exe_dir.empty() || !AotLoadDeps(deps_path, deps)) {
+        std::fprintf(stderr,
+                     "flua --aot: link deps not found at %s\n"
+                     "  AOT needs a static build (cmake -DFAKELUA_BUILD_SHARED=OFF); the deps file is generated next to flua.\n",
+                     deps_path.string().c_str());
+        return 1;
+    }
+    CompileConfig cfg = cfg_base;
+    cfg.record_c_code = true;
+    cfg.aot_mode = true;
+    DisableAllJit(cfg);
+    CompileFile(s, files.front(), cfg);
+    const std::string code = GetLastGeneratedCCode(s);
+    if (code.empty()) {
+        std::fprintf(stderr, "flua --aot: no C code generated for %s\n", files.front().c_str());
+        return 1;
+    }
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto work = std::filesystem::temp_directory_path() / ("fakelua_aot_" + std::to_string(stamp));
+    std::error_code ec;
+    std::filesystem::create_directories(work, ec);
+    if (ec) {
+        std::fprintf(stderr, "flua --aot: cannot create work dir %s: %s\n", work.string().c_str(), ec.message().c_str());
+        return 1;
+    }
+    const auto prog_c = work / "prog.c";
+    const auto glue_cpp = work / "glue.cpp";
+    const auto prog_o = work / "prog.o";
+    const auto glue_o = work / "glue.o";
+    {
+        std::ofstream ofs(prog_c, std::ios::binary);
+        ofs << code;
+        if (!ofs) {
+            std::fprintf(stderr, "flua --aot: cannot write %s\n", prog_c.string().c_str());
+            return 1;
+        }
+    }
+    {
+        std::ofstream ofs(glue_cpp, std::ios::binary);
+        ofs << kAotGlueMain;
+        if (!ofs) {
+            std::fprintf(stderr, "flua --aot: cannot write %s\n", glue_cpp.string().c_str());
+            return 1;
+        }
+    }
+
+    const char *env_cc = std::getenv("FAKELUA_CC");
+    const char *env_cxx = std::getenv("FAKELUA_CXX");
+#if defined(__APPLE__)
+    const std::string cc = env_cc && *env_cc ? env_cc : "clang";
+    const std::string cxx = env_cxx && *env_cxx ? env_cxx : "clang++";
+#else
+    const std::string cc = env_cc && *env_cc ? env_cc : "gcc";
+    const std::string cxx = env_cxx && *env_cxx ? env_cxx : "g++";
+#endif
+    const std::string opt = cfg_base.debug_mode ? "-O0" : "-O3";
+    const std::string jit_def = std::string("-DFAKELUA_JIT_TYPE=") + std::to_string(static_cast<int>(JIT_GCC));
+    const auto fail_keep = [&]() {
+        std::fprintf(stderr, "flua --aot: work dir kept at %s\n", work.string().c_str());
+        return 1;
+    };
+    if (!AotRunCmd(cc + " " + opt + " " + jit_def + " -c " + AotQuote(prog_c.string()) + " -o " + AotQuote(prog_o.string()))) {
+        return fail_keep();
+    }
+    {
+        std::string cmd = cxx + " " + opt + " -std=c++23";
+        for (const auto &d: deps.defines) cmd += " -D" + d;
+        for (const auto &d: deps.include_dirs) cmd += " -I" + AotQuote(d);
+        cmd += " -c " + AotQuote(glue_cpp.string()) + " -o " + AotQuote(glue_o.string());
+        if (!AotRunCmd(cmd)) return fail_keep();
+    }
+    {
+        std::string cmd = cxx + " " + opt + " -pthread " + AotQuote(glue_o.string()) + " " + AotQuote(prog_o.string());
+#if !defined(__APPLE__)
+        // 归档之间可能有循环引用（如 libevent ↔ OpenSSL），整组重扫一遍。
+        cmd += " -Wl,--start-group";
+#endif
+        for (const auto &lib: deps.libraries) cmd += " " + AotQuote(lib);
+#if !defined(__APPLE__)
+        cmd += " -Wl,--end-group";
+#endif
+        for (const auto &flag: deps.libflags) cmd += " " + flag;
+        cmd += " -o " + AotQuote(out_path);
+        if (!AotRunCmd(cmd)) return fail_keep();
+    }
+    std::filesystem::remove_all(work, ec);
+    std::fprintf(stderr, "flua --aot: wrote %s\n", out_path.c_str());
+    return 0;
+}
+
 }// namespace
 
 int main(int argc, char **argv) {
@@ -243,6 +543,18 @@ int main(int argc, char **argv) {
     // No signal handling here on purpose: catching SIGINT/SIGTERM and deciding
     // what to do with them is the application's business, not the host's.
     try {
+        if (!FLAGS_aot_out.empty()) {
+            CompileConfig cfg;
+            cfg.debug_mode = FLAGS_debug;
+            if (FLAGS_mode == "kernel") {
+                cfg.mode = CompileMode::Kernel;
+            } else if (FLAGS_mode != "default") {
+                std::fprintf(stderr, "flua: invalid --mode=%s (expected default or kernel)\n", FLAGS_mode.c_str());
+                return 1;
+            }
+            const std::vector<std::string> files = (argc >= 2) ? CollectLuaFiles(argv[1]) : std::vector<std::string>{};
+            return RunAot(s, FLAGS_aot_out, files, cfg);
+        }
         RegisterExitApi(s);
 
         if (FLAGS_jit_type < 0 || FLAGS_jit_type >= static_cast<int>(JIT_MAX)) {

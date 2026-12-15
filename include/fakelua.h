@@ -384,6 +384,10 @@ struct CompileConfig {
     // 记录生成的 C 代码（全局变量、函数声明、函数实现，不含公共头部）。
     // 开启后可通过 GetLastRecordedCCode(State*) 获取最近一次编译产生的代码片段。
     bool record_c_code = false;
+    // AOT 模式：生成 C 代码但不执行任何 JIT，并在翻译单元末尾输出
+    // __fakelua_aot_manifest 函数清单，供链接成独立可执行文件的胶水代码注册函数。
+    // 完整翻译单元（含公共头部）通过 GetLastGeneratedCCode(State*) 获取。
+    bool aot_mode = false;
     // flua 的 `--mode=kernel` 对应 CompileMode::Kernel。默认值不要改成 Kernel。
     CompileMode mode = CompileMode::Default;
 };
@@ -497,6 +501,10 @@ void CompileString(State *s, const std::string &str, const CompileConfig &cfg);
 // 获取最近一次编译时记录的 C 代码（仅在 CompileConfig::record_c_code 为 true 时有效）。
 // 返回全局变量、函数声明和函数实现部分，不含公共头部。
 std::string GetLastRecordedCCode(State *s);
+
+// 获取最近一次编译的完整 C 翻译单元（含公共运行时头与 AOT 函数清单），
+// 仅在 CompileConfig::aot_mode 为 true 时有效。供 flua --aot 链接独立可执行文件用。
+std::string GetLastGeneratedCCode(State *s);
 
 // 调用某个脚本函数（定义在文件末尾）
 template<typename Ret, typename... Args>

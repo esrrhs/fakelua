@@ -496,6 +496,10 @@ std::string GetLastRecordedCCode(State *state) {
     return state->GetCompiler().GetLastRecordedCCode();
 }
 
+std::string GetLastGeneratedCCode(State *state) {
+    return state->GetCompiler().GetLastGeneratedCCode();
+}
+
 void SetVarInterfaceNewFunc(State *state, const std::function<VarInterface *()> &func) {
     state->SetVarInterfaceNewFunc(func);
 }

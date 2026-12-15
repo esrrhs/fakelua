@@ -28,6 +28,11 @@ public:
         return last_recorded_c_code_;
     }
 
+    // 返回最近一次编译的完整 C 翻译单元（仅当 CompileConfig::aot_mode 为 true 时非空）
+    [[nodiscard]] const std::string &GetLastGeneratedCCode() const {
+        return last_generated_c_code_;
+    }
+
 private:
     // 核心编译流程实现，由 CompileFile 和 CompileString 调用
     ParseResult Compile(MyFlexer &f, const CompileConfig &cfg);
@@ -35,6 +40,7 @@ private:
 private:
     State *s_;// FakeLua 状态指针
     std::string last_recorded_c_code_;
+    std::string last_generated_c_code_;
 };
 
 }// namespace fakelua
