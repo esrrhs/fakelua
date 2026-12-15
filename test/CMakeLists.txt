@@ -121,6 +121,8 @@ foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JS
     target_compile_definitions(unit_tests PRIVATE FAKELUA_WITH_${_fl_mod}=$<BOOL:${FAKELUA_WITH_${_fl_mod}}>)
 endforeach ()
 target_compile_definitions(unit_tests PRIVATE FAKELUA_BUILD_SHARED=$<BOOL:${FAKELUA_BUILD_SHARED}>)
+# selfhost 差分测试定位仓库根目录（selfhost/*.lua 与 test/lua 语料）。
+target_compile_definitions(unit_tests PRIVATE SELFHOST_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
 # Direct MySQL connection/pool unit tests use their internal dependency headers.
 foreach (_fl_test_dependency event_core mariadbclient libmariadb)
     if (TARGET ${_fl_test_dependency})
