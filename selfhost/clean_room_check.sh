@@ -13,6 +13,12 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
     exit 2
 fi
 
+# 清洗调用方环境里可能残留的 SELFHOST_*（驱动入口env优先于argv，会污染隔离验证）
+unset SELFHOST_IN SELFHOST_OUT SELFHOST_RUNTIME_HDR SELFHOST_GLUE_OUT SELFHOST_EXE SELFHOST_DEPS \
+      SELFHOST_MODE SELFHOST_VERSION SELFHOST_SYMBOLS SELFHOST_TOOLCHAIN SELFHOST_CC SELFHOST_CXX \
+      SELFHOST_WORKDIR SELFHOST_KEEP_WORK SELFHOST_NO_START_GROUP \
+      SELFHOST_ARGV_1 SELFHOST_ARGV_2 SELFHOST_ARGV_3 SELFHOST_ARGV_4 SELFHOST_ARGV_5 SELFHOST_ARGV_6
+
 PKG_SRC=$(cd "$1" && pwd)
 KEEP_WORK=0
 if [ "$#" -eq 2 ]; then
@@ -49,12 +55,26 @@ for f in bin/compiler bin/compiler_v1 bin/build-program bin/link-program \
 done
 
 # 隔离：整包拷入工作区，后续只用副本，工作目录就是隔离区本身。
+# 复用 workdir 时先删旧副本，避免 cp -R 嵌套拷入脏目录跑陈旧产物。
+rm -rf "$WORK/pkg"
 cp -R "$PKG_SRC" "$WORK/pkg"
 PKG=$WORK/pkg
 cd "$WORK"
 
 echo "clean_room_check: v1 compiles packaged compiler.lua -> C1"
 "$PKG/bin/compiler" "$PKG/selfhost/compiler.lua" "$WORK/c1.c" "$WORK/glue1.cpp"
+
+echo "clean_room_check: embedded runtime header equivalence (no SELFHOST_RUNTIME_HDR)"
+env -u SELFHOST_RUNTIME_HDR -u SELFHOST_IN -u SELFHOST_OUT -u SELFHOST_GLUE_OUT -u SELFHOST_EXE -u SELFHOST_DEPS \
+    "$PKG/bin/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1_embedded.c" "$WORK/glue_embedded.cpp"
+cmp "$WORK/c1.c" "$WORK/c1_embedded.c" || {
+    echo "clean_room_check: FAIL: embedded-header output differs from file-header output" >&2
+    exit 1
+}
+cmp "$WORK/glue1.cpp" "$WORK/glue_embedded.cpp" || {
+    echo "clean_room_check: FAIL: embedded glue differs" >&2
+    exit 1
+}
 
 echo "clean_room_check: linking C1 -> compiler_v2 with packaged deps"
 "$PKG/bin/link-program" "$WORK/c1.c" "$WORK/glue1.cpp" "$WORK/compiler_v2"
@@ -114,8 +134,9 @@ function fini()
 end
 LUAEOF
 
-echo "clean_room_check: packaged compiler builds sample program"
-"$PKG/bin/build-program" "$WORK/sample.lua" "$WORK/sample_exe"
+echo "clean_room_check: packaged compiler builds sample program via pure-Lua driver (SELFHOST_EXE)"
+SELFHOST_EXE="$WORK/sample_exe" SELFHOST_DEPS="$PKG/fakelua_aot_deps.txt" \
+    "$PKG/bin/compiler_v1" "$WORK/sample.lua" "$WORK/sample.c"
 
 set +e
 sample_out=$("$WORK/sample_exe" hello 2>&1)

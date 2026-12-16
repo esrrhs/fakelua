@@ -191,10 +191,14 @@ cat > "$OUT/README.md" <<'EOF'
 
 ## 使用
 
-编译并链接一个 Lua 程序（入口约定 `package "main"` + `init/update/fini`）：
+编译并链接一个 Lua 程序（入口约定 `package "main"` + `init/update/fini`），
+驱动本身是纯 Lua 的（打开文件、解析、生成 C、调用 gcc/g++ 编译链接全程在
+编译器源码内完成）：
 
-    bin/build-program hello.lua hello_exe
-    ./hello_exe arg1
+    SELFHOST_EXE=hello_exe SELFHOST_DEPS=$PWD/fakelua_aot_deps.txt \
+    bin/compiler hello.lua prog.c
+
+等价地也可用包内 shell 包装：`bin/build-program hello.lua hello_exe`。
 
 只生成 C 代码（环境变量接口与仓库内测试一致）：
 
@@ -202,6 +206,8 @@ cat > "$OUT/README.md" <<'EOF'
     SELFHOST_GLUE_OUT=glue.cpp bin/compiler
 
 位置参数接口等价：`bin/compiler hello.lua prog.c glue.cpp`。
+运行时头缺省使用编译器内嵌副本（与 include/c_runtime_cov.h 逐字节一致），
+显式传参/设 SELFHOST_RUNTIME_HDR 时读外部文件。
 
 ## 布局
 

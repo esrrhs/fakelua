@@ -33,12 +33,29 @@ AOT 产出（`flua --aot_out=<exe> compiler.lua`）。
   静态 minimal 构建种子 → 跑 `e2e_check.sh` 门禁 → `package.sh` 打包 →
   上传 `fakelua-selfhost-dist.tar.gz` 产物。本地等价入口为 CTest 的
   `selfhost_package_cleanroom`（仅静态、非 Windows）。
+- **Stage 6（已完成）**：前端完全对标 + 纯 Lua 驱动。
+  `compiler.lua` 补齐全部语言构造（goto/label 与种子同款校验、方法定义按种子
+  规则拒绝块级命名函数、调用糖、return 尾分号、`...` 外层捕获、文件级常量
+  求值与计数/重复/参数上限/寄存器峰值模拟、`<const>` 强制、kernel 模式、
+  `_VERSION` 与 math/string/utf8 静态常量折叠、宿主符号 roots 裁剪），
+  代码生成补齐数值守卫特化（双整回绕/双浮点快路径、未命中回退运行时 `Op*`）、
+  math/string 原生调用内联（守卫 libm/运行时辅助 + 按名回退）、字面量键
+  `FlGetTableInt/StrId` 快速路径。验收为 `test_selfhost_parity`：全部
+  `test/lua` 语料在同一全新 State 环境下与种子 `CompileFile` 的接受/拒绝
+  结论及错误类别逐文件一致。编译器运行时（驱动）改为纯 Lua：`init` 完成
+  打开文件、解析、生成 C、写胶水、`os.execute` 调用 gcc/g++（或
+  `SELFHOST_TOOLCHAIN=tcc` 时以 tcc 编译 prog.c）编译链接出可执行文件；
+  运行时头内嵌进 `compiler.lua`（分块字符串，`gen_embedded_runtime.lua`
+  生成，缺省免文件、显式传参优先），干净室额外验证内嵌/文件两条路径输出一致。
 
 ## 后续（不删除种子）
 
-用包内编译器对 `test/lua` 语料做行为差分，逐个补 `compiler.lua` 不支持的
-构造与数学/表特化；在覆盖与性能达标前，默认 `flua` 前端保持 C++ 种子不变。
-自举范围是编译前端：`libfakelua.a` 中的 State/VM/解释器核心作为宿主运行时保留。
+未移植的部分是种子 TypeInferencer 的 per-function 数学参数 spec 克隆与
+表结构 spec 类型生成（生成代码形态与种子不同，语义/错误行为已对标；
+表达式级守卫特化已覆盖主要热路径）。继续补这部分与全语料行为差分前，
+默认 `flua` 前端保持 C++ 种子不变。自举范围是编译前端：生成的程序与编译器
+本身仍链接 `libfakelua.a` 的 State/VM/解释器核心作为宿主运行时，那是种子
+核心的一部分，不在纯 Lua 化范围内。
 
 ## 约束
 
@@ -47,6 +64,11 @@ AOT 产出（`flua --aot_out=<exe> compiler.lua`）。
 保证在 `FAKELUA_MINIMAL=ON` 构建下同样可运行。
 
 `compiler.lua` 入口参数走环境变量（种子语义分析不允许裸读 `flua.args` 变量）：
-`SELFHOST_IN` / `SELFHOST_OUT` / `SELFHOST_RUNTIME_HDR` / `SELFHOST_GLUE_OUT`。
+`SELFHOST_IN` / `SELFHOST_OUT` / `SELFHOST_RUNTIME_HDR` / `SELFHOST_GLUE_OUT`，
+驱动模式另加 `SELFHOST_EXE` / `SELFHOST_DEPS`（及 `SELFHOST_CC`/`SELFHOST_CXX`/
+`SELFHOST_TOOLCHAIN`/`SELFHOST_MODE`/`SELFHOST_SYMBOLS`）。
 AOT 胶水（`cmd/main.cpp` 的 `kAotGlueMain` 与 `compiler.lua` 内模板，两份须同步）
-同时把位置参数写入 `SELFHOST_ARGV_1..4` 环境变量，包内 `bin/compiler` 就用这层取参。
+同时把位置参数写入 `SELFHOST_ARGV_1..6` 环境变量，包内 `bin/compiler` 就用这层取参。
+运行时头缺省用内嵌副本（`src/compile/c_runtime_cov.h` 经
+`gen_embedded_runtime.lua` 分块嵌入，16KB/块以避开 arena 单块上限；
+`c_escape` 与种子 `EscapeCStringLiteral` 逐字节一致）。
