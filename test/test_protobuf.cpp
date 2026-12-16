@@ -1,6 +1,6 @@
 #include "fakelua.h"
-#include "native/protobuf/protobuf_parser.h"
-#include "native/protobuf/protobuf_schema.h"
+#include "protobuf/protobuf_parser.h"
+#include "protobuf/protobuf_schema.h"
 #include "test_jit.h"
 #include "gtest/gtest.h"
 #include <limits>

@@ -3,30 +3,31 @@
 #include "interp/func_proto.h"
 #include "interp/interpreter.h"
 #include "jit/jit_error_boundary.h"
-#ifdef FAKELUA_WITH_EVENT
-#include "native/event/native_event.h"
+#if defined(FAKELUA_WITH_EVENT) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "event/native_event.h"
 #endif
-#ifdef FAKELUA_WITH_HTTP
-#include "native/http/native_http.h"
+#if defined(FAKELUA_WITH_HTTP) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "http/native_http.h"
 #endif
 #include "native/io/native_io.h"
-#ifdef FAKELUA_WITH_MYSQL
-#include "native/mysql/native_mysql.h"
+#if defined(FAKELUA_WITH_MYSQL) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "mysql/native_mysql.h"
 #endif
-#ifdef FAKELUA_WITH_NET
-#include "native/net/native_net.h"
+#if defined(FAKELUA_WITH_NET) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "net/native_net.h"
 #endif
 #include "native/object/native_object.h"
-#ifdef FAKELUA_WITH_REDIS
-#include "native/redis/native_redis.h"
+#if defined(FAKELUA_WITH_REDIS) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "redis/native_redis.h"
 #endif
-#ifdef FAKELUA_WITH_SQLITE
-#include "native/sqlite/native_sqlite.h"
+#if defined(FAKELUA_WITH_SQLITE) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "sqlite/native_sqlite.h"
 #endif
 #include "native/table/native_table.h"
-#ifdef FAKELUA_WITH_TIMER
-#include "native/timer/native_timer.h"
+#if defined(FAKELUA_WITH_TIMER) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "timer/native_timer.h"
 #endif
+#include "state/external_modules.h"
 #include "state/state.h"
 #include "util/common.h"
 #include "util/dispatch_macro.h"
@@ -465,23 +466,31 @@ State *FakeluaNewState(const StateConfig &cfg) {
 
 void FakeluaDeleteState(State *state) {
     if (!state) return;
-#ifdef FAKELUA_WITH_NET
+#if defined(FAKELUA_WITH_NET) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     net::OnStateDeleted(state);
 #endif
-#ifdef FAKELUA_WITH_HTTP
+#if defined(FAKELUA_WITH_HTTP) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     http::OnStateDeleted(state);
 #endif
-#ifdef FAKELUA_WITH_REDIS
+#if defined(FAKELUA_WITH_REDIS) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     redis::OnStateDeleted(state);
 #endif
-#ifdef FAKELUA_WITH_MYSQL
+#if defined(FAKELUA_WITH_MYSQL) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     mysql::OnStateDeleted(state);
 #endif
-#ifdef FAKELUA_WITH_SQLITE
+#if defined(FAKELUA_WITH_SQLITE) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     sqlite::OnStateDeleted(state);
 #endif
     io::OnStateDeleted(state);
+    // 动态外部模块的清理回调由插件在注册时登记（见 LoadExternalModules），
+    // 与上面静态模块的 OnStateDeleted 同一时机、同一 delete 前路径。
+    state->RunStateCleanupCallbacks();
     delete state;
+}
+
+bool FakeluaLoadExternalModules(State *s) {
+    if (!s) return true;
+    return LoadExternalModules(s, s->GetStateConfig());
 }
 
 void CompileFile(State *state, const std::string &filename, const CompileConfig &cfg) {

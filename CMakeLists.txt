@@ -101,6 +101,7 @@ function (fakelua_link_fakelua target)
 endfunction ()
 
 add_subdirectory(src)
+add_subdirectory(libs)
 add_subdirectory(cmd)
 
 enable_testing()

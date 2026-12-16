@@ -75,6 +75,18 @@ message(STATUS "fakelua native modules: "
     "random=${FAKELUA_WITH_RANDOM} (libevent=${FAKELUA_WITH_LIBEVENT} "
     "openssl=${FAKELUA_WITH_OPENSSL} boost=${FAKELUA_WITH_BOOST})")
 
+# 外部模块动态化：可选模块不再静态编进核心 libfakelua，而是各自编成动态库
+# （libfakelua_<模块>.so/.dylib/.dll，与核心同 ABI），State 构造时由核心里的
+# 加载器 dlopen 并调用注册入口。这样核心（及其自举产物 compiler_v1）完全不
+# 链接 Boost/OpenSSL/libevent 等三方库，外部库的依赖只进对应 .so。
+# Windows 静态核心做不出"未定义符号由宿主 exe 满足"的插件（无导入库），强制回退静态。
+option(FAKELUA_DYNAMIC_EXTERNAL_MODULES "外部原生模块编为独立动态库，核心运行时动态加载" ON)
+if (FAKELUA_DYNAMIC_EXTERNAL_MODULES AND WIN32 AND NOT FAKELUA_BUILD_SHARED)
+    message(WARNING "Windows + static core cannot host dynamic external modules; falling back to static linking")
+    set(FAKELUA_DYNAMIC_EXTERNAL_MODULES OFF CACHE BOOL "" FORCE)
+endif ()
+message(STATUS "fakelua dynamic external modules: ${FAKELUA_DYNAMIC_EXTERNAL_MODULES}")
+
 aux_source_directory(compile/bison FAKELUA_SRC_LIST)
 aux_source_directory(compile/flex FAKELUA_SRC_LIST)
 aux_source_directory(./compile FAKELUA_SRC_LIST)
@@ -94,43 +106,28 @@ aux_source_directory(./native/os FAKELUA_SRC_LIST)
 aux_source_directory(./native/string FAKELUA_SRC_LIST)
 aux_source_directory(./native/table FAKELUA_SRC_LIST)
 aux_source_directory(./native/utf8 FAKELUA_SRC_LIST)
-# 可选模块（按开关）
-function (fakelua_aux_native _opt _dir)
-    if (${_opt})
-        # aux_source_directory 写的是函数局部变量，借临时变量收集再回写父作用域。
-        set(_fl_native_srcs "")
-        aux_source_directory(./native/${_dir} _fl_native_srcs)
-        list(APPEND FAKELUA_SRC_LIST ${_fl_native_srcs})
-        set(FAKELUA_SRC_LIST ${FAKELUA_SRC_LIST} PARENT_SCOPE)
+# 可选模块（按开关）。静态模式编进核心；动态模式只收集源码，稍后按模块
+# （net 簇一组）编为插件动态库，核心侧不链接、不注册。
+set(FAKELUA_EXT_MODULE_LIST NET HTTP URL REDIS PROCESS TIMER RUNTIME SERIALIZE PROTOBUF CRYPTO MYSQL COMPRESS JSON CSV SQLITE EVENT RANDOM CONTAINER YAML XML TOML INI LOG)
+foreach (_fl_mod IN LISTS FAKELUA_EXT_MODULE_LIST)
+    if (FAKELUA_WITH_${_fl_mod})
+        string(TOLOWER ${_fl_mod} _fl_dir)
+        # aux_source_directory 会追加到变量里，每次收集前必须清空。
+        set(_fl_ext_dir_srcs "")
+        aux_source_directory(${CMAKE_SOURCE_DIR}/libs/${_fl_dir} _fl_ext_dir_srcs)
+        set(_fl_srcs ${_fl_ext_dir_srcs})
+        if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+            set(FAKELUA_EXT_SRC_${_fl_mod} ${_fl_srcs})
+        else ()
+            list(APPEND FAKELUA_SRC_LIST ${_fl_srcs})
+        endif ()
     endif ()
-endfunction ()
-fakelua_aux_native(FAKELUA_WITH_NET net)
-fakelua_aux_native(FAKELUA_WITH_HTTP http)
-fakelua_aux_native(FAKELUA_WITH_URL url)
-fakelua_aux_native(FAKELUA_WITH_REDIS redis)
-fakelua_aux_native(FAKELUA_WITH_PROCESS process)
-fakelua_aux_native(FAKELUA_WITH_TIMER timer)
-fakelua_aux_native(FAKELUA_WITH_RUNTIME runtime)
-fakelua_aux_native(FAKELUA_WITH_SERIALIZE serialize)
-fakelua_aux_native(FAKELUA_WITH_PROTOBUF protobuf)
-fakelua_aux_native(FAKELUA_WITH_CRYPTO crypto)
-fakelua_aux_native(FAKELUA_WITH_MYSQL mysql)
-fakelua_aux_native(FAKELUA_WITH_COMPRESS compress)
-fakelua_aux_native(FAKELUA_WITH_JSON json)
-fakelua_aux_native(FAKELUA_WITH_CSV csv)
-fakelua_aux_native(FAKELUA_WITH_SQLITE sqlite)
-fakelua_aux_native(FAKELUA_WITH_EVENT event)
-fakelua_aux_native(FAKELUA_WITH_RANDOM random)
-fakelua_aux_native(FAKELUA_WITH_CONTAINER container)
-fakelua_aux_native(FAKELUA_WITH_YAML yaml)
-fakelua_aux_native(FAKELUA_WITH_XML xml)
-fakelua_aux_native(FAKELUA_WITH_TOML toml)
-fakelua_aux_native(FAKELUA_WITH_INI ini)
-fakelua_aux_native(FAKELUA_WITH_LOG log)
+endforeach ()
 aux_source_directory(./ FAKELUA_SRC_LIST)
 include_directories(./)
 include_directories(../include)
 include_directories(./platform)
+include_directories(${CMAKE_SOURCE_DIR}/libs)
 ProcessorCount(FAKELUA_TINYCC_BUILD_JOBS)
 if (NOT FAKELUA_TINYCC_BUILD_JOBS GREATER 0)
     set(FAKELUA_TINYCC_BUILD_JOBS 1)
@@ -174,7 +171,11 @@ if (FAKELUA_WITH_SQLITE)
         message(FATAL_ERROR "Failed to fetch SQLite3 amalgamation")
     endif ()
     include_directories(${sqlite3_amalgamation_SOURCE_DIR})
-    set(FAKELUA_SRC_LIST ${FAKELUA_SRC_LIST} ${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c)
+    if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+        set(FAKELUA_EXT_SRC_SQLITE_AMALG ${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c)
+    else ()
+        set(FAKELUA_SRC_LIST ${FAKELUA_SRC_LIST} ${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c)
+    endif ()
 endif ()
 
 # INI (inih) — pure C single-file, compile ini.c directly (like sqlite3)
@@ -189,7 +190,11 @@ if (FAKELUA_WITH_INI)
         message(FATAL_ERROR "Failed to fetch inih")
     endif ()
     include_directories(${inih_SOURCE_DIR})
-    set(FAKELUA_SRC_LIST ${FAKELUA_SRC_LIST} ${inih_SOURCE_DIR}/ini.c)
+    if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+        set(FAKELUA_EXT_SRC_INI_C ${inih_SOURCE_DIR}/ini.c)
+    else ()
+        set(FAKELUA_SRC_LIST ${FAKELUA_SRC_LIST} ${inih_SOURCE_DIR}/ini.c)
+    endif ()
 endif ()
 
 if (FAKELUA_BUILD_SHARED)
@@ -197,17 +202,23 @@ if (FAKELUA_BUILD_SHARED)
 else ()
     add_library(fakelua STATIC ${FAKELUA_SRC_LIST})
 endif ()
+target_include_directories(fakelua PRIVATE ${CMAKE_BINARY_DIR}/libs/generated_ext)
 # 模块开关同步为源码守卫：注册处用 #ifdef FAKELUA_WITH_<X>。
-foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
-    if (FAKELUA_WITH_${_fl_mod})
-        target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_${_fl_mod}=1)
+# 动态模式下核心不定义外部模块宏（State 构造走加载器），插件目标各自定义。
+if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+    target_compile_definitions(fakelua PRIVATE FAKELUA_DYNAMIC_EXTERNAL_MODULES=1)
+else ()
+    foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
+        if (FAKELUA_WITH_${_fl_mod})
+            target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_${_fl_mod}=1)
+        endif ()
+    endforeach ()
+    if (FAKELUA_WITH_LIBEVENT)
+        target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_LIBEVENT=1)
     endif ()
-endforeach ()
-if (FAKELUA_WITH_LIBEVENT)
-    target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_LIBEVENT=1)
-endif ()
-if (FAKELUA_WITH_BOOST)
-    target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_BOOST=1)
+    if (FAKELUA_WITH_BOOST)
+        target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_BOOST=1)
+    endif ()
 endif ()
 if (WIN32 AND FAKELUA_BUILD_SHARED)
     # MinGW ld stops auto-exporting as soon as any linked .a (Boost.Filesystem, …)
@@ -319,7 +330,11 @@ if (FAKELUA_WITH_COMPRESS)
     if (NOT lz4_ADDED)
         message(FATAL_ERROR "Failed to fetch LZ4")
     endif ()
-    set(TARGET_LIB ${TARGET_LIB} lz4_static)
+    if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+        list(APPEND FAKELUA_EXT_DEPS_COMPRESS lz4_static)
+    else ()
+        set(TARGET_LIB ${TARGET_LIB} lz4_static)
+    endif ()
 endif ()
 
 # zlib — compress 用它，mysql 连接器也复用 zlibstatic（见下方 mariadb 段）。
@@ -337,7 +352,28 @@ if (FAKELUA_WITH_COMPRESS OR FAKELUA_WITH_MYSQL)
     if (NOT zlib_ADDED)
         message(FATAL_ERROR "Failed to fetch zlib")
     endif ()
-    set(TARGET_LIB ${TARGET_LIB} zlibstatic)
+    if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+        if (FAKELUA_WITH_COMPRESS)
+            list(APPEND FAKELUA_EXT_DEPS_COMPRESS zlibstatic)
+        endif ()
+        if (FAKELUA_WITH_MYSQL)
+            list(APPEND FAKELUA_EXT_DEPS_NET zlibstatic)
+        endif ()
+    else ()
+        set(TARGET_LIB ${TARGET_LIB} zlibstatic)
+    endif ()
+    if (FAKELUA_DYNAMIC_EXTERNAL_MODULES AND TARGET zlibstatic)
+        # OpenSSL/MariaDB 的传递依赖会把系统非 PIC 的 libz.a 链进插件 .so。
+        # 改指向本仓库的 PIC zlibstatic。
+        foreach (_fl_zt ZLIB::ZLIB ZLIB::zlib)
+            if (TARGET ${_fl_zt})
+                set_target_properties(${_fl_zt} PROPERTIES
+                    IMPORTED_LOCATION "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/libz.a"
+                    IMPORTED_LOCATION_RELEASE "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/libz.a")
+            endif ()
+        endforeach ()
+    endif ()
+
 endif ()
 
 # Zstd
@@ -360,7 +396,11 @@ if (FAKELUA_WITH_COMPRESS)
     if (NOT zstd_ADDED)
         message(FATAL_ERROR "Failed to fetch zstd")
     endif ()
-    set(TARGET_LIB ${TARGET_LIB} libzstd_static)
+    if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+        list(APPEND FAKELUA_EXT_DEPS_COMPRESS libzstd_static)
+    else ()
+        set(TARGET_LIB ${TARGET_LIB} libzstd_static)
+    endif ()
 endif ()
 
 # ── Config format libraries via CPM ──
@@ -383,7 +423,11 @@ if (FAKELUA_WITH_YAML)
     if (NOT yaml_cpp_ADDED)
         message(FATAL_ERROR "Failed to fetch yaml-cpp")
     endif ()
-    set(TARGET_LIB ${TARGET_LIB} yaml-cpp::yaml-cpp)
+    if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+        list(APPEND FAKELUA_EXT_DEPS_YAML yaml-cpp::yaml-cpp)
+    else ()
+        set(TARGET_LIB ${TARGET_LIB} yaml-cpp::yaml-cpp)
+    endif ()
 endif ()
 
 # XML (pugixml)
@@ -400,7 +444,11 @@ if (FAKELUA_WITH_XML)
     if (NOT pugixml_ADDED)
         message(FATAL_ERROR "Failed to fetch pugixml")
     endif ()
-    set(TARGET_LIB ${TARGET_LIB} pugixml::pugixml)
+    if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+        list(APPEND FAKELUA_EXT_DEPS_XML pugixml::pugixml)
+    else ()
+        set(TARGET_LIB ${TARGET_LIB} pugixml::pugixml)
+    endif ()
 endif ()
 
 # TOML (toml++) — header-only
@@ -417,7 +465,11 @@ if (FAKELUA_WITH_TOML)
     if (NOT tomlplusplus_ADDED)
         message(FATAL_ERROR "Failed to fetch tomlplusplus")
     endif ()
-    set(TARGET_LIB ${TARGET_LIB} tomlplusplus::tomlplusplus)
+    if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+        list(APPEND FAKELUA_EXT_DEPS_TOML tomlplusplus::tomlplusplus)
+    else ()
+        set(TARGET_LIB ${TARGET_LIB} tomlplusplus::tomlplusplus)
+    endif ()
 endif ()
 
 if (WIN32)
@@ -642,104 +694,161 @@ if (_boost_unpopulated)
         " git submodule foreach --recursive 'if [ -e .git ]; then git checkout HEAD -- .; fi'\n"
         "(--recursive is required: nested paths such as libs/numeric/conversion need it too.)")
 endif ()
-target_include_directories(fakelua PRIVATE ${BOOST_SOURCE_DIR}/libs/json/include)
-
-# Include ALL Boost headers needed for MySQL + Asio + System
-# This is the comprehensive include path approach since FindBoost doesn't work with CPM
-include_directories(${BOOST_SOURCE_DIR})
-include_directories(${BOOST_SOURCE_DIR}/libs/system/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/assert/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/charconv/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/json/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/stacktrace/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/url/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/uuid/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/crc/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/static_string/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/logic/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/type_index/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/container_hash/include)
-
-include_directories(${BOOST_SOURCE_DIR}/libs/compat/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/config/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/container/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/core/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/describe/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/endian/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/algorithm/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/range/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/filesystem/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/intrusive/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/mp11/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/optional/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/throw_exception/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/variant2/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/pfr/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/type_traits/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/align/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/detail/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/smart_ptr/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/utility/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/move/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/function/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/bind/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/ref/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/predef/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/integer/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/cstdint/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/winapi/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/nowide/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/hash2/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/static_assert/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/exception/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/iterator/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/mpl/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/serialization/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/any/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/pool/include)
-include_directories(${BOOST_SOURCE_DIR}/libs/array/include)
+# 目录级 include 列表：静态模式全局生效（老行为），动态模式只加到需要
+# Boost 头的插件目标上（核心侧的 __has_include fallback 按宏未定义走 std 路径，
+# 且 deps 清单不再被三方头目录污染）。
+set(FAKELUA_BOOST_INCLUDE_DIRS
+        ${BOOST_SOURCE_DIR}
+        ${BOOST_SOURCE_DIR}/libs/system/include
+        ${BOOST_SOURCE_DIR}/libs/assert/include
+        ${BOOST_SOURCE_DIR}/libs/charconv/include
+        ${BOOST_SOURCE_DIR}/libs/json/include
+        ${BOOST_SOURCE_DIR}/libs/stacktrace/include
+        ${BOOST_SOURCE_DIR}/libs/url/include
+        ${BOOST_SOURCE_DIR}/libs/uuid/include
+        ${BOOST_SOURCE_DIR}/libs/crc/include
+        ${BOOST_SOURCE_DIR}/libs/static_string/include
+        ${BOOST_SOURCE_DIR}/libs/logic/include
+        ${BOOST_SOURCE_DIR}/libs/type_index/include
+        ${BOOST_SOURCE_DIR}/libs/container_hash/include
+        ${BOOST_SOURCE_DIR}/libs/compat/include
+        ${BOOST_SOURCE_DIR}/libs/config/include
+        ${BOOST_SOURCE_DIR}/libs/container/include
+        ${BOOST_SOURCE_DIR}/libs/core/include
+        ${BOOST_SOURCE_DIR}/libs/describe/include
+        ${BOOST_SOURCE_DIR}/libs/endian/include
+        ${BOOST_SOURCE_DIR}/libs/algorithm/include
+        ${BOOST_SOURCE_DIR}/libs/range/include
+        ${BOOST_SOURCE_DIR}/libs/filesystem/include
+        ${BOOST_SOURCE_DIR}/libs/intrusive/include
+        ${BOOST_SOURCE_DIR}/libs/mp11/include
+        ${BOOST_SOURCE_DIR}/libs/optional/include
+        ${BOOST_SOURCE_DIR}/libs/throw_exception/include
+        ${BOOST_SOURCE_DIR}/libs/variant2/include
+        ${BOOST_SOURCE_DIR}/libs/pfr/include
+        ${BOOST_SOURCE_DIR}/libs/type_traits/include
+        ${BOOST_SOURCE_DIR}/libs/align/include
+        ${BOOST_SOURCE_DIR}/libs/detail/include
+        ${BOOST_SOURCE_DIR}/libs/smart_ptr/include
+        ${BOOST_SOURCE_DIR}/libs/utility/include
+        ${BOOST_SOURCE_DIR}/libs/move/include
+        ${BOOST_SOURCE_DIR}/libs/function/include
+        ${BOOST_SOURCE_DIR}/libs/bind/include
+        ${BOOST_SOURCE_DIR}/libs/ref/include
+        ${BOOST_SOURCE_DIR}/libs/predef/include
+        ${BOOST_SOURCE_DIR}/libs/integer/include
+        ${BOOST_SOURCE_DIR}/libs/cstdint/include
+        ${BOOST_SOURCE_DIR}/libs/winapi/include
+        ${BOOST_SOURCE_DIR}/libs/nowide/include
+        ${BOOST_SOURCE_DIR}/libs/hash2/include
+        ${BOOST_SOURCE_DIR}/libs/static_assert/include
+        ${BOOST_SOURCE_DIR}/libs/exception/include
+        ${BOOST_SOURCE_DIR}/libs/iterator/include
+        ${BOOST_SOURCE_DIR}/libs/mpl/include
+        ${BOOST_SOURCE_DIR}/libs/serialization/include
+        ${BOOST_SOURCE_DIR}/libs/any/include
+        ${BOOST_SOURCE_DIR}/libs/pool/include
+        ${BOOST_SOURCE_DIR}/libs/array/include)
+if (NOT FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+    target_include_directories(fakelua PRIVATE ${BOOST_SOURCE_DIR}/libs/json/include)
+    include_directories(${FAKELUA_BOOST_INCLUDE_DIRS})
+endif ()
 endif () # FAKELUA_WITH_BOOST
 
 # 按模块开关挑链接目标（原来是全量一条，现在只链启用的）。
-if (FAKELUA_WITH_LIBEVENT)
-    set(TARGET_LIB ${TARGET_LIB} event_core event_extra event_openssl)
+# 动态模式下这些三方依赖只记到对应插件的依赖变量，核心 TARGET_LIB 只剩
+# tinycc 与系统旗标（已在前文加入），交给文件后半的插件目标链接。
+if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+    if (FAKELUA_WITH_LIBEVENT)
+        list(APPEND FAKELUA_EXT_DEPS_NET event_core event_extra event_openssl)
+    endif ()
+    if (FAKELUA_WITH_REDIS)
+        list(APPEND FAKELUA_EXT_DEPS_NET hiredis)
+    endif ()
+    if (FAKELUA_WITH_MYSQL)
+        list(APPEND FAKELUA_EXT_DEPS_NET ${FAKELUA_MYSQLCLIENT_LIB})
+    endif ()
+    if (FAKELUA_WITH_OPENSSL)
+        list(APPEND FAKELUA_EXT_DEPS_NET OpenSSL::SSL OpenSSL::Crypto)
+        if (FAKELUA_WITH_CRYPTO)
+            list(APPEND FAKELUA_EXT_DEPS_CRYPTO OpenSSL::SSL OpenSSL::Crypto)
+        endif ()
+    endif ()
+    if (FAKELUA_WITH_BOOST)
+        # charconv/system 是插件 TU 引用 util 头 boost 路径时的支撑（无引用不拉入）。
+        foreach (_fl_bmod NET URL JSON CONTAINER CRYPTO SERIALIZE PROCESS)
+            if (FAKELUA_WITH_${_fl_bmod})
+                list(APPEND FAKELUA_EXT_DEPS_${_fl_bmod} boost_charconv boost_system)
+            endif ()
+        endforeach ()
+        if (FAKELUA_WITH_JSON)
+            list(APPEND FAKELUA_EXT_DEPS_JSON boost_json)
+        endif ()
+        if (FAKELUA_WITH_HTTP OR FAKELUA_WITH_URL)
+            list(APPEND FAKELUA_EXT_DEPS_NET Boost::url)
+            list(APPEND FAKELUA_EXT_DEPS_URL Boost::url)
+        endif ()
+        if (FAKELUA_WITH_CRYPTO)
+            list(APPEND FAKELUA_EXT_DEPS_CRYPTO Boost::uuid Boost::crc Boost::hash2 Boost::algorithm)
+        endif ()
+        if (FAKELUA_WITH_CONTAINER)
+            list(APPEND FAKELUA_EXT_DEPS_CONTAINER Boost::container)
+        endif ()
+        if (FAKELUA_WITH_SERIALIZE)
+            list(APPEND FAKELUA_EXT_DEPS_SERIALIZE Boost::serialization)
+        endif ()
+        if (FAKELUA_WITH_PROCESS)
+            list(APPEND FAKELUA_EXT_DEPS_PROCESS Boost::filesystem Boost::nowide)
+        endif ()
+    endif ()
+    if (WIN32)
+        list(APPEND FAKELUA_EXT_DEPS_NET crypt32 bcrypt ws2_32)
+        if (FAKELUA_WITH_CRYPTO)
+            list(APPEND FAKELUA_EXT_DEPS_CRYPTO crypt32 bcrypt)
+        endif ()
+    endif ()
+else ()
+    # 按模块开关挑链接目标（原来是全量一条，现在只链启用的）。
+    if (FAKELUA_WITH_LIBEVENT)
+        set(TARGET_LIB ${TARGET_LIB} event_core event_extra event_openssl)
+    endif ()
+    if (FAKELUA_WITH_REDIS)
+        set(TARGET_LIB ${TARGET_LIB} hiredis)
+    endif ()
+    if (FAKELUA_WITH_MYSQL)
+        set(TARGET_LIB ${TARGET_LIB} ${FAKELUA_MYSQLCLIENT_LIB})
+    endif ()
+    if (FAKELUA_WITH_OPENSSL)
+        set(TARGET_LIB ${TARGET_LIB} OpenSSL::SSL OpenSSL::Crypto)
+    endif ()
+    set(TARGET_LIB ${TARGET_LIB} Threads::Threads)
+    if (FAKELUA_WITH_BOOST)
+        # charconv/system/stacktrace 给核心的 fallback 路径（无 Boost 时改走 std 实现）；
+        # filesystem/nowide 只剩 process 在用。
+        set(TARGET_LIB ${TARGET_LIB} boost_charconv boost_system Boost::stacktrace Boost::nowide)
+        if (FAKELUA_WITH_JSON)
+            set(TARGET_LIB ${TARGET_LIB} boost_json)
+        endif ()
+        if (FAKELUA_WITH_HTTP OR FAKELUA_WITH_URL)
+            set(TARGET_LIB ${TARGET_LIB} Boost::url)
+        endif ()
+        if (FAKELUA_WITH_CRYPTO)
+            set(TARGET_LIB ${TARGET_LIB} Boost::uuid Boost::crc Boost::hash2 Boost::algorithm)
+        endif ()
+        if (FAKELUA_WITH_CONTAINER)
+            set(TARGET_LIB ${TARGET_LIB} Boost::container)
+        endif ()
+        if (FAKELUA_WITH_SERIALIZE)
+            set(TARGET_LIB ${TARGET_LIB} Boost::serialization)
+        endif ()
+        if (FAKELUA_WITH_PROCESS)
+            set(TARGET_LIB ${TARGET_LIB} Boost::filesystem Boost::nowide)
+        endif ()
+    endif ()
+    if (WIN32)
+        set(TARGET_LIB ${TARGET_LIB} crypt32 bcrypt ws2_32)
+    endif()
 endif ()
-if (FAKELUA_WITH_REDIS)
-    set(TARGET_LIB ${TARGET_LIB} hiredis)
-endif ()
-if (FAKELUA_WITH_MYSQL)
-    set(TARGET_LIB ${TARGET_LIB} ${FAKELUA_MYSQLCLIENT_LIB})
-endif ()
-if (FAKELUA_WITH_OPENSSL)
-    set(TARGET_LIB ${TARGET_LIB} OpenSSL::SSL OpenSSL::Crypto)
-endif ()
-set(TARGET_LIB ${TARGET_LIB} Threads::Threads)
-if (FAKELUA_WITH_BOOST)
-    # charconv/system/stacktrace 给核心的 fallback 路径（无 Boost 时改走 std 实现）；
-    # filesystem/nowide 只剩 process 在用。
-    set(TARGET_LIB ${TARGET_LIB} boost_charconv boost_system Boost::stacktrace Boost::nowide)
-    if (FAKELUA_WITH_JSON)
-        set(TARGET_LIB ${TARGET_LIB} boost_json)
-    endif ()
-    if (FAKELUA_WITH_HTTP OR FAKELUA_WITH_URL)
-        set(TARGET_LIB ${TARGET_LIB} Boost::url)
-    endif ()
-    if (FAKELUA_WITH_CRYPTO)
-        set(TARGET_LIB ${TARGET_LIB} Boost::uuid Boost::crc Boost::hash2 Boost::algorithm)
-    endif ()
-    if (FAKELUA_WITH_CONTAINER)
-        set(TARGET_LIB ${TARGET_LIB} Boost::container)
-    endif ()
-    if (FAKELUA_WITH_SERIALIZE)
-        set(TARGET_LIB ${TARGET_LIB} Boost::serialization)
-    endif ()
-    if (FAKELUA_WITH_PROCESS)
-        set(TARGET_LIB ${TARGET_LIB} Boost::filesystem Boost::nowide)
-    endif ()
-endif ()
-if (WIN32)
-    set(TARGET_LIB ${TARGET_LIB} crypt32 bcrypt ws2_32)
-endif()
 
 if (FAKELUA_BUILD_SHARED)
     target_link_libraries(fakelua PRIVATE ${TARGET_LIB})
@@ -771,6 +880,24 @@ target_include_directories(fakelua PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/fakelua>
 )
 
+# 外部模块插件目标在 libs/CMakeLists.txt（与 test 同级）。这里把收集到的源码、
+# 依赖和头搜索路径交给父作用域。
+get_property(FAKELUA_BUILD_INCLUDE_DIRS DIRECTORY PROPERTY INCLUDE_DIRECTORIES)
+set(FAKELUA_BUILD_INCLUDE_DIRS ${FAKELUA_BUILD_INCLUDE_DIRS} PARENT_SCOPE)
+set(FAKELUA_DYNAMIC_EXTERNAL_MODULES ${FAKELUA_DYNAMIC_EXTERNAL_MODULES} PARENT_SCOPE)
+set(FAKELUA_WITH_LIBEVENT ${FAKELUA_WITH_LIBEVENT} PARENT_SCOPE)
+set(FAKELUA_WITH_OPENSSL ${FAKELUA_WITH_OPENSSL} PARENT_SCOPE)
+set(FAKELUA_WITH_BOOST ${FAKELUA_WITH_BOOST} PARENT_SCOPE)
+set(FAKELUA_EXT_MODULE_LIST ${FAKELUA_EXT_MODULE_LIST} PARENT_SCOPE)
+set(FAKELUA_BOOST_INCLUDE_DIRS ${FAKELUA_BOOST_INCLUDE_DIRS} PARENT_SCOPE)
+set(FAKELUA_MYSQLCLIENT_LIB ${FAKELUA_MYSQLCLIENT_LIB} PARENT_SCOPE)
+set(FAKELUA_EXT_SRC_SQLITE_AMALG ${FAKELUA_EXT_SRC_SQLITE_AMALG} PARENT_SCOPE)
+set(FAKELUA_EXT_SRC_INI_C ${FAKELUA_EXT_SRC_INI_C} PARENT_SCOPE)
+foreach (_fl_mod IN LISTS FAKELUA_EXT_MODULE_LIST)
+    set(FAKELUA_EXT_SRC_${_fl_mod} ${FAKELUA_EXT_SRC_${_fl_mod}} PARENT_SCOPE)
+    set(FAKELUA_EXT_DEPS_${_fl_mod} ${FAKELUA_EXT_DEPS_${_fl_mod}} PARENT_SCOPE)
+endforeach ()
+
 # AOT 链接依赖清单：flua --aot 在运行时按它拼链接行（仅静态构建生成，放在 flua 旁边）。
 # 格式逐行 KEY=VALUE：INCLUDE_DIR（可多行）/ DEFINE / LIBRARY（归档路径，顺序即链接顺序，
 # fakelua 本身放最后）/ LIBFLAG（-l 或 -pthread 这类系统旗标）。
@@ -786,6 +913,17 @@ if (NOT FAKELUA_BUILD_SHARED)
     # 胶水代码 include 了 state.h 链条，缺任何一个都会在没有系统头的地方编译失败。
     get_property(_fl_inc_dirs DIRECTORY PROPERTY INCLUDE_DIRECTORIES)
     foreach (_fl_inc IN LISTS _fl_inc_dirs)
+        if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+            # 动态模式只保留核心表头：src/include/generated/tinycc 头已进包，
+            # 其余三方头（Boost/libevent/sqlite 等）是插件 .so 内部所需，
+            # 进发行清单只会把绝对路径带进包、破坏可搬迁性。
+            string(FIND "${_fl_inc}" "${CMAKE_CURRENT_SOURCE_DIR}" _fl_inc_pos)
+            if (NOT _fl_inc_pos EQUAL 0
+                AND NOT _fl_inc STREQUAL "${CMAKE_BINARY_DIR}/generated"
+                AND NOT _fl_inc STREQUAL "${TINYCC_LIBTCC_INCLUDE_DIR}")
+                continue()
+            endif ()
+        endif ()
         string(APPEND _fl_aot_deps "INCLUDE_DIR=${_fl_inc}\n")
     endforeach ()
     foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
@@ -858,6 +996,14 @@ if (NOT FAKELUA_BUILD_SHARED)
             string(APPEND _fl_aot_deps "LIBFLAG=-l${_fl_dep}\n")
         endif ()
     endforeach ()
+    if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+        # 插件 .so 的核心符号由宿主可执行文件满足：生成程序必须导出动态符号表。
+        if (APPLE)
+            string(APPEND _fl_aot_deps "LIBFLAG=-Wl,-export_dynamic\n")
+        elseif (NOT WIN32)
+            string(APPEND _fl_aot_deps "LIBFLAG=-Wl,-E\n")
+        endif ()
+    endif ()
     file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}/fakelua_aot_deps.txt" CONTENT "${_fl_aot_deps}")
 else ()
     # 切回共享构建时删掉上次静态配置留下的 deps 文件，避免 shared flua 误以为可 AOT。

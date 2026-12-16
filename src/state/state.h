@@ -178,6 +178,18 @@ public:
     // native 模块（net、mysql、redis、http）共用的 libevent 循环。按需创建。
     native::IoContext &GetIoContext();
 
+    // 外部模块动态库在注册时登记的 State 清理回调（模块的 OnStateDeleted）：
+    // FakeluaDeleteState 在 delete 前依次调用，与静态模块的清理同路。
+    void AddStateCleanupCallback(std::function<void(State *)> cb) {
+        state_cleanup_callbacks_.push_back(std::move(cb));
+    }
+    void RunStateCleanupCallbacks() {
+        for (auto &cb : state_cleanup_callbacks_) {
+            if (cb) cb(this);
+        }
+        state_cleanup_callbacks_.clear();
+    }
+
     // 本 State 的原生对象管理器。它是 State 的一部分，不存在游离的实例（构造函数私有，
     // 只有 State 能建）：对象、分组、全局对象、id 发号都不跨 State 共享。
     NativeObjectManager &GetNativeObjectManager() {
@@ -485,6 +497,7 @@ private:
     // 常规路径上其实轮不到这里：FakeluaDeleteState 会在 delete state 之前显式做完各模块
     // 的清理。这个顺序是给直接 new/delete State 的用法兜底的。
     std::unique_ptr<native::IoContext> io_context_;
+    std::vector<std::function<void(State *)>> state_cleanup_callbacks_;
     std::unordered_map<std::type_index, ModuleStateHolder> module_states_;
     NativeObjectManager native_objects_{this};
 };

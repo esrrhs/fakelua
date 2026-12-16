@@ -442,6 +442,16 @@ struct StateConfig {
     size_t log_max_files = 5;
     // 本 State 的最低日志级别。常驻服务建议调到 Warn 以上，否则每次编译都会打 INFO 日志。
     LogLevel log_level = LogLevel::Info;
+
+    // 外部模块动态库的搜索目录（构建启用动态外部模块时生效）：按此顺序查找
+    // libfakelua_<模块>.so/.dylib/.dll，之后依次尝试环境变量 FAKELUA_MODULE_PATH
+    // （分隔符 ':'，Windows ';'）、可执行文件所在目录及其 lib/ 与 ../lib 子目录。
+    std::vector<std::string> external_module_dirs;
+    // 只加载名单内模块（空 = 加载全部已启用的外部模块），元素为模块名如 "json"。
+    std::vector<std::string> external_modules;
+    // true 时任一已启用的外部模块找不到动态库或注册入口即抛异常；
+    // 默认 false：只告警并跳过（用不到该模块的脚本仍可正常运行）。
+    bool strict_external_modules = false;
 };
 
 class State;
@@ -451,6 +461,11 @@ State *FakeluaNewState(const StateConfig &cfg = {});
 
 // 释放 FakeLua 状态
 void FakeluaDeleteState(State *s);
+
+// 加载本 State 的外部模块动态库（State 构造时已按 StateConfig 自动尝试一次，
+// 本函数供构造后追加目录或显式重试，幂等）。返回 true 表示已启用的外部模块
+// 全部加载完成；未启用动态外部模块的构建恒为 true。
+bool FakeluaLoadExternalModules(State *s);
 
 // RAII 守卫：在作用域内自动管理 State 的创建与销毁
 class FakeluaStateGuard {

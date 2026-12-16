@@ -1,8 +1,8 @@
 #include "fakelua.h"
 #include "jit/vm.h"
-#include "native/crypto/crypto_aes.h"
-#include "native/crypto/crypto_cipher.h"
-#include "native/crypto/crypto_digest.h"
+#include "crypto/crypto_aes.h"
+#include "crypto/crypto_cipher.h"
+#include "crypto/crypto_digest.h"
 #include "test_jit.h"
 #include "gtest/gtest.h"
 #include <array>
