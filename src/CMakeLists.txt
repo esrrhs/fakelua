@@ -108,7 +108,7 @@ aux_source_directory(./native/table FAKELUA_SRC_LIST)
 aux_source_directory(./native/utf8 FAKELUA_SRC_LIST)
 # 可选模块（按开关）。静态模式编进核心；动态模式只收集源码，稍后按模块
 # （net 簇一组）编为插件动态库，核心侧不链接、不注册。
-set(FAKELUA_EXT_MODULE_LIST NET HTTP URL REDIS PROCESS TIMER RUNTIME SERIALIZE PROTOBUF CRYPTO MYSQL COMPRESS JSON CSV SQLITE EVENT RANDOM CONTAINER YAML XML TOML INI LOG)
+set(FAKELUA_EXT_MODULE_LIST CRYPTO COMPRESS SERIALIZE NET HTTP URL REDIS PROCESS TIMER RUNTIME PROTOBUF MYSQL JSON CSV SQLITE EVENT RANDOM CONTAINER YAML XML TOML INI LOG)
 foreach (_fl_mod IN LISTS FAKELUA_EXT_MODULE_LIST)
     if (FAKELUA_WITH_${_fl_mod})
         string(TOLOWER ${_fl_mod} _fl_dir)
@@ -538,6 +538,22 @@ if (OPENSSL_USE_STATIC_LIBS)
     endif ()
 endif ()
 endif () # FAKELUA_WITH_OPENSSL
+# FindOpenSSL 可能创建/覆盖 ZLIB::ZLIB，指向系统非 PIC libz.a。
+# 在 OpenSSL 解析完成后再改到本仓库的 PIC zlibstatic 产物路径。
+if (FAKELUA_DYNAMIC_EXTERNAL_MODULES AND TARGET zlibstatic)
+    set(_fl_zfile "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/libz.a")
+    foreach (_fl_zt ZLIB::ZLIB ZLIB::zlib)
+        if (TARGET ${_fl_zt})
+            set_target_properties(${_fl_zt} PROPERTIES
+                IMPORTED_LOCATION "${_fl_zfile}"
+                IMPORTED_LOCATION_RELEASE "${_fl_zfile}"
+                IMPORTED_LOCATION_DEBUG "${_fl_zfile}"
+                IMPORTED_LOCATION_RELWITHDEBINFO "${_fl_zfile}"
+                IMPORTED_LOCATION_MINSIZEREL "${_fl_zfile}")
+        endif ()
+    endforeach ()
+endif ()
+
 
 # libevent: per-State event_base, driven by runtime.tick() via EVLOOP_NONBLOCK.
 if (FAKELUA_WITH_LIBEVENT)
@@ -649,6 +665,21 @@ foreach (_fl_mysql_tgt mariadb_obj mariadbclient libmariadb mariadb)
     endif ()
 endforeach ()
 endif () # FAKELUA_WITH_MYSQL
+# MariaDB / 其内部 find_package(ZLIB) 也可能再次改写 ZLIB::ZLIB。
+if (FAKELUA_DYNAMIC_EXTERNAL_MODULES AND TARGET zlibstatic)
+    set(_fl_zfile "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/libz.a")
+    foreach (_fl_zt ZLIB::ZLIB ZLIB::zlib)
+        if (TARGET ${_fl_zt})
+            set_target_properties(${_fl_zt} PROPERTIES
+                IMPORTED_LOCATION "${_fl_zfile}"
+                IMPORTED_LOCATION_RELEASE "${_fl_zfile}"
+                IMPORTED_LOCATION_DEBUG "${_fl_zfile}"
+                IMPORTED_LOCATION_RELWITHDEBINFO "${_fl_zfile}"
+                IMPORTED_LOCATION_MINSIZEREL "${_fl_zfile}")
+        endif ()
+    endforeach ()
+endif ()
+
 
 # Boost remains for JSON/filesystem/url/etc. No Asio, Beast, Redis, MySQL, Process, Math.
 # 只有用到它的可选模块开启时才拉超级构建；核心模块已改走 std，minimal 下不拉 Boost。

@@ -4,29 +4,90 @@ cmake_minimum_required(VERSION 3.5 FATAL_ERROR)
 enable_language(C)
 find_package(Threads REQUIRED)
 
-# OpenSSL / MariaDB 的传递依赖里是系统非 PIC 的 libz.a，链进 .so 会失败。
-# 换成本仓库 PIC 的 zlibstatic。
-function (fakelua_swap_system_zlib _target)
-    if (NOT TARGET ${_target} OR NOT TARGET zlibstatic)
+# OpenSSL / MariaDB / libevent 的传递依赖里是系统非 PIC 的 libz.a，链进 .so 会失败。
+# FindOpenSSL / libevent 常把绝对路径或 ZLIB::ZLIB / -lz 挂到 INTERFACE_LINK_LIBRARIES。
+# event_openssl 等可能是 ALIAS，属性在 event_openssl_static 上，必须解别名后再改。
+function (fakelua_resolve_real_target _in _outvar)
+    set(_t ${_in})
+    if (TARGET ${_t})
+        get_target_property(_aliased ${_t} ALIASED_TARGET)
+        if (_aliased)
+            set(_t ${_aliased})
+        endif ()
+    endif ()
+    set(${_outvar} ${_t} PARENT_SCOPE)
+endfunction ()
+function (fakelua_retarget_zlib_imported)
+    if (NOT TARGET zlibstatic)
         return()
     endif ()
-    foreach (_prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
-        get_target_property(_libs ${_target} ${_prop})
-        if (NOT _libs)
+    set(_fl_zfile "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/libz.a")
+    foreach (_fl_zt ZLIB::ZLIB ZLIB::zlib)
+        if (TARGET ${_fl_zt})
+            fakelua_resolve_real_target(${_fl_zt} _fl_real)
+            set_target_properties(${_fl_real} PROPERTIES
+                IMPORTED_LOCATION "${_fl_zfile}"
+                IMPORTED_LOCATION_RELEASE "${_fl_zfile}"
+                IMPORTED_LOCATION_DEBUG "${_fl_zfile}"
+                IMPORTED_LOCATION_RELWITHDEBINFO "${_fl_zfile}"
+                IMPORTED_LOCATION_MINSIZEREL "${_fl_zfile}")
+        endif ()
+    endforeach ()
+endfunction ()
+function (fakelua_swap_system_zlib _target)
+    if (NOT TARGET zlibstatic)
+        return()
+    endif ()
+    if (NOT TARGET ${_target})
+        return()
+    endif ()
+    fakelua_resolve_real_target(${_target} _real)
+    foreach (_prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INTERFACE_LINK_LIBRARIES_DIRECT)
+        get_target_property(_libs ${_real} ${_prop})
+        if (NOT _libs OR _libs STREQUAL "NOTFOUND" OR _libs STREQUAL "_libs-NOTFOUND")
             continue()
         endif ()
         set(_out "")
+        set(_changed FALSE)
         foreach (_e IN LISTS _libs)
-            if (_e MATCHES "/libz\\.a$")
-                list(APPEND _out zlibstatic)
+            set(_ne "${_e}")
+            if (_e MATCHES "/libz\.a$" OR _e STREQUAL "ZLIB::ZLIB" OR _e STREQUAL "ZLIB::zlib"
+                    OR _e STREQUAL "z" OR _e STREQUAL "-lz")
+                set(_ne "$<BUILD_INTERFACE:zlibstatic>")
+                set(_changed TRUE)
+            elseif (TARGET libzstd_static AND (_e MATCHES "/libzstd\.a$" OR _e STREQUAL "zstd" OR _e STREQUAL "-lzstd"
+                    OR _e STREQUAL "ZSTD::ZSTD" OR _e STREQUAL "zstd::libzstd_static"))
+                set(_ne "$<BUILD_INTERFACE:libzstd_static>")
+                set(_changed TRUE)
             else ()
-                list(APPEND _out "${_e}")
+                if (_ne MATCHES "ZLIB::ZLIB" OR _ne MATCHES "ZLIB::zlib" OR _ne MATCHES "/libz\.a")
+                    string(REPLACE "ZLIB::ZLIB" "$<BUILD_INTERFACE:zlibstatic>" _ne "${_ne}")
+                    string(REPLACE "ZLIB::zlib" "$<BUILD_INTERFACE:zlibstatic>" _ne "${_ne}")
+                    string(REGEX REPLACE "[^;$<> ]*/libz\.a" "$<BUILD_INTERFACE:zlibstatic>" _ne "${_ne}")
+                    set(_changed TRUE)
+                endif ()
+                if (TARGET libzstd_static AND (_ne MATCHES "/libzstd\.a" OR _ne STREQUAL "-lzstd"))
+                    string(REGEX REPLACE "[^;$<> ]*/libzstd\.a" "$<BUILD_INTERFACE:libzstd_static>" _ne "${_ne}")
+                    string(REPLACE "-lzstd" "$<BUILD_INTERFACE:libzstd_static>" _ne "${_ne}")
+                    set(_changed TRUE)
+                endif ()
             endif ()
+            list(APPEND _out "${_ne}")
         endforeach ()
-        set_property(TARGET ${_target} PROPERTY ${_prop} "${_out}")
+        if (_changed)
+            list(REMOVE_DUPLICATES _out)
+            set_property(TARGET ${_real} PROPERTY ${_prop} "${_out}")
+        endif ()
     endforeach ()
 endfunction ()
-foreach (_fl_zhost mariadbclient libmariadb OpenSSL::Crypto OpenSSL::SSL event_openssl event_core event_extra)
+fakelua_retarget_zlib_imported()
+foreach (_fl_zhost
+        mariadbclient libmariadb
+        OpenSSL::Crypto OpenSSL::SSL
+        event_openssl event_openssl_static
+        event_core event_core_static
+        event_extra event_extra_static
+        libevent::openssl libevent::core libevent::extra)
     fakelua_swap_system_zlib(${_fl_zhost})
 endforeach ()
 
@@ -212,10 +273,18 @@ if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
         elseif (APPLE)
             target_link_options(fakelua_${_fl_plug_group} PRIVATE -undefined dynamic_lookup)
         endif ()
+        # http/net 调用 crypto / serialize；用 DT_NEEDED 保证加载 net 时带上它们。
+        if (_fl_plug_group STREQUAL "net")
+            set_property(TARGET fakelua_net APPEND PROPERTY BUILD_RPATH "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
+            foreach (_fl_net_dep crypto serialize)
+                if (TARGET fakelua_${_fl_net_dep})
+                    add_dependencies(fakelua_net fakelua_${_fl_net_dep})
+                    target_link_libraries(fakelua_net PRIVATE "$<TARGET_FILE:fakelua_${_fl_net_dep}>")
+                endif ()
+            endforeach ()
+        endif ()
         set_target_properties(fakelua_${_fl_plug_group} PROPERTIES
             OUTPUT_NAME fakelua_${_fl_plug_group}
-            CXX_VISIBILITY_PRESET hidden
-            VISIBILITY_INLINES_HIDDEN ON
             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
         install(TARGETS fakelua_${_fl_plug_group}
             LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

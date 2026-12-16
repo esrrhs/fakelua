@@ -59,7 +59,7 @@ LibraryHandle OpenLibrary(const std::string &path, std::string &error) {
     return static_cast<LibraryHandle>(h);
 #else
     dlerror();
-    void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
     if (!h) {
         const char *e = dlerror();
         error = e ? e : "dlopen failed";

@@ -159,6 +159,22 @@ if (_fl_test_with_openssl)
 endif ()
 fakelua_link_fakelua(unit_tests)
 target_link_libraries(unit_tests PRIVATE ${_fl_test_libs})
+if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+    # 动态模式下外部模块在 libfakelua_*.so 里；部分单测直接调 C++ API，
+    # MODULE 不能当普通依赖链接，改链产物路径，并设 RPATH 以便运行/解析。
+    target_include_directories(unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/libs)
+    set(_fl_ut_plugins
+        compress crypto json serialize protobuf container
+        yaml xml toml ini csv sqlite process url random log net)
+    foreach (_fl_p IN LISTS _fl_ut_plugins)
+        if (TARGET fakelua_${_fl_p})
+            add_dependencies(unit_tests fakelua_${_fl_p})
+            target_link_libraries(unit_tests PRIVATE "$<TARGET_FILE:fakelua_${_fl_p}>")
+        endif ()
+    endforeach ()
+    set_property(TARGET unit_tests APPEND PROPERTY BUILD_RPATH "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
+    set_property(TARGET unit_tests APPEND PROPERTY INSTALL_RPATH "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
+endif ()
 
 add_test(NAME unit COMMAND ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}/unit_tests
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR})

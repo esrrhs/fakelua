@@ -13,6 +13,7 @@
 #   include/           c_runtime_cov.h（编译器运行时读入生成代码）+ fakelua.h
 #   src/               src 头文件树（胶水编译所需，源文件已剔除）
 #   lib/*.a            deps 清单里全部归档的本地副本（清单改写为包内相对路径）
+#   lib/libfakelua_*.so  外部原生模块动态插件（动态模式下由 flua/AOT 程序 dlopen）
 #   generated/         构建期生成的头（若有）
 #   third_party/       libtcc.h 等构建期头目录（若存在于 deps 清单）
 #   fakelua_aot_deps.txt  改写后的本地依赖清单（相对路径以包根为基准）
@@ -83,11 +84,15 @@ cat > "$OUT/bin/compiler" <<'EOF'
 #!/usr/bin/env bash
 # 自举编译器入口：compiler <in.lua> <out.c> [glue-out] [runtime-hdr]
 # 未设 SELFHOST_RUNTIME_HDR 时默认指向包内 include/c_runtime_cov.h。
+# 未设 FAKELUA_MODULE_PATH 时指向包内 lib/（外部原生模块 .so）。
 set -eo pipefail
 DIR=$(cd "$(dirname "$0")" && pwd)
 if [ -z "${SELFHOST_RUNTIME_HDR:-}" ]; then
     SELFHOST_RUNTIME_HDR="$DIR/../include/c_runtime_cov.h"
     export SELFHOST_RUNTIME_HDR
+fi
+if [ -z "${FAKELUA_MODULE_PATH:-}" ] && [ -d "$DIR/../lib" ]; then
+    export FAKELUA_MODULE_PATH="$DIR/../lib"
 fi
 exec "$DIR/compiler_v1" "$@"
 EOF
@@ -160,9 +165,22 @@ while IFS='=' read -r key value || [ -n "${key:-}" ]; do
     esac
 done < "$DEPS"
 
+
 if [ "$found_fakelua" -ne 1 ]; then
     echo "package.sh: libfakelua.a not present in $DEPS (static build required)" >&2
     exit 1
+fi
+
+# ── 外部模块动态插件：拷入 lib/，运行时靠 exe 旁 lib/、../lib/ 或 FAKELUA_MODULE_PATH ──
+plugin_count=0
+for plugin in "$BUILD_DIR"/lib/libfakelua_*.so "$BUILD_DIR"/lib64/libfakelua_*.so; do
+    [ -e "$plugin" ] || continue
+    base=$(basename "$plugin")
+    cp "$plugin" "$OUT/lib/$base"
+    plugin_count=$((plugin_count + 1))
+done
+if [ "$plugin_count" -gt 0 ]; then
+    echo "package.sh: bundled $plugin_count external module plugin(s) into lib/"
 fi
 
 # ── 出处与说明 ──
@@ -215,7 +233,8 @@ cat > "$OUT/README.md" <<'EOF'
 - `bin/build-program` / `bin/link-program`：包内编译与链接脚本
 - `include/c_runtime_cov.h`：生成代码内嵌的运行时头；`include/fakelua.h`：公共头
 - `src/`：胶水编译所需的宿主头文件树
-- `lib/`：`libfakelua.a` 与全部链接依赖归档；`fakelua_aot_deps.txt` 为包内相对路径清单
+- `lib/`：`libfakelua.a`、链接依赖归档，以及动态模式下的 `libfakelua_*.so` 外部模块插件；`fakelua_aot_deps.txt` 为包内相对路径清单
+- 运行时：插件默认从 exe 旁 `lib/` / `../lib/` 加载；也可设 `FAKELUA_MODULE_PATH`（`:` 分隔）
 - `selfhost/compiler.lua`：编译器源码副本；`SEED.txt`：种子 commit 与产物哈希
 
 C++ 前端保留为种子：默认 `flua` 行为不变，本包只是多一条可独立分发、
