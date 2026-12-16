@@ -1,0 +1,75 @@
+name: Selfhost
+
+# Stage 5：自举发布产物门禁。静态 minimal 构建（全部依赖可本地化）→
+# 种子 flua AOT 出 compiler_v1 → package.sh 打包 → 干净室自编译不动点验证
+# → 上传 fakelua-selfhost-dist.tar.gz 产物。C++ 前端保留为 v0 种子，不在此替换。
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+
+permissions:
+  contents: read
+
+jobs:
+  selfhost:
+    name: Selfhost package + clean-room
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ runner.os }}-selfhost
+          max-size: 2G
+
+      - name: Cache CPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/CPM
+          key: cpm-${{ runner.os }}-${{ hashFiles('**/CMakeLists.txt', 'cmake/*.cmake') }}
+          restore-keys: |
+            cpm-${{ runner.os }}-
+
+      - name: Configure (static minimal)
+        run: |
+          set -eux
+          export CPM_SOURCE_CACHE=$HOME/.cache/CPM
+          cmake -S . -B build-selfhost \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DFAKELUA_BUILD_SHARED=OFF \
+            -DFAKELUA_MINIMAL=ON \
+            -DFAKELUA_BUILD_TESTS=OFF \
+            -DFAKELUA_BUILD_BENCHMARKS=OFF
+
+      - name: Build seed flua
+        timeout-minutes: 40
+        run: |
+          set -eux
+          export CPM_SOURCE_CACHE=$HOME/.cache/CPM
+          cmake --build build-selfhost --parallel --target flua
+          ccache -s
+
+      - name: Package + clean-room check
+        timeout-minutes: 30
+        run: |
+          set -eux
+          ./selfhost/e2e_check.sh "$GITHUB_WORKSPACE/build-selfhost" "$RUNNER_TEMP/selfhost-e2e"
+
+      - name: Pack release artifact
+        run: |
+          set -euo pipefail
+          ./selfhost/package.sh "$GITHUB_WORKSPACE/build-selfhost" fakelua-selfhost-dist
+          tar -czf fakelua-selfhost-dist.tar.gz fakelua-selfhost-dist
+          ls -lh fakelua-selfhost-dist.tar.gz
+          cat fakelua-selfhost-dist/SEED.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fakelua-selfhost-dist
+          path: fakelua-selfhost-dist.tar.gz
+          if-no-files-found: error

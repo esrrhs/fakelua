@@ -2683,6 +2683,7 @@ local kGlueMain = [====[
 #include "state/state.h"
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <string>
@@ -2707,6 +2708,17 @@ std::atomic<bool> g_aot_exit_requested{false};
 std::atomic<int> g_aot_exit_code{0};
 std::vector<std::string> g_aot_args;
 
+// 位置参数同时写成 SELFHOST_ARGV_1.. 环境变量：Lua 侧种子语义分析不允许裸读
+// flua.args 这类变量，os.getenv 是子集内可用的取参通道（编译器入口用）。
+void ExportArgvEnv() {
+#ifndef _WIN32
+    for (size_t i = 0; i < g_aot_args.size(); ++i) {
+        const std::string name = "SELFHOST_ARGV_" + std::to_string(i + 1);
+        ::setenv(name.c_str(), g_aot_args[i].c_str(), 1);
+    }
+#endif
+}
+
 int ReadAotEntryCode(State *s, const char *name) {
     int code = 0;
     Call(s, JIT_GCC, name, code);
@@ -2716,6 +2728,7 @@ int ReadAotEntryCode(State *s, const char *name) {
 
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) g_aot_args.emplace_back(argv[i]);
+    ExportArgvEnv();
     StateConfig cfg;
     cfg.log_level = LogLevel::Warn;
     const FakeluaStateGuard guard{cfg};
@@ -2811,11 +2824,28 @@ function init()
     local inp = os.getenv("SELFHOST_IN")
     local outp = os.getenv("SELFHOST_OUT")
     local hdrp = os.getenv("SELFHOST_RUNTIME_HDR")
+    local gluep = os.getenv("SELFHOST_GLUE_OUT")
+    -- 位置参数入口（打包后的 compiler_v1）：AOT 胶水把 argv 写成
+    -- SELFHOST_ARGV_1..4 环境变量（种子语义分析不允许裸读 flua.args 变量，
+    -- 只能走 getenv）。compiler <in.lua> <out.c> [glue-out] [runtime-hdr]。
+    -- 显式环境变量优先，测试链路不变；种子 flua 直跑时只有环境变量入口。
+    if inp == nil then
+        inp = os.getenv("SELFHOST_ARGV_1")
+    end
+    if outp == nil then
+        outp = os.getenv("SELFHOST_ARGV_2")
+    end
+    if gluep == nil then
+        gluep = os.getenv("SELFHOST_ARGV_3")
+    end
+    if hdrp == nil then
+        hdrp = os.getenv("SELFHOST_ARGV_4")
+    end
     if hdrp == nil then
         hdrp = "src/compile/c_runtime_cov.h"
     end
     if inp == nil or outp == nil then
-        print("selfhost compiler: SELFHOST_IN and SELFHOST_OUT are required")
+        print("selfhost compiler: SELFHOST_IN/SELFHOST_OUT (or argv) are required")
         return 1
     end
     local source = read_all(inp)
@@ -2845,7 +2875,6 @@ function init()
         of:write(result[i])
     end
     of:close()
-    local gluep = os.getenv("SELFHOST_GLUE_OUT")
     if gluep ~= nil then
         if not write_all(gluep, kGlueMain) then
             print("selfhost compiler: cannot write glue " .. gluep)

@@ -163,6 +163,16 @@ target_link_libraries(unit_tests PRIVATE ${_fl_test_libs})
 add_test(NAME unit COMMAND ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}/unit_tests
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR})
 
+# Stage 3/4：静态构建下打包 + 干净室重建（包内编译器自编译不动点 + 样例行为）。
+# 长耗时（两次 AOT 链接），只挂 CTest，CI 的静态矩阵跑 unit_tests 不走这条，
+# 专用门禁在 .github/workflows/selfhost.yml。
+if (NOT FAKELUA_BUILD_SHARED AND NOT WIN32)
+    add_test(NAME selfhost_package_cleanroom
+            COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/../selfhost/e2e_check.sh
+                    ${CMAKE_BINARY_DIR} ${CMAKE_BINARY_DIR}/selfhost-e2e-work)
+    set_tests_properties(selfhost_package_cleanroom PROPERTIES TIMEOUT 1800)
+endif ()
+
 add_custom_command(
         TARGET unit_tests
         POST_BUILD
