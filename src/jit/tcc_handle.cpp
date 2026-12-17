@@ -36,6 +36,10 @@ extern "C" void *__va_arg(void *ap, int arg_type, int size, int align);
 extern "C" int fakelua_tcc_builtin_clzll(unsigned long long x);
 extern "C" int fakelua_tcc_builtin_clzl(unsigned long x);
 extern "C" int fakelua_tcc_builtin_clz(unsigned int x);
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
+// Defined by the file-scope asm in tcc_va_arg.cpp (TinyCC win32/lib/chkstk.S semantics).
+extern "C" void __chkstk(void);
+#endif
 
 namespace {
 
@@ -124,6 +128,10 @@ void RegisterTccRuntimeSymbols(TCCState *s) {
     AddFn(s, "__builtin_clzll", fakelua_tcc_builtin_clzll);
     AddFn(s, "__builtin_clzl", fakelua_tcc_builtin_clzl);
     AddFn(s, "__builtin_clz", fakelua_tcc_builtin_clz);
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
+    // Taking the address also keeps the asm symbol alive under --gc-sections.
+    AddFn(s, "__chkstk", __chkstk);
+#endif
 
     // libgcc / libtcc1 helpers commonly emitted for 64-bit float conversions.
     static const char *kHelpers[] = {

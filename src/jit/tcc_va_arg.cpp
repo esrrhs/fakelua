@@ -87,3 +87,41 @@ extern "C" int fakelua_tcc_builtin_clz(unsigned int x) {
     }
     return __builtin_clz(x);
 }
+
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
+// Windows x64 TinyCC emits, for frames >= 4096 bytes (x86_64-gen.c gfunc_epilog):
+//     mov $stacksize, %eax
+//     call __chkstk          /* "(does the stackframe too)" */
+//     nop
+// i.e. the callee must both probe and build the frame. Mirror TinyCC
+// win32/lib/chkstk.S (x86_64 branch) exactly: size arrives in %eax, %rcx (first
+// Win64 arg) is preserved, the saved caller %rbp / return address are arranged
+// like "push %rbp; mov %rsp,%rbp", %rsp is lowered by the requested size, and
+// control returns via "jmp *retaddr". This is NOT the MS ___chkstk_ms probe
+// (which leaves %rsp unchanged). MinGW64 has no leading underscore, matching
+// TinyCC PE (leading_underscore = 0), so the symbol is "__chkstk".
+__asm__(
+    ".text\n"
+    ".globl __chkstk\n"
+    ".def __chkstk; .scl 2; .type 32; .endef\n"
+    "__chkstk:\n"
+    "    xchgq (%rsp), %rbp\n"   /* store rbp, get ret.addr */
+    "    pushq %rbp\n"          /* push ret.addr */
+    "    leaq 8(%rsp), %rbp\n"  /* setup frame ptr */
+    "    pushq %rcx\n"          /* save rcx */
+    "    movq %rbp, %rcx\n"
+    "    movslq %eax, %rax\n"
+    ".Lfakelua_chkstk_p0:\n"
+    "    subq $4096, %rcx\n"
+    "    testq %rax, (%rcx)\n"
+    "    subq $4096, %rax\n"
+    "    cmpq $4096, %rax\n"
+    "    jge .Lfakelua_chkstk_p0\n"
+    "    subq %rax, %rcx\n"
+    "    testq %rax, (%rcx)\n"
+    "    movq %rsp, %rax\n"
+    "    movq %rcx, %rsp\n"
+    "    movq (%rax), %rcx\n"   /* restore rcx */
+    "    jmp *8(%rax)\n"
+);
+#endif
