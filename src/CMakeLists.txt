@@ -352,6 +352,13 @@ if (FAKELUA_WITH_COMPRESS OR FAKELUA_WITH_MYSQL)
     if (NOT zlib_ADDED)
         message(FATAL_ERROR "Failed to fetch zlib")
     endif ()
+    # 多插件各自静态链入 zlib 时，隐藏其全局符号，避免 ASan 在
+    # compress.so / crypto.so 之间报 deflate_copyright ODR。
+    if (TARGET zlibstatic)
+        set_target_properties(zlibstatic PROPERTIES
+            C_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN ON)
+    endif ()
     if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
         if (FAKELUA_WITH_COMPRESS)
             list(APPEND FAKELUA_EXT_DEPS_COMPRESS zlibstatic)
@@ -838,6 +845,8 @@ if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
             list(APPEND FAKELUA_EXT_DEPS_CRYPTO crypt32 bcrypt)
         endif ()
     endif ()
+    # 动态核心保持 minimal（AOT/package 只允许 libfakelua.a + libtcc.a），
+    # 异常栈回溯走 std::stacktrace（见下方 stdc++exp），不把 Boost.Stacktrace 写进 TARGET_LIB。
 else ()
     # 按模块开关挑链接目标（原来是全量一条，现在只链启用的）。
     if (FAKELUA_WITH_LIBEVENT)

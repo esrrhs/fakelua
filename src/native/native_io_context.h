@@ -8,6 +8,8 @@
 // 与插件侧完全一致，base_/dns_ 恒为空指针），net 插件里是真实实现
 // （InitPluginIoContext 建 base、Poll 内联泵事件）。布局一致性是硬约束：
 // 两份 TU 对同一成员的偏移计算必须相同，故成员不得再按宏条件增减。
+// 核心桩的 Poll/构造/析构必须 hidden：Debug 下 inline 不展开时若桩以强符号
+// 导出，会盖住插件弱符号，event loop 空转。
 
 #if defined(FAKELUA_WITH_LIBEVENT)
 #include <event2/dns.h>

@@ -296,27 +296,47 @@ if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
                 endif ()
             endforeach ()
         endif ()
-        # Windows：导出本插件对象符号，同时挡住 Boost 等静态库撑爆 64k PE 导出上限。
+        # 挡住静态三方库（zlib/Boost/OpenSSL 依赖）的全局符号泄漏：
+        # 多插件各链一份 zlibstatic 时，暴露 deflate_copyright 等会触发 ASan ODR。
+        # Windows 同时还要 --export-all-symbols 才能导出本插件注册入口。
         if (WIN32)
             target_link_options(fakelua_${_fl_plug_group} PRIVATE
                 "-Wl,--export-all-symbols" "-Wl,--exclude-libs,ALL")
+        elseif (NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+            target_link_options(fakelua_${_fl_plug_group} PRIVATE "-Wl,--exclude-libs,ALL")
         endif ()
-        # macOS：install_name 用 @loader_path，让依赖方（如 net）从自身目录解析兄弟 dylib。
+        # macOS：install_name 用 @rpath，便于 unit_tests/flua（在 bin/）通过 BUILD_RPATH
+        # 找到 lib/ 下的插件；同时给每个插件挂 @loader_path，让同目录兄弟 dylib
+        # （net→crypto/serialize）仍按发行布局解析。
         if (APPLE)
             set_target_properties(fakelua_${_fl_plug_group} PROPERTIES
-                INSTALL_NAME_DIR "@loader_path"
+                INSTALL_NAME_DIR "@rpath"
                 BUILD_WITH_INSTALL_RPATH TRUE
+                INSTALL_RPATH "@loader_path;@rpath"
+                BUILD_RPATH "@loader_path;@rpath"
                 MACOSX_RPATH ON)
+            target_link_options(fakelua_${_fl_plug_group} PRIVATE "-Wl,-rpath,@loader_path")
+        endif ()
+        # Windows：DLL 搜索顺序是 exe 目录优先，插件 RUNTIME 放到 bin/ 与 unit_tests/flua 同级；
+        # 导入库仍进 lib/。非 Windows 的 .so/.dylib 继续进 lib/。
+        if (WIN32)
+            set(_fl_plug_runtime_outdir "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}")
+            set(_fl_plug_runtime_install "${CMAKE_INSTALL_BINDIR}")
+        else ()
+            set(_fl_plug_runtime_outdir "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
+            set(_fl_plug_runtime_install "${CMAKE_INSTALL_LIBDIR}")
         endif ()
         set_target_properties(fakelua_${_fl_plug_group} PROPERTIES
             OUTPUT_NAME fakelua_${_fl_plug_group}
             PREFIX "${CMAKE_SHARED_LIBRARY_PREFIX}"
             SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"
             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}"
-            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
+            RUNTIME_OUTPUT_DIRECTORY "${_fl_plug_runtime_outdir}"
+            ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
         install(TARGETS fakelua_${_fl_plug_group}
             LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-            RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR})
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            RUNTIME DESTINATION ${_fl_plug_runtime_install})
     endforeach ()
 else ()
     set(_fl_ext_inc "{\"\", \"\", \"\"},\n")

@@ -75,10 +75,20 @@ namespace fakelua::native {
 // 无 libevent 的构建（minimal / 动态模式的核心桩）：没有事件循环可泵（调用方模块都不会被编译进来），
 // Poll 恒返回 0；构造/析构无事可做。真实 event_base 由 net 插件经
 // SetBase 交进来，释放走插件的模块状态持有者（见 libevent 分支）。
-IoContext::IoContext() = default;
-IoContext::~IoContext() = default;
+//
+// 可见性必须 hidden：Debug (-O0) 下头文件里的 inline Poll/Get 不会真正内联，
+// 会走符号表。若核心桩以默认可见的强符号导出 Poll，会盖住 net 插件里
+// 同名的弱符号实现，导致 runtime.tick 空转、http/net 全部超时失败。
+#if defined(__GNUC__) || defined(__clang__)
+#define FAKELUA_IOCTX_STUB_VIS __attribute__((visibility("hidden")))
+#else
+#define FAKELUA_IOCTX_STUB_VIS
+#endif
 
-std::size_t IoContext::Poll() {
+FAKELUA_IOCTX_STUB_VIS IoContext::IoContext() = default;
+FAKELUA_IOCTX_STUB_VIS IoContext::~IoContext() = default;
+
+FAKELUA_IOCTX_STUB_VIS std::size_t IoContext::Poll() {
     return 0;
 }
 

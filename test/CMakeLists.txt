@@ -174,6 +174,12 @@ if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     endforeach ()
     set_property(TARGET unit_tests APPEND PROPERTY BUILD_RPATH "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
     set_property(TARGET unit_tests APPEND PROPERTY INSTALL_RPATH "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
+    if (APPLE)
+        # @rpath 插件 install_name：再补相对 bin→lib 的路径，避免只靠绝对 BUILD_RPATH。
+        set_property(TARGET unit_tests APPEND PROPERTY BUILD_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+        set_property(TARGET unit_tests APPEND PROPERTY INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+        set_target_properties(unit_tests PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE MACOSX_RPATH ON)
+    endif ()
 endif ()
 
 add_test(NAME unit COMMAND ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}/unit_tests
