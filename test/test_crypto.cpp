@@ -1,6 +1,7 @@
 #include "fakelua.h"
 #include "jit/vm.h"
 #include "crypto/crypto_aes.h"
+#include "crypto/crypto_openssl_ctx.h"
 #include "crypto/crypto_cipher.h"
 #include "crypto/crypto_digest.h"
 #include "test_jit.h"
@@ -467,18 +468,12 @@ TEST(test_crypto, unavailable_provider_is_reported_and_context_is_restored) {
     std::array<uint8_t, 16> output{};
     std::array<uint8_t, 16> iv{};
     {
-        std::unique_ptr<OSSL_LIB_CTX, decltype(&OSSL_LIB_CTX_free)> context(OSSL_LIB_CTX_new(), OSSL_LIB_CTX_free);
-        ASSERT_NE(context, nullptr);
-        ASSERT_EQ(EVP_set_default_properties(context.get(), "provider=fakelua_unavailable"), 1);
-
-        struct RestoreThreadContext {
-            OSSL_LIB_CTX *previous;
-
-            ~RestoreThreadContext() {
-                OSSL_LIB_CTX_set0_default(previous);
-                ERR_clear_error();
-            }
-        } restore{OSSL_LIB_CTX_set0_default(context.get())};
+        // Must run inside the crypto module's OpenSSL copy: with dynamic external
+        // modules + statically linked OpenSSL, unit_tests and libfakelua_crypto
+        // each embed a separate libcrypto, so OSSL_LIB_CTX_* from this TU cannot
+        // affect crypto::AesEncryptEcb / digest / cipher.
+        crypto::UnavailableProviderGuard unavailable;
+        ASSERT_TRUE(unavailable.ok());
 
         // Real provider selection failure, isolated to this thread/context; no
         // mocks, global provider unloads, or changes to other tests' contexts.
