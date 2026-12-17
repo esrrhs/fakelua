@@ -92,10 +92,10 @@ foreach (_fl_zhost
 endforeach ()
 
 # ── 外部模块插件（动态模式）──
-# 每个插件是一个 MODULE 库，导出 extern "C" 注册入口 fakelua_register_<模块>；
+# 每个插件是一个 SHARED 库（macOS 为 MH_DYLIB，可被其它插件链接），导出 extern "C" 注册入口 fakelua_register_<模块>；
 # 入口源文件在配置期生成（generated_ext/register_<组>.cpp）。net/http/event/
 # mysql/redis/runtime/timer 互相调用（runtime.tick 驱动各模块 TickAll、共用
-# IoContext），故合成一个 fakelua_net；其余模块各自成库。插件只链接自己的
+# IoContext），url 因与 http 共用 Boost.URL（ASan ODR）也并入 fakelua_net；其余模块各自成库。插件只链接自己的
 # 三方依赖；核心符号：共享核心下链 libfakelua，静态核心下由宿主 exe 的
 # 导出动态符号满足（flua/测试/AOT 程序均带 -E/-export_dynamic）。插件永不 dlclose。
 set(FAKELUA_EXT_REG_MAP
@@ -122,7 +122,7 @@ set(FAKELUA_EXT_REG_MAP
     "TOML:toml:RegisterTomlLibraryApi"
     "INI:ini:RegisterIniLibraryApi"
     "LOG:log:RegisterLogLibraryApi")
-set(_fl_net_group_mods NET HTTP EVENT MYSQL REDIS RUNTIME TIMER)
+set(_fl_net_group_mods NET HTTP URL EVENT MYSQL REDIS RUNTIME TIMER)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/generated_ext)
 if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     set(_fl_ext_inc "")
@@ -138,7 +138,7 @@ if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
         else ()
             set(_fl_plug_group ${_fl_lower})
         endif ()
-        set(_fl_libfile "${CMAKE_SHARED_MODULE_PREFIX}fakelua_${_fl_plug_group}${CMAKE_SHARED_MODULE_SUFFIX}")
+        set(_fl_libfile "${CMAKE_SHARED_LIBRARY_PREFIX}fakelua_${_fl_plug_group}${CMAKE_SHARED_LIBRARY_SUFFIX}")
         string(APPEND _fl_ext_inc "{\"${_fl_lower}\", \"${_fl_libfile}\", \"fakelua_register_${_fl_lower}\"},\n")
         list(FIND _fl_plugin_groups ${_fl_plug_group} _fl_grp_pos)
         if (_fl_grp_pos EQUAL -1)
@@ -221,7 +221,7 @@ if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
             list(APPEND _fl_srcs ${FAKELUA_EXT_SRC_INI_C})
         endif ()
         file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated_ext/register_${_fl_plug_group}.cpp "${_fl_gen}")
-        add_library(fakelua_${_fl_plug_group} MODULE ${_fl_srcs} ${CMAKE_CURRENT_BINARY_DIR}/generated_ext/register_${_fl_plug_group}.cpp)
+        add_library(fakelua_${_fl_plug_group} SHARED ${_fl_srcs} ${CMAKE_CURRENT_BINARY_DIR}/generated_ext/register_${_fl_plug_group}.cpp)
         target_include_directories(fakelua_${_fl_plug_group} PRIVATE
             ${CMAKE_SOURCE_DIR}/src
             ${CMAKE_SOURCE_DIR}/src/platform
@@ -273,17 +273,17 @@ if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
         elseif (APPLE)
             target_link_options(fakelua_${_fl_plug_group} PRIVATE -undefined dynamic_lookup)
         endif ()
-        # http/net 调用 crypto / serialize；用 DT_NEEDED 保证加载 net 时带上它们。
+        # http/net 调用 crypto / serialize；用 DT_NEEDED / LC_LOAD_DYLIB 保证加载 net 时带上它们。
         if (_fl_plug_group STREQUAL "net")
             # 用 $ORIGIN / @loader_path：net 优先从自身所在目录找同组的 crypto / serialize，
-            # 不把构建目录的绝对路径写进发行的 .so。
+            # 不把构建目录的绝对路径写进发行的 .so/.dylib。
             if (APPLE)
                 set(_fl_net_origin "@loader_path")
             else ()
                 set(_fl_net_origin "$ORIGIN")
             endif ()
-            # CMake 会把被链接 .so 所在的构建目录追加进 BUILD_RPATH；跳过自动 RPATH，
-            # 只显式写入 $ORIGIN。
+            # CMake 会把被链接库所在的构建目录追加进 BUILD_RPATH；跳过自动 RPATH，
+            # 只显式写入 $ORIGIN/@loader_path。
             set_target_properties(fakelua_net PROPERTIES
                 SKIP_BUILD_RPATH TRUE
                 BUILD_RPATH ""
@@ -291,14 +291,29 @@ if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
             target_link_options(fakelua_net PRIVATE "-Wl,-rpath,${_fl_net_origin}")
             foreach (_fl_net_dep crypto serialize)
                 if (TARGET fakelua_${_fl_net_dep})
-                    add_dependencies(fakelua_net fakelua_${_fl_net_dep})
-                    target_link_libraries(fakelua_net PRIVATE "$<TARGET_FILE:fakelua_${_fl_net_dep}>")
+                    # 链目标本身（不是 TARGET_FILE）：Windows/MinGW 需要导入库，macOS 需要 MH_DYLIB。
+                    target_link_libraries(fakelua_net PRIVATE fakelua_${_fl_net_dep})
                 endif ()
             endforeach ()
         endif ()
+        # Windows：导出本插件对象符号，同时挡住 Boost 等静态库撑爆 64k PE 导出上限。
+        if (WIN32)
+            target_link_options(fakelua_${_fl_plug_group} PRIVATE
+                "-Wl,--export-all-symbols" "-Wl,--exclude-libs,ALL")
+        endif ()
+        # macOS：install_name 用 @loader_path，让依赖方（如 net）从自身目录解析兄弟 dylib。
+        if (APPLE)
+            set_target_properties(fakelua_${_fl_plug_group} PROPERTIES
+                INSTALL_NAME_DIR "@loader_path"
+                BUILD_WITH_INSTALL_RPATH TRUE
+                MACOSX_RPATH ON)
+        endif ()
         set_target_properties(fakelua_${_fl_plug_group} PROPERTIES
             OUTPUT_NAME fakelua_${_fl_plug_group}
-            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
+            PREFIX "${CMAKE_SHARED_LIBRARY_PREFIX}"
+            SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}"
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
         install(TARGETS fakelua_${_fl_plug_group}
             LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
             RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR})

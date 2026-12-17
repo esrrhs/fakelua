@@ -9,7 +9,7 @@
 #
 # 产物布局：
 #   bin/flua           种子单 exe（末尾 FLSDK001：核心 lib/*.a + 头 + deps）
-#   bin/compiler       包装脚本（SELFHOST_RUNTIME_HDR + FAKELUA_MODULE_PATH）
+#   bin/compiler       包装脚本（FAKELUA_MODULE_PATH；启动参数走命令行）
 #   bin/compiler_v1    自举编译器单 exe（同样嵌有核心 SDK）
 #   bin/build-program  包内构建脚本：单文件 Lua -> 独立可执行文件
 #   bin/link-program   prog.c + glue.cpp -> 可执行文件（供高级/干净室链路复用）
@@ -85,15 +85,12 @@ chmod +x "$OUT/bin/compiler_v1"
 
 cat > "$OUT/bin/compiler" <<'EOF'
 #!/usr/bin/env bash
-# 自举编译器入口：compiler <in.lua> <out.c> [glue-out] [runtime-hdr]
-# 未设 SELFHOST_RUNTIME_HDR 时默认指向包内 include/c_runtime_cov.h。
+# 自举编译器入口：compiler <in.lua> <out.c> [glue-out] [runtime-hdr] [exe] [deps]
+# 未显式传 runtime-hdr 时 compiler_v1 使用内嵌运行时头；如需包内头文件可传：
+#   compiler in.lua out.c glue.cpp "$DIR/../include/c_runtime_cov.h"
 # 未设 FAKELUA_MODULE_PATH 时指向包内 lib/（外部原生模块 .so，不嵌进 exe）。
 set -eo pipefail
 DIR=$(cd "$(dirname "$0")" && pwd)
-if [ -z "${SELFHOST_RUNTIME_HDR:-}" ]; then
-    SELFHOST_RUNTIME_HDR="$DIR/../include/c_runtime_cov.h"
-    export SELFHOST_RUNTIME_HDR
-fi
 if [ -z "${FAKELUA_MODULE_PATH:-}" ] && [ -d "$DIR/../lib" ]; then
     export FAKELUA_MODULE_PATH="$DIR/../lib"
 fi
@@ -256,7 +253,7 @@ cat > "$OUT/README.md" <<'EOF'
 
 - `bin/flua` / `bin/compiler_v1`：核心单 exe。末尾 `FLSDK001` 嵌有核心链接 SDK（`libfakelua.a`、`libtcc.a`、头、deps）。
 - Boost / libevent / OpenSSL / hiredis / MariaDB 等**不**进 exe；对应模块在 `lib/libfakelua_*.so`，运行时按需 dlopen。
-- `bin/compiler`：设定 `SELFHOST_RUNTIME_HDR` 与 `FAKELUA_MODULE_PATH`（默认包内 `lib/`）后 exec `compiler_v1`。
+- `bin/compiler`：设定 `FAKELUA_MODULE_PATH`（默认包内 `lib/`）后 exec `compiler_v1`；启动参数全部走命令行。
 - `bin/build-program` / `bin/link-program`：包内编译与链接脚本
 - `lib/*.a`：核心归档副本（亦已嵌入 exe）；`lib/libfakelua_*.so`：外部插件
 - 单独拷走 `flua` / `compiler_v1` 即可再 AOT 出下一代（仍带 FLSDK001）；插件需另拷 `lib/libfakelua_*.so` 才加载可选模块。

@@ -622,6 +622,31 @@ void RegisterOsLibraryApi(State *s) {
         return inter::NativeToFakeluaStringView(state, p.extension().string());
     });
 
+    // os.argc() -> 程序启动参数个数（不含 argv[0]/脚本路径）
+    RegisterNativeFunction(s, "os.argc", 0, false, [](State *state, CVar *, int) -> CVar {
+        return inter::NativeToFakeluaInt(state, static_cast<int64_t>(state->GetProgramArgs().size()));
+    });
+
+    // os.argv(i) -> 1-based 参数字符串；越界或非正下标返回 nil
+    RegisterNativeFunction(s, "os.argv", 1, false, [](State *state, CVar *args, int n) -> CVar {
+        const int64_t i = GetIntArg(state, args, n, 0, 0);
+        const auto &pargs = state->GetProgramArgs();
+        if (i < 1 || static_cast<size_t>(i) > pargs.size()) {
+            return inter::NativeToFakeluaNil(state);
+        }
+        return inter::NativeToFakeluaString(state, pargs[static_cast<size_t>(i - 1)]);
+    });
+
+    // os.args() -> 1-based 参数表（与 AOT 胶水里的 flua.args() 同口径）
+    RegisterNativeFunction(s, "os.args", 0, false, [](State *state, CVar *, int) -> CVar {
+        CVar tbl = TableHelper::CreateTable(state);
+        const auto &pargs = state->GetProgramArgs();
+        for (size_t i = 0; i < pargs.size(); ++i) {
+            TableHelper::SetTableInt(state, tbl, static_cast<int64_t>(i + 1), inter::NativeToFakeluaString(state, pargs[i]));
+        }
+        return tbl;
+    });
+
     // os.sleep(ms)
     RegisterNativeFunction(s, "os.sleep", 1, false, [](State *state, CVar *args, int n) -> CVar {
         int64_t ms = GetIntArg(state, args, n, 0, 0);

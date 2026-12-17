@@ -1,5 +1,5 @@
 -- 全语料差分 harness：读目标文件与运行时头 → main.compile_check → "OK" / "ERR:<msg>"。
--- 由 test_selfhost_parity 调用，与种子 CompileFile 在同一全新 State 环境下逐文件比对。
+-- 由 test_selfhost (selfhost_parity) 调用，与种子 CompileFile 在同一全新 State 环境下逐文件比对。
 
 package "parity"
 

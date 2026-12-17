@@ -1,0 +1,15 @@
+function test_os_program_args()
+    local n = os.argc()
+    assert(n == 3)
+    assert(os.argv(1) == "alpha")
+    assert(os.argv(2) == "beta")
+    assert(os.argv(3) == "gamma")
+    assert(os.argv(0) == nil)
+    assert(os.argv(4) == nil)
+    local t = os.args()
+    assert(#t == 3)
+    assert(t[1] == "alpha")
+    assert(t[2] == "beta")
+    assert(t[3] == "gamma")
+    return 7000
+end

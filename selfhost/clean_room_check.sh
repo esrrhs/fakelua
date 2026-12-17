@@ -13,11 +13,7 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
     exit 2
 fi
 
-# 清洗调用方环境里可能残留的 SELFHOST_*（驱动入口env优先于argv，会污染隔离验证）
-unset SELFHOST_IN SELFHOST_OUT SELFHOST_RUNTIME_HDR SELFHOST_GLUE_OUT SELFHOST_EXE SELFHOST_DEPS \
-      SELFHOST_MODE SELFHOST_VERSION SELFHOST_SYMBOLS SELFHOST_TOOLCHAIN SELFHOST_CC SELFHOST_CXX \
-      SELFHOST_WORKDIR SELFHOST_KEEP_WORK SELFHOST_NO_START_GROUP \
-      SELFHOST_ARGV_1 SELFHOST_ARGV_2 SELFHOST_ARGV_3 SELFHOST_ARGV_4 SELFHOST_ARGV_5 SELFHOST_ARGV_6
+# 启动参数已全部走命令行；不再依赖 SELFHOST_* 环境变量。
 
 PKG_SRC=$(cd "$1" && pwd)
 KEEP_WORK=0
@@ -80,9 +76,8 @@ fi
 echo "clean_room_check: v1 (alone) compiles packaged compiler.lua -> C1"
 "$ALONE/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1.c" "$WORK/glue1.cpp"
 
-echo "clean_room_check: embedded runtime header equivalence (no SELFHOST_RUNTIME_HDR)"
-env -u SELFHOST_RUNTIME_HDR -u SELFHOST_IN -u SELFHOST_OUT -u SELFHOST_GLUE_OUT -u SELFHOST_EXE -u SELFHOST_DEPS \
-    "$ALONE/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1_embedded.c" "$WORK/glue_embedded.cpp"
+echo "clean_room_check: embedded runtime header equivalence (CLI args only)"
+"$ALONE/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1_embedded.c" "$WORK/glue_embedded.cpp"
 cmp "$WORK/c1.c" "$WORK/c1_embedded.c" || {
     echo "clean_room_check: FAIL: embedded-header output differs from file-header output" >&2
     exit 1
@@ -92,10 +87,9 @@ cmp "$WORK/glue1.cpp" "$WORK/glue_embedded.cpp" || {
     exit 1
 }
 
-echo "clean_room_check: alone v1 links C1 -> compiler_v2 via embedded SDK (no SELFHOST_DEPS, no package lib/)"
+echo "clean_room_check: alone v1 links C1 -> compiler_v2 via embedded SDK (CLI args only)"
 # argv: in out glue hdr exe  — deps 省略，驱动从自身 FLSDK001 解出
-env -u SELFHOST_DEPS -u SELFHOST_IN -u SELFHOST_OUT -u SELFHOST_GLUE_OUT -u SELFHOST_EXE -u SELFHOST_RUNTIME_HDR \
-    "$ALONE/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1_for_v2.c" "$WORK/glue_for_v2.cpp" "" "$WORK/compiler_v2"
+"$ALONE/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1_for_v2.c" "$WORK/glue_for_v2.cpp" "" "$WORK/compiler_v2"
 if [ ! -x "$WORK/compiler_v2" ]; then
     echo "clean_room_check: FAIL: compiler_v2 not produced by alone v1" >&2
     exit 1
@@ -120,8 +114,7 @@ cp "$WORK/compiler_v2" "$ALONE2/compiler_v2"
 chmod +x "$ALONE2/compiler_v2"
 
 echo "clean_room_check: alone v2 compiles same source -> C2 (fixed-point check)"
-env -u SELFHOST_RUNTIME_HDR -u SELFHOST_DEPS -u SELFHOST_EXE \
-    "$ALONE2/compiler_v2" "$PKG/selfhost/compiler.lua" "$WORK/c2.c" "$WORK/glue2.cpp"
+"$ALONE2/compiler_v2" "$PKG/selfhost/compiler.lua" "$WORK/c2.c" "$WORK/glue2.cpp"
 
 cmp "$WORK/c1.c" "$WORK/c2.c" || {
     echo "clean_room_check: FAIL: C1 != C2 (fixed point broken)" >&2
@@ -175,8 +168,7 @@ end
 LUAEOF
 
 echo "clean_room_check: alone v1 builds sample program via embedded SDK (no package deps)"
-env -u SELFHOST_DEPS -u SELFHOST_RUNTIME_HDR \
-    "$ALONE/compiler_v1" "$WORK/sample.lua" "$WORK/sample.c" "$WORK/sample_glue.cpp" "" "$WORK/sample_exe"
+"$ALONE/compiler_v1" "$WORK/sample.lua" "$WORK/sample.c" "$WORK/sample_glue.cpp" "" "$WORK/sample_exe"
 
 set +e
 sample_out=$("$WORK/sample_exe" hello 2>&1)

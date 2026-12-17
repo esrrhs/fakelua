@@ -430,20 +430,6 @@ extern void *__fakelua_bind(void *, void *, void *, const char *, int64_t (*)(vo
 namespace {
 std::atomic<bool> g_aot_exit_requested{false};
 std::atomic<int> g_aot_exit_code{0};
-std::vector<std::string> g_aot_args;
-
-// 位置参数同时写成 SELFHOST_ARGV_1.. 环境变量：Lua 侧种子语义分析不允许裸读
-// flua.args 这类变量，os.getenv 是子集内可用的取参通道（编译器入口用）。
-// 与 selfhost/compiler.lua 的 kGlueMain 是同一语义的两份副本，改一处须改另一处。
-void ExportArgvEnv() {
-#ifndef _WIN32
-    for (size_t i = 0; i < g_aot_args.size(); ++i) {
-        const std::string name = "SELFHOST_ARGV_" + std::to_string(i + 1);
-        ::setenv(name.c_str(), g_aot_args[i].c_str(), 1);
-    }
-#endif
-}
-
 int ReadAotEntryCode(State *s, const char *name) {
     int code = 0;
     Call(s, JIT_GCC, name, code);
@@ -452,22 +438,26 @@ int ReadAotEntryCode(State *s, const char *name) {
 }// namespace
 
 int main(int argc, char **argv) {
-    for (int i = 1; i < argc; ++i) g_aot_args.emplace_back(argv[i]);
-    ExportArgvEnv();
+    std::vector<std::string> program_args;
+    for (int i = 1; i < argc; ++i) program_args.emplace_back(argv[i]);
     StateConfig cfg;
     cfg.log_level = LogLevel::Warn;
     const FakeluaStateGuard guard{cfg};
     State *s = guard.GetState();
+    s->SetProgramArgs(std::move(program_args));
     try {
         RegisterNativeFunction(s, "flua.set_exit", 0, true, [](State *state, CVar *args, int n) -> CVar {
             g_aot_exit_code.store(static_cast<int>(GetNativeIntArg(state, args, n, 0, 0)));
             g_aot_exit_requested.store(true);
             return NativeNil(state);
         });
+        // flua.args()：兼容旧样例；新代码优先用 os.argc()/os.argv(i)/os.args()。
+        // 与 selfhost/compiler.lua 的胶水模板同一语义，改一处须改另一处。
         RegisterNativeFunction(s, "flua.args", 0, false, [](State *state, CVar *, int) -> CVar {
+            const auto &pargs = state->GetProgramArgs();
             CVar tbl = table::TableHelper::CreateTable(state);
-            for (size_t i = 0; i < g_aot_args.size(); ++i) {
-                table::TableHelper::SetTableInt(state, tbl, static_cast<int64_t>(i + 1), inter::NativeToFakeluaString(state, g_aot_args[i]));
+            for (size_t i = 0; i < pargs.size(); ++i) {
+                table::TableHelper::SetTableInt(state, tbl, static_cast<int64_t>(i + 1), inter::NativeToFakeluaString(state, pargs[i]));
             }
             return tbl;
         });
@@ -681,6 +671,14 @@ int main(int argc, char **argv) {
     state_config.log_level = static_cast<LogLevel>(FLAGS_log_level);
     const FakeluaStateGuard guard{state_config};
     const auto s = guard.GetState();
+    // 脚本路径在 argv[1]，其后为程序启动参数（供 os.argv / os.args / flua.args）。
+    {
+        std::vector<std::string> program_args;
+        for (int i = 2; i < argc; ++i) {
+            program_args.emplace_back(argv[i]);
+        }
+        SetProgramArgs(s, std::move(program_args));
+    }
 
     // Lua convention: an uncaught runtime error prints the message and exits
     // with code 1, instead of letting the C++ exception escape into libc++abi

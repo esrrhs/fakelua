@@ -525,6 +525,16 @@ void SetDebugLogLevel(State *s, LogLevel level) {
     SetLogLevel(s, level);
 }
 
+void SetProgramArgs(State *s, std::vector<std::string> args) {
+    DEBUG_ASSERT(s);
+    s->SetProgramArgs(std::move(args));
+}
+
+const std::vector<std::string> &GetProgramArgs(State *s) {
+    DEBUG_ASSERT(s);
+    return s->GetProgramArgs();
+}
+
 // RegisterNativeFunction — 注册 C++ 函数供 lua 侧通过名字调用
 void RegisterNativeFunction(State *s, const std::string &name, int arg_count, bool is_vararg, NativeFuncCallback callback) {
     s->GetVM().RegisterNativeFunction(name, arg_count, is_vararg, std::move(callback));

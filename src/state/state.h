@@ -414,6 +414,16 @@ public:
 
     void SetLogFile(const std::string &path, size_t max_size = 10 * 1024 * 1024, size_t max_files = 5);
 
+    // 进程/宿主传入的程序启动参数（不含 argv[0] 与脚本路径）。
+    // flua 宿主：gflags 解析后 argv[2..]；AOT 可执行文件：argv[1..]。
+    // Lua 侧经 os.argc() / os.argv(i) / os.args() 读取，不走环境变量。
+    void SetProgramArgs(std::vector<std::string> args) {
+        program_args_ = std::move(args);
+    }
+    [[nodiscard]] const std::vector<std::string> &GetProgramArgs() const {
+        return program_args_;
+    }
+
     // 某个 native 模块在本 State 上的私有状态，首次访问时创建，随 State 销毁。
     // 以前各模块把它存在自己文件里的 static unordered_map<State *, X> 中，那是全进程
     // 一份：两个线程各跑自己的 State（见上面的线程模型），同时创建对象就会并发改同一个
@@ -477,6 +487,7 @@ private:
     JITType current_jit_ = JIT_TCC;
     int reentrant_count_ = 0;
     StateConfig config_;
+    std::vector<std::string> program_args_;
     Compiler compiler_;
     Heap heap_;
     ConstString const_string_;

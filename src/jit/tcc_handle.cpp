@@ -50,6 +50,10 @@ void AddFn(TCCState *s, const char *name, T *fn) {
     AddSym(s, name, reinterpret_cast<void *>(fn));
 }
 
+void *HostMemchr(const void *s, int c, size_t n) {
+    return std::memchr(const_cast<void *>(s), c, n);
+}
+
 void *HostDlSym(const char *name) {
 #if defined(_WIN32)
     (void)name;
@@ -66,6 +70,7 @@ void RegisterTccRuntimeSymbols(TCCState *s) {
     AddFn(s, "memmove", memmove);
     AddFn(s, "memset", memset);
     AddFn(s, "memcmp", memcmp);
+    AddFn(s, "memchr", HostMemchr);
     AddFn(s, "strlen", strlen);
     AddFn(s, "strcmp", strcmp);
     AddFn(s, "strncmp", strncmp);
@@ -96,6 +101,9 @@ void RegisterTccRuntimeSymbols(TCCState *s) {
     AddFn(s, "sin", static_cast<double (*)(double)>(sin));
     AddFn(s, "cos", static_cast<double (*)(double)>(cos));
     AddFn(s, "tan", static_cast<double (*)(double)>(tan));
+    AddFn(s, "sinh", static_cast<double (*)(double)>(sinh));
+    AddFn(s, "cosh", static_cast<double (*)(double)>(cosh));
+    AddFn(s, "tanh", static_cast<double (*)(double)>(tanh));
     AddFn(s, "asin", static_cast<double (*)(double)>(asin));
     AddFn(s, "acos", static_cast<double (*)(double)>(acos));
     AddFn(s, "atan", static_cast<double (*)(double)>(atan));

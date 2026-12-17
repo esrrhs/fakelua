@@ -9,10 +9,10 @@ AOT 产出（`flua --aot_out=<exe> compiler.lua`）。
   默认 `flua` 路径不替换、flex/bison/语义分析/代码生成不删除；自举产物是
   并行存在的一条可分发编译路径，种子负责把它“编译出生”。
 - **Stage 1（已完成）**：纯 Lua 词法分析器 `lexer.lua`，与 `src/compile/flex/scanner.l`
-  逐 token 差分验证（`test_selfhost_lexer`，对 `test/lua` 全语料比对种类/文本/起止行列/错误短语）。
+  逐 token 差分验证（`test_selfhost` / selfhost_lexer，对 `test/lua` 全语料比对种类/文本/起止行列/错误短语）。
 - **Stage 2（已完成）**：纯 Lua 解析器 + 语义分析 + 代码生成（`compiler.lua`，单文件），
   输出与宿主运行时兼容的 C 翻译单元。种子编译出的编译器 exe 再编译自身，
-  两代生成代码逐字节一致（`test_selfhost_compiler` 不动点测试，静态构建启用）。
+  两代生成代码逐字节一致（`test_selfhost` / selfhost_compiler 不动点测试，静态构建启用）。
   代码生成走通用 CVar 路径，不含数学特化/表特化；不支持的构造（goto、方法定义、
   generic for 的非 pairs 迭代器等）明确报错，编译器源码本身避开这些用法。
 - **Stage 3（已完成）**：打包文件夹 `package.sh <static-build-dir> <out-dir>`。
@@ -40,11 +40,11 @@ AOT 产出（`flua --aot_out=<exe> compiler.lua`）。
   `_VERSION` 与 math/string/utf8 静态常量折叠、宿主符号 roots 裁剪），
   代码生成补齐数值守卫特化（双整回绕/双浮点快路径、未命中回退运行时 `Op*`）、
   math/string 原生调用内联（守卫 libm/运行时辅助 + 按名回退）、字面量键
-  `FlGetTableInt/StrId` 快速路径。验收为 `test_selfhost_parity`：全部
+  `FlGetTableInt/StrId` 快速路径。验收为 `test_selfhost` / selfhost_parity：全部
   `test/lua` 语料在同一全新 State 环境下与种子 `CompileFile` 的接受/拒绝
   结论及错误类别逐文件一致。编译器运行时（驱动）改为纯 Lua：`init` 完成
   打开文件、解析、生成 C、写胶水、`os.execute` 调用 gcc/g++（或
-  `SELFHOST_TOOLCHAIN=tcc` 时以 tcc 编译 prog.c）编译链接出可执行文件；
+  `--toolchain=tcc` 时以 tcc 编译 prog.c）编译链接出可执行文件；
   运行时头内嵌进 `compiler.lua`（分块字符串，`gen_embedded_runtime.lua`
   生成，缺省免文件、显式传参优先），干净室额外验证内嵌/文件两条路径输出一致。
 
@@ -63,12 +63,14 @@ AOT 产出（`flua --aot_out=<exe> compiler.lua`）。
 无隐式全局），且不依赖任何可选 native 模块（仅用核心 string/table/basic），
 保证在 `FAKELUA_MINIMAL=ON` 构建下同样可运行。
 
-`compiler.lua` 入口参数走环境变量（种子语义分析不允许裸读 `flua.args` 变量）：
-`SELFHOST_IN` / `SELFHOST_OUT` / `SELFHOST_RUNTIME_HDR` / `SELFHOST_GLUE_OUT`，
-驱动模式另加 `SELFHOST_EXE` / `SELFHOST_DEPS`（及 `SELFHOST_CC`/`SELFHOST_CXX`/
-`SELFHOST_TOOLCHAIN`/`SELFHOST_MODE`/`SELFHOST_SYMBOLS`）。
+`compiler.lua` 入口参数走命令行（`os.argc()` / `os.argv(i)`，由宿主 `State::SetProgramArgs` 注入）：
+`compiler [options] <in.lua> <out.c> [glue-out] [runtime-hdr] [exe] [deps]`，
+命名选项含 `--in` `--out` `--runtime-hdr` `--glue-out` `--exe` `--deps` `--mode`
+`--version` `--symbols` `--toolchain` `--cc` `--cxx` `--workdir` `--keep-work` `--no-start-group`。
 AOT 胶水（`cmd/main.cpp` 的 `kAotGlueMain` 与 `compiler.lua` 内模板，两份须同步）
-同时把位置参数写入 `SELFHOST_ARGV_1..6` 环境变量，包内 `bin/compiler` 就用这层取参。
+调用 `SetProgramArgs`，不再写环境变量；包内 `bin/compiler` 直接把参数转给 `compiler_v1`。
+种子 `flua` 跑 `compiler.lua` 时请用位置参数（`flua --once compiler.lua in.lua out.c ...`）：
+宿主 gflags 会拦截未知 `--xxx` 命名选项；AOT 后的 `compiler_v1` 无 gflags，命名选项与位置参数均可。
 运行时头缺省用内嵌副本（`src/compile/c_runtime_cov.h` 经
 `gen_embedded_runtime.lua` 分块嵌入，16KB/块以避开 arena 单块上限；
 `c_escape` 与种子 `EscapeCStringLiteral` 逐字节一致）。

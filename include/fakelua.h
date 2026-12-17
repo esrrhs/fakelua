@@ -7,6 +7,7 @@
 #include <memory>
 #include <ranges>
 #include <string>
+#include <vector>
 #include <type_traits>
 
 namespace fakelua {
@@ -535,6 +536,11 @@ std::function<VarInterface *()> &GetVarInterfaceNewFunc(State *s);
 // 宿主代码用 LogLevel 那个。
 void SetDebugLogLevel(State *s, int level);
 void SetDebugLogLevel(State *s, LogLevel level);
+
+// 程序启动参数（不含 argv[0] / 脚本路径）。flua 宿主写入 gflags 之后的 argv[2..]；
+// AOT 胶水写入 argv[1..]。Lua 侧经 os.argc()/os.argv(i)/os.args() 读取。
+void SetProgramArgs(State *s, std::vector<std::string> args);
+const std::vector<std::string> &GetProgramArgs(State *s);
 
 class NativeObject;
 

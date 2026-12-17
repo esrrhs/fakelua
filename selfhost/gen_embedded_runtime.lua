@@ -1,7 +1,8 @@
 -- 把 src/compile/c_runtime_cov.h 的字节内容嵌入 compiler.lua 的标记区，
--- 使编译器在不给 SELFHOST_RUNTIME_HDR 时也能自包含生成代码（纯 Lua 源码形态）。
--- 运行（种子 flua）：GEN_HDR=src/compile/c_runtime_cov.h GEN_TARGET=selfhost/compiler.lua \
---   flua selfhost/gen_embedded_runtime.lua --once
+-- 使编译器在不给 --runtime-hdr 时也能自包含生成代码（纯 Lua 源码形态）。
+-- 运行（种子 flua）：
+--   flua selfhost/gen_embedded_runtime.lua src/compile/c_runtime_cov.h selfhost/compiler.lua --once
+-- 或：flua selfhost/gen_embedded_runtime.lua --hdr=... --target=... --once
 -- 仅替换标记区内的一个 local 赋值，其余源码不动；长括号层级自动选取未与正文冲突者。
 
 package "main"
@@ -30,13 +31,58 @@ local function write_all(path, content)
 end
 
 function init()
-    local hdrp = os.getenv("GEN_HDR")
-    if hdrp == nil then
-        hdrp = "src/compile/c_runtime_cov.h"
+    local hdrp = "src/compile/c_runtime_cov.h"
+    local target = "selfhost/compiler.lua"
+    local n = os.argc()
+    local i = 1
+    local positional = {}
+    local npos = 0
+    while i <= n do
+        local a = os.argv(i)
+        if a == nil then
+            break
+        end
+        if string.sub(a, 1, 6) == "--hdr=" then
+            hdrp = string.sub(a, 7)
+            i = i + 1
+        elseif a == "--hdr" then
+            i = i + 1
+            local v = os.argv(i)
+            if v == nil then
+                print("gen_embedded_runtime: missing value for --hdr")
+                flua.set_exit(1)
+                return 1
+            end
+            hdrp = v
+            i = i + 1
+        elseif string.sub(a, 1, 9) == "--target=" then
+            target = string.sub(a, 10)
+            i = i + 1
+        elseif a == "--target" then
+            i = i + 1
+            local v = os.argv(i)
+            if v == nil then
+                print("gen_embedded_runtime: missing value for --target")
+                flua.set_exit(1)
+                return 1
+            end
+            target = v
+            i = i + 1
+        elseif string.sub(a, 1, 2) == "--" then
+            print("gen_embedded_runtime: unknown option " .. a)
+            flua.set_exit(1)
+            return 1
+        else
+            npos = npos + 1
+            positional[npos] = a
+            i = i + 1
+        end
     end
-    local target = os.getenv("GEN_TARGET")
-    if target == nil then
-        target = "selfhost/compiler.lua"
+    if npos >= 1 then
+        hdrp = positional[1]
+    end
+    if npos >= 2 then
+        target = positional[2]
     end
     local header = read_all(hdrp)
     if header == nil then

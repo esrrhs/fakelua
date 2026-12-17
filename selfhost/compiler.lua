@@ -7584,7 +7584,7 @@ function compile_main(source, runtime_header, source_name, opts)
 end
 
 -- 差分测试入口：成功返回 "OK"，失败返回携带错误短语的单字符串（不抛异常），
--- 供 test_selfhost_parity 与种子 CompileFile 逐文件比对接受/拒绝结论。
+-- 供 test_selfhost (selfhost_parity) 与种子 CompileFile 逐文件比对接受/拒绝结论。
 function compile_check(source, runtime_header, source_name, mode, version, roots)
     local opts = { mode = mode, version = version, roots = roots }
     local ok, result = pcall(compile_parts, source, runtime_header, source_name, opts)
@@ -7626,19 +7626,6 @@ extern void *__fakelua_bind(void *, void *, void *, const char *, int64_t (*)(vo
 namespace {
 std::atomic<bool> g_aot_exit_requested{false};
 std::atomic<int> g_aot_exit_code{0};
-std::vector<std::string> g_aot_args;
-
-// 位置参数同时写成 SELFHOST_ARGV_1.. 环境变量：Lua 侧种子语义分析不允许裸读
-// flua.args 这类变量，os.getenv 是子集内可用的取参通道（编译器入口用）。
-void ExportArgvEnv() {
-#ifndef _WIN32
-    for (size_t i = 0; i < g_aot_args.size(); ++i) {
-        const std::string name = "SELFHOST_ARGV_" + std::to_string(i + 1);
-        ::setenv(name.c_str(), g_aot_args[i].c_str(), 1);
-    }
-#endif
-}
-
 int ReadAotEntryCode(State *s, const char *name) {
     int code = 0;
     Call(s, JIT_GCC, name, code);
@@ -7647,22 +7634,26 @@ int ReadAotEntryCode(State *s, const char *name) {
 }// namespace
 
 int main(int argc, char **argv) {
-    for (int i = 1; i < argc; ++i) g_aot_args.emplace_back(argv[i]);
-    ExportArgvEnv();
+    std::vector<std::string> program_args;
+    for (int i = 1; i < argc; ++i) program_args.emplace_back(argv[i]);
     StateConfig cfg;
     cfg.log_level = LogLevel::Warn;
     const FakeluaStateGuard guard{cfg};
     State *s = guard.GetState();
+    s->SetProgramArgs(std::move(program_args));
     try {
         RegisterNativeFunction(s, "flua.set_exit", 0, true, [](State *state, CVar *args, int n) -> CVar {
             g_aot_exit_code.store(static_cast<int>(GetNativeIntArg(state, args, n, 0, 0)));
             g_aot_exit_requested.store(true);
             return NativeNil(state);
         });
+        // flua.args()：兼容旧样例；新代码优先用 os.argc()/os.argv(i)/os.args()。
+        // 与 cmd/main.cpp 的 kAotGlueMain 同一语义，改一处须改另一处。
         RegisterNativeFunction(s, "flua.args", 0, false, [](State *state, CVar *, int) -> CVar {
+            const auto &pargs = state->GetProgramArgs();
             CVar tbl = table::TableHelper::CreateTable(state);
-            for (size_t i = 0; i < g_aot_args.size(); ++i) {
-                table::TableHelper::SetTableInt(state, tbl, static_cast<int64_t>(i + 1), inter::NativeToFakeluaString(state, g_aot_args[i]));
+            for (size_t i = 0; i < pargs.size(); ++i) {
+                table::TableHelper::SetTableInt(state, tbl, static_cast<int64_t>(i + 1), inter::NativeToFakeluaString(state, pargs[i]));
             }
             return tbl;
         });
@@ -7741,10 +7732,9 @@ local function write_all(path, content)
 end
 
 -- 从运行时头同目录（包内 include/）或仓库 include/fakelua.h 读版本号，供 _VERSION 折叠
-local function detect_version(hdrp)
-    local env_ver = os.getenv("SELFHOST_VERSION")
-    if env_ver ~= nil then
-        return env_ver
+local function detect_version(hdrp, version_override)
+    if version_override ~= nil and version_override ~= "" then
+        return version_override
     end
     -- 内嵌运行时头或空目录旁无 fakelua.h：先 os.isfile 再读，避免 io.open ERROR 日志。
     local dir = nil
@@ -7793,7 +7783,7 @@ end
 -- 依赖清单格式与 fakelua_aot_deps.txt 一致（LIBRARY/INCLUDE_DIR/DEFINE/LIBFLAG 行），
 -- 相对路径以清单文件所在目录为基准（包内清单在包根，构建树清单为绝对路径）。
 -- 单 exe 形态：compiler_v1/v2 末尾可带 FLSDK001 载荷（tar：lib/*.a + 头 + deps）。
--- SELFHOST_DEPS 未设时从自身 exe 解出 SDK；链接出的下一代 exe 会继承同一载荷。
+-- --deps 未设时从自身 exe 解出 SDK；链接出的下一代 exe 会继承同一载荷。
 
 local function shell_quote(s)
     return "'" .. string.gsub(s, "'", "'\\''") .. "'"
@@ -7926,7 +7916,7 @@ local function propagate_embedded_sdk(src_exe, dst_exe)
     return true
 end
 
-local function build_executable(prog_path, glue_path, exe_path, deps_path, workdir)
+local function build_executable(prog_path, glue_path, exe_path, deps_path, workdir, driver)
     local deps_content = read_all(deps_path)
     if deps_content == nil then
         print("selfhost driver: cannot read deps " .. tostring(deps_path))
@@ -7993,20 +7983,23 @@ local function build_executable(prog_path, glue_path, exe_path, deps_path, workd
         print("selfhost driver: no LIBRARY entries in " .. deps_path)
         return false
     end
-    local toolchain = os.getenv("SELFHOST_TOOLCHAIN")
-    if toolchain == nil then
+    if driver == nil then
+        driver = {}
+    end
+    local toolchain = driver.toolchain
+    if toolchain == nil or toolchain == "" then
         toolchain = "gcc"
     end
-    local cc = os.getenv("SELFHOST_CC")
-    local cxx = os.getenv("SELFHOST_CXX")
+    local cc = driver.cc
+    local cxx = driver.cxx
     if toolchain == "tcc" then
-        if cc == nil then
+        if cc == nil or cc == "" then
             cc = "tcc"
         end
-    elseif cc == nil then
+    elseif cc == nil or cc == "" then
         cc = "gcc"
     end
-    if cxx == nil then
+    if cxx == nil or cxx == "" then
         cxx = "g++"
     end
     if not run_cmd("mkdir -p " .. shell_quote(workdir)) then
@@ -8031,7 +8024,7 @@ local function build_executable(prog_path, glue_path, exe_path, deps_path, workd
         return false
     end
     local link_cmd = cxx .. " -O1 -pthread " .. shell_quote(glue_o) .. " " .. shell_quote(prog_o)
-    local grouped = os.getenv("SELFHOST_NO_START_GROUP") == nil
+    local grouped = driver.no_start_group ~= true
     if grouped then
         link_cmd = link_cmd .. " -Wl,--start-group"
     end
@@ -8049,43 +8042,120 @@ local function build_executable(prog_path, glue_path, exe_path, deps_path, workd
         print("selfhost driver: link failed (workdir kept: " .. workdir .. ")")
         return false
     end
-    if os.getenv("SELFHOST_KEEP_WORK") == nil then
+    if driver.keep_work ~= true then
         os.execute("rm -rf " .. shell_quote(workdir))
     end
     return true
 end
 
-function init()
-    local inp = os.getenv("SELFHOST_IN")
-    local outp = os.getenv("SELFHOST_OUT")
-    local hdrp = os.getenv("SELFHOST_RUNTIME_HDR")
-    local gluep = os.getenv("SELFHOST_GLUE_OUT")
-    local exep = os.getenv("SELFHOST_EXE")
-    local depsp = os.getenv("SELFHOST_DEPS")
-    -- 位置参数入口（打包后的 compiler_v1）：AOT 胶水把 argv 写成
-    -- SELFHOST_ARGV_1.. 环境变量（种子语义分析不允许裸读 flua.args 变量，
-    -- 只能走 getenv）。compiler <in.lua> <out.c> [glue-out] [runtime-hdr] [exe] [deps]。
-    -- 显式环境变量优先，测试链路不变；种子 flua 直跑时只有环境变量入口。
-    -- runtime-hdr 省略时使用内嵌运行时头（self-contained），显式传参仍读外部文件。
-    if inp == nil then
-        inp = os.getenv("SELFHOST_ARGV_1")
+-- CLI：命名选项与位置参数。程序启动参数经 os.argc()/os.argv(i) 读取（State::SetProgramArgs）。
+-- 用法：
+--   compiler [options] <in.lua> <out.c>
+--   compiler <in.lua> <out.c> [glue-out] [runtime-hdr] [exe] [deps]
+-- 选项：--in --out --runtime-hdr --glue-out --exe --deps --mode --version
+--       --symbols --toolchain --cc --cxx --workdir --keep-work --no-start-group
+-- 空串位置参数视为未传（例如 "" 跳过 runtime-hdr）。
+local function parse_cli()
+    local n = os.argc()
+    local inp = nil
+    local outp = nil
+    local hdrp = nil
+    local gluep = nil
+    local exep = nil
+    local depsp = nil
+    local mode = nil
+    local version = nil
+    local symbols = nil
+    local toolchain = nil
+    local cc = nil
+    local cxx = nil
+    local workdir = nil
+    local keep_work = false
+    local no_start_group = false
+    local positional = {}
+    local npos = 0
+    local i = 1
+    while i <= n do
+        local a = os.argv(i)
+        if a == nil then
+            break
+        end
+        if a == "--keep-work" then
+            keep_work = true
+            i = i + 1
+        elseif a == "--no-start-group" then
+            no_start_group = true
+            i = i + 1
+        elseif string.sub(a, 1, 2) == "--" then
+            local eq = string.find(a, "=", 1, true)
+            local key = a
+            local val = nil
+            if eq ~= nil then
+                key = string.sub(a, 1, eq - 1)
+                val = string.sub(a, eq + 1)
+            else
+                i = i + 1
+                val = os.argv(i)
+                if val == nil then
+                    print("selfhost compiler: missing value for " .. key)
+                    return nil
+                end
+            end
+            if key == "--in" then
+                inp = val
+            elseif key == "--out" then
+                outp = val
+            elseif key == "--runtime-hdr" then
+                hdrp = val
+            elseif key == "--glue-out" then
+                gluep = val
+            elseif key == "--exe" then
+                exep = val
+            elseif key == "--deps" then
+                depsp = val
+            elseif key == "--mode" then
+                mode = val
+            elseif key == "--version" then
+                version = val
+            elseif key == "--symbols" then
+                symbols = val
+            elseif key == "--toolchain" then
+                toolchain = val
+            elseif key == "--cc" then
+                cc = val
+            elseif key == "--cxx" then
+                cxx = val
+            elseif key == "--workdir" then
+                workdir = val
+            else
+                print("selfhost compiler: unknown option " .. key)
+                return nil
+            end
+            i = i + 1
+        else
+            npos = npos + 1
+            positional[npos] = a
+            i = i + 1
+        end
     end
-    if outp == nil then
-        outp = os.getenv("SELFHOST_ARGV_2")
+    if inp == nil and npos >= 1 then
+        inp = positional[1]
     end
-    if gluep == nil then
-        gluep = os.getenv("SELFHOST_ARGV_3")
+    if outp == nil and npos >= 2 then
+        outp = positional[2]
     end
-    if hdrp == nil then
-        hdrp = os.getenv("SELFHOST_ARGV_4")
+    if gluep == nil and npos >= 3 then
+        gluep = positional[3]
     end
-    if exep == nil then
-        exep = os.getenv("SELFHOST_ARGV_5")
+    if hdrp == nil and npos >= 4 then
+        hdrp = positional[4]
     end
-    if depsp == nil then
-        depsp = os.getenv("SELFHOST_ARGV_6")
+    if exep == nil and npos >= 5 then
+        exep = positional[5]
     end
-    -- 位置参数里的空串视为未传（例如 argv 占位 "" 跳过 runtime-hdr）
+    if depsp == nil and npos >= 6 then
+        depsp = positional[6]
+    end
     if hdrp == "" then
         hdrp = nil
     end
@@ -8098,8 +8168,38 @@ function init()
     if depsp == "" then
         depsp = nil
     end
+    return {
+        inp = inp,
+        outp = outp,
+        hdrp = hdrp,
+        gluep = gluep,
+        exep = exep,
+        depsp = depsp,
+        mode = mode,
+        version = version,
+        symbols = symbols,
+        toolchain = toolchain,
+        cc = cc,
+        cxx = cxx,
+        workdir = workdir,
+        keep_work = keep_work,
+        no_start_group = no_start_group,
+    }
+end
+
+function init()
+    local cli = parse_cli()
+    if cli == nil then
+        return 1
+    end
+    local inp = cli.inp
+    local outp = cli.outp
+    local hdrp = cli.hdrp
+    local gluep = cli.gluep
+    local exep = cli.exep
+    local depsp = cli.depsp
     if inp == nil or outp == nil then
-        print("selfhost compiler: SELFHOST_IN/SELFHOST_OUT (or argv) are required")
+        print("selfhost compiler: usage: compiler [options] <in.lua> <out.c> [glue-out] [runtime-hdr] [exe] [deps]")
         return 1
     end
     local source = read_all(inp)
@@ -8121,11 +8221,11 @@ function init()
         hdr_for_version = "<embedded>"
     end
     local opts = {
-        mode = os.getenv("SELFHOST_MODE"),
-        version = detect_version(hdr_for_version),
+        mode = cli.mode,
+        version = detect_version(hdr_for_version, cli.version),
         symbols = nil,
     }
-    local sym_path = os.getenv("SELFHOST_SYMBOLS")
+    local sym_path = cli.symbols
     if sym_path ~= nil then
         opts.symbols = read_symbols(sym_path)
         if opts.symbols == nil then
@@ -8150,9 +8250,16 @@ function init()
         of:write(result[i])
     end
     of:close()
-    local workdir = os.getenv("SELFHOST_WORKDIR")
+    local workdir = cli.workdir
     local glue_for_build = gluep
     local self_exe = nil
+    local driver = {
+        toolchain = cli.toolchain,
+        cc = cli.cc,
+        cxx = cli.cxx,
+        keep_work = cli.keep_work,
+        no_start_group = cli.no_start_group,
+    }
     if exep ~= nil then
         if workdir == nil then
             workdir = outp .. ".work"
@@ -8170,7 +8277,7 @@ function init()
             local sdk_dir = workdir .. "/sdk"
             depsp = extract_embedded_sdk(self_exe, sdk_dir)
             if depsp == nil then
-                print("selfhost driver: SELFHOST_DEPS unset and no embedded sdk; pass deps or use embed_sdk.sh")
+                print("selfhost driver: --deps unset and no embedded sdk; pass --deps or use embed_sdk.sh")
                 return 1
             end
             print("selfhost driver: using embedded sdk from " .. self_exe)
@@ -8183,7 +8290,7 @@ function init()
         end
     end
     if exep ~= nil then
-        if not build_executable(outp, glue_for_build, exep, depsp, workdir) then
+        if not build_executable(outp, glue_for_build, exep, depsp, workdir, driver) then
             print("selfhost driver: failed to build " .. exep)
             return 1
         end
@@ -8202,7 +8309,6 @@ function init()
     flua.set_exit(0)
     return 0
 end
-
 function update()
     return 0
 end
