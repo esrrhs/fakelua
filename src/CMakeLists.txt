@@ -267,6 +267,20 @@ if (WIN32)
     # Inside bash, we explicitly prepend /usr/bin and /mingw64/bin to PATH to ensure
     # uname, gcc, make etc are found. /usr/bin contains uname and other MSYS2 utilities.
     set(MSYS2_BASH ${CMAKE_COMMAND} -E env MSYSTEM=MINGW64 ${BASH_EXECUTABLE} -l)
+
+    # Windows x64: the freestanding TCC JIT (-nostdlib) never loads libtcc1.a, so the
+    # __chkstk helper that TinyCC emits for frames >= 4096 bytes must come from the host.
+    # Reuse TinyCC's own win32/lib/chkstk.S: compile it with the MinGW C compiler and
+    # archive the object into the installed libtcc.a, which is linked into fakelua and
+    # shipped in the packaged core SDK. tcc_handle.cpp binds it via tcc_add_symbol.
+    set(FAKELUA_TINYCC_CHKSTK_COMMANDS)
+    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" FAKELUA_TINYCC_HOST_PROC)
+    if (WIN32 AND FAKELUA_TINYCC_HOST_PROC MATCHES "^(x86_64|amd64|x64)$")
+        set(FAKELUA_TINYCC_CHKSTK_COMMANDS
+                COMMAND ${MSYS2_BASH} -c "export PATH='/usr/bin:/mingw64/bin:$PATH' && '${CMAKE_CXX_COMPILER}' -c -fPIC '${tinycc_src_SOURCE_DIR}/win32/lib/chkstk.S' -o '${TINYCC_BUILD_DIR}/fakelua_chkstk.o' && '${CMAKE_AR}' rcs '${TINYCC_STATIC_LIB}' '${TINYCC_BUILD_DIR}/fakelua_chkstk.o'"
+        )
+    endif ()
+
     ExternalProject_Add(tinycc_external
             SOURCE_DIR ${tinycc_src_SOURCE_DIR}
             BINARY_DIR ${TINYCC_BUILD_DIR}
@@ -276,6 +290,7 @@ if (WIN32)
             INSTALL_COMMAND ${MSYS2_BASH} -c "cd ${TINYCC_BUILD_DIR} && export PATH='/usr/bin:/mingw64/bin:$PATH' && make install"
             COMMAND ${CMAKE_COMMAND} -E make_directory ${TINYCC_LIBTCC_INCLUDE_DIR}
             COMMAND ${CMAKE_COMMAND} -E copy ${TINYCC_PREFIX_DIR}/libtcc/libtcc.h ${TINYCC_LIBTCC_INCLUDE_DIR}/libtcc.h
+            ${FAKELUA_TINYCC_CHKSTK_COMMANDS}
             BUILD_BYPRODUCTS ${TINYCC_STATIC_LIB}
     )
 else ()

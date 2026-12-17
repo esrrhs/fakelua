@@ -37,7 +37,8 @@ extern "C" int fakelua_tcc_builtin_clzll(unsigned long long x);
 extern "C" int fakelua_tcc_builtin_clzl(unsigned long x);
 extern "C" int fakelua_tcc_builtin_clz(unsigned int x);
 #if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
-// Defined by the file-scope asm in tcc_va_arg.cpp (TinyCC win32/lib/chkstk.S semantics).
+// Defined by TinyCC win32/lib/chkstk.S, compiled and archived into libtcc.a by
+// tinycc_external (see src/CMakeLists.txt). MinGW x64 has no leading underscore.
 extern "C" void __chkstk(void);
 #endif
 
