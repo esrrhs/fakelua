@@ -7746,7 +7746,11 @@ local function detect_version(hdrp)
     if env_ver ~= nil then
         return env_ver
     end
-    local dir = string.match(hdrp, "^(.*)/[^/]+$")
+    -- 内嵌运行时头或空目录旁无 fakelua.h：先 os.isfile 再读，避免 io.open ERROR 日志。
+    local dir = nil
+    if hdrp ~= nil and hdrp ~= "" and hdrp ~= "<embedded>" then
+        dir = string.match(hdrp, "^(.*)/[^/]+$")
+    end
     local candidates = {}
     if dir ~= nil then
         candidates[#candidates + 1] = dir .. "/fakelua.h"
@@ -7754,11 +7758,14 @@ local function detect_version(hdrp)
     end
     candidates[#candidates + 1] = "include/fakelua.h"
     for i = 1, #candidates do
-        local content = read_all(candidates[i])
-        if content ~= nil then
-            local ver = string.match(content, "FAKELUA_VERSION_STRING%s+\"(.-)\"")
-            if ver ~= nil then
-                return ver
+        local path = candidates[i]
+        if os.isfile(path) then
+            local content = read_all(path)
+            if content ~= nil then
+                local ver = string.match(content, "FAKELUA_VERSION_STRING%s+\"(.-)\"")
+                if ver ~= nil then
+                    return ver
+                end
             end
         end
     end
@@ -7785,6 +7792,9 @@ end
 -- 纯 Lua 编译驱动：生成 C 后在本进程内调用 gcc/tcc 编译链接（最终形态的驱动部分）。
 -- 依赖清单格式与 fakelua_aot_deps.txt 一致（LIBRARY/INCLUDE_DIR/DEFINE/LIBFLAG 行），
 -- 相对路径以清单文件所在目录为基准（包内清单在包根，构建树清单为绝对路径）。
+-- 单 exe 形态：compiler_v1/v2 末尾可带 FLSDK001 载荷（tar：lib/*.a + 头 + deps）。
+-- SELFHOST_DEPS 未设时从自身 exe 解出 SDK；链接出的下一代 exe 会继承同一载荷。
+
 local function shell_quote(s)
     return "'" .. string.gsub(s, "'", "'\\''") .. "'"
 end
@@ -7795,10 +7805,131 @@ local function run_cmd(cmd)
     return ok ~= nil and ok ~= false
 end
 
+local function read_u64_le(bytes)
+    local n = 0
+    local base = 1
+    local i = 1
+    while i <= 8 do
+        n = n + string.byte(bytes, i) * base
+        base = base * 256
+        i = i + 1
+    end
+    return n
+end
+
+local function self_exe_path()
+    -- 必须在本进程内解析：io.popen("readlink /proc/self/exe") 会落到子进程自身。
+    local path = os.canonical("/proc/self/exe")
+    if path == nil or path == "" then
+        return nil
+    end
+    return path
+end
+
+-- 读取 exe 末尾 FLSDK001 载荷信息：返回 payload_size, payload_offset；失败返回 nil。
+local function sdk_trailer_info(exe_path)
+    local f = io.open(exe_path, "rb")
+    if f == nil then
+        return nil
+    end
+    local sz = f:seek("end")
+    if sz == nil or sz < 16 then
+        f:close()
+        return nil
+    end
+    f:seek("set", sz - 8)
+    local magic = f:read(8)
+    if magic ~= "FLSDK001" then
+        f:close()
+        return nil
+    end
+    f:seek("set", sz - 16)
+    local size_bytes = f:read(8)
+    f:close()
+    if size_bytes == nil or #size_bytes ~= 8 then
+        return nil
+    end
+    local payload_size = read_u64_le(size_bytes)
+    if payload_size <= 0 or payload_size + 16 > sz then
+        return nil
+    end
+    return payload_size, sz - 16 - payload_size
+end
+
+-- 从 self exe 解出 SDK 到 dest_dir，返回 dest_dir/fakelua_aot_deps.txt 路径或 nil。
+local function extract_embedded_sdk(exe_path, dest_dir)
+    local payload_size, payload_off = sdk_trailer_info(exe_path)
+    if payload_size == nil then
+        print("selfhost driver: no embedded FLSDK001 sdk in " .. exe_path)
+        return nil
+    end
+    if not run_cmd("mkdir -p " .. shell_quote(dest_dir)) then
+        return nil
+    end
+    local tar_path = dest_dir .. "/.sdk.tar"
+    -- 用 dd 按偏移抽出载荷，避免 Lua 读数百 MB。
+    local dd = "dd if=" .. shell_quote(exe_path) .. " of=" .. shell_quote(tar_path) ..
+        " bs=1M iflag=skip_bytes,count_bytes skip=" .. tostring(payload_off) ..
+        " count=" .. tostring(payload_size) .. " status=none"
+    if not run_cmd(dd) then
+        print("selfhost driver: failed to extract sdk tar from " .. exe_path)
+        return nil
+    end
+    if not run_cmd("tar -xf " .. shell_quote(tar_path) .. " -C " .. shell_quote(dest_dir)) then
+        print("selfhost driver: failed to untar sdk")
+        return nil
+    end
+    os.execute("rm -f " .. shell_quote(tar_path))
+    local deps = dest_dir .. "/fakelua_aot_deps.txt"
+    local check = io.open(deps, "r")
+    if check == nil then
+        print("selfhost driver: extracted sdk missing fakelua_aot_deps.txt")
+        return nil
+    end
+    check:close()
+    return deps
+end
+
+-- 把 src exe 的 FLSDK001 载荷追加到 dst exe（先剥掉 dst 旧载荷）。
+local function propagate_embedded_sdk(src_exe, dst_exe)
+    local payload_size, payload_off = sdk_trailer_info(src_exe)
+    if payload_size == nil then
+        print("selfhost driver: cannot propagate sdk; source has no FLSDK001: " .. src_exe)
+        return false
+    end
+    local trailer_len = payload_size + 16
+    -- 若 dst 已有载荷，先剥离
+    local dst_payload_size = sdk_trailer_info(dst_exe)
+    if dst_payload_size ~= nil then
+        local f = io.open(dst_exe, "rb")
+        if f == nil then
+            return false
+        end
+        local sz = f:seek("end")
+        f:close()
+        local keep = sz - dst_payload_size - 16
+        if keep > 0 then
+            if not run_cmd("head -c " .. tostring(keep) .. " " .. shell_quote(dst_exe) .. " > " .. shell_quote(dst_exe .. ".strip") ) then
+                return false
+            end
+            if not run_cmd("mv " .. shell_quote(dst_exe .. ".strip") .. " " .. shell_quote(dst_exe)) then
+                return false
+            end
+            os.execute("chmod +x " .. shell_quote(dst_exe))
+        end
+    end
+    local cmd = "tail -c " .. tostring(trailer_len) .. " " .. shell_quote(src_exe) .. " >> " .. shell_quote(dst_exe)
+    if not run_cmd(cmd) then
+        print("selfhost driver: failed to append sdk trailer to " .. dst_exe)
+        return false
+    end
+    return true
+end
+
 local function build_executable(prog_path, glue_path, exe_path, deps_path, workdir)
     local deps_content = read_all(deps_path)
     if deps_content == nil then
-        print("selfhost driver: cannot read deps " .. deps_path)
+        print("selfhost driver: cannot read deps " .. tostring(deps_path))
         return false
     end
     local deps_dir = string.match(deps_path, "^(.*)/[^/]+$")
@@ -7809,33 +7940,56 @@ local function build_executable(prog_path, glue_path, exe_path, deps_path, workd
     local defines = {}
     local libs = {}
     local libflags = {}
-    for raw_line in string.gmatch(deps_content, "[^\n]+") do
-        local line = raw_line
-        if string.sub(line, #line, #line) == string.char(13) then
-            line = string.sub(line, 1, #line - 1)
+    local n_includes = 0
+    local n_defines = 0
+    local n_libs = 0
+    local n_libflags = 0
+    -- 不用 string.gmatch 迭代：自举 AOT 路径下偶发非 string 元素；按字节扫行更稳。
+    local pos = 1
+    local deps_len = string.len(deps_content)
+    while pos <= deps_len do
+        local nl = string.find(deps_content, "\n", pos, true)
+        local line
+        if nl == nil then
+            line = string.sub(deps_content, pos)
+            pos = deps_len + 1
+        else
+            line = string.sub(deps_content, pos, nl - 1)
+            pos = nl + 1
         end
-        local key, value = string.match(line, "^([^=]+)=(.*)$")
-        if key ~= nil and value ~= "" then
-            if key == "LIBRARY" then
-                if string.sub(value, 1, 1) == "/" then
-                    libs[#libs + 1] = value
-                else
-                    libs[#libs + 1] = deps_dir .. "/" .. value
+        if string.sub(line, -1) == "\r" then
+            line = string.sub(line, 1, string.len(line) - 1)
+        end
+        local eq = string.find(line, "=", 1, true)
+        if eq ~= nil then
+            local key = string.sub(line, 1, eq - 1)
+            local value = string.sub(line, eq + 1)
+            if key ~= "" and value ~= "" then
+                if key == "LIBRARY" then
+                    n_libs = n_libs + 1
+                    if string.sub(value, 1, 1) == "/" then
+                        libs[n_libs] = value
+                    else
+                        libs[n_libs] = deps_dir .. "/" .. value
+                    end
+                elseif key == "INCLUDE_DIR" then
+                    n_includes = n_includes + 1
+                    if string.sub(value, 1, 1) == "/" then
+                        includes[n_includes] = value
+                    else
+                        includes[n_includes] = deps_dir .. "/" .. value
+                    end
+                elseif key == "DEFINE" then
+                    n_defines = n_defines + 1
+                    defines[n_defines] = value
+                elseif key == "LIBFLAG" then
+                    n_libflags = n_libflags + 1
+                    libflags[n_libflags] = value
                 end
-            elseif key == "INCLUDE_DIR" then
-                if string.sub(value, 1, 1) == "/" then
-                    includes[#includes + 1] = value
-                else
-                    includes[#includes + 1] = deps_dir .. "/" .. value
-                end
-            elseif key == "DEFINE" then
-                defines[#defines + 1] = value
-            elseif key == "LIBFLAG" then
-                libflags[#libflags + 1] = value
             end
         end
     end
-    if #libs == 0 then
+    if n_libs == 0 then
         print("selfhost driver: no LIBRARY entries in " .. deps_path)
         return false
     end
@@ -7865,10 +8019,10 @@ local function build_executable(prog_path, glue_path, exe_path, deps_path, workd
         return false
     end
     local glue_cmd = cxx .. " -O1 -std=c++23"
-    for i = 1, #defines do
+    for i = 1, n_defines do
         glue_cmd = glue_cmd .. " -D" .. defines[i]
     end
-    for i = 1, #includes do
+    for i = 1, n_includes do
         glue_cmd = glue_cmd .. " -I" .. shell_quote(includes[i])
     end
     glue_cmd = glue_cmd .. " -c " .. shell_quote(glue_path) .. " -o " .. shell_quote(glue_o)
@@ -7881,13 +8035,13 @@ local function build_executable(prog_path, glue_path, exe_path, deps_path, workd
     if grouped then
         link_cmd = link_cmd .. " -Wl,--start-group"
     end
-    for i = 1, #libs do
+    for i = 1, n_libs do
         link_cmd = link_cmd .. " " .. shell_quote(libs[i])
     end
     if grouped then
         link_cmd = link_cmd .. " -Wl,--end-group"
     end
-    for i = 1, #libflags do
+    for i = 1, n_libflags do
         link_cmd = link_cmd .. " " .. libflags[i]
     end
     link_cmd = link_cmd .. " -o " .. shell_quote(exe_path)
@@ -7931,6 +8085,19 @@ function init()
     if depsp == nil then
         depsp = os.getenv("SELFHOST_ARGV_6")
     end
+    -- 位置参数里的空串视为未传（例如 argv 占位 "" 跳过 runtime-hdr）
+    if hdrp == "" then
+        hdrp = nil
+    end
+    if gluep == "" then
+        gluep = nil
+    end
+    if exep == "" then
+        exep = nil
+    end
+    if depsp == "" then
+        depsp = nil
+    end
     if inp == nil or outp == nil then
         print("selfhost compiler: SELFHOST_IN/SELFHOST_OUT (or argv) are required")
         return 1
@@ -7950,7 +8117,8 @@ function init()
         end
     else
         hdr = embedded_runtime_header
-        hdr_for_version = "src/compile/c_runtime_cov.h"
+        -- 不指向仓库相对路径，避免空目录下 detect_version 去试读不存在的文件
+        hdr_for_version = "<embedded>"
     end
     local opts = {
         mode = os.getenv("SELFHOST_MODE"),
@@ -7984,11 +8152,8 @@ function init()
     of:close()
     local workdir = os.getenv("SELFHOST_WORKDIR")
     local glue_for_build = gluep
+    local self_exe = nil
     if exep ~= nil then
-        if depsp == nil then
-            print("selfhost driver: SELFHOST_DEPS (or argv[6]) is required when SELFHOST_EXE is set")
-            return 1
-        end
         if workdir == nil then
             workdir = outp .. ".work"
         end
@@ -7996,6 +8161,20 @@ function init()
             glue_for_build = workdir .. "/glue.cpp"
         end
         os.execute("mkdir -p " .. shell_quote(workdir))
+        if depsp == nil then
+            self_exe = self_exe_path()
+            if self_exe == nil then
+                print("selfhost driver: cannot resolve /proc/self/exe for embedded sdk")
+                return 1
+            end
+            local sdk_dir = workdir .. "/sdk"
+            depsp = extract_embedded_sdk(self_exe, sdk_dir)
+            if depsp == nil then
+                print("selfhost driver: SELFHOST_DEPS unset and no embedded sdk; pass deps or use embed_sdk.sh")
+                return 1
+            end
+            print("selfhost driver: using embedded sdk from " .. self_exe)
+        end
     end
     if glue_for_build ~= nil then
         if not write_all(glue_for_build, kGlueMain) then
@@ -8007,6 +8186,17 @@ function init()
         if not build_executable(outp, glue_for_build, exep, depsp, workdir) then
             print("selfhost driver: failed to build " .. exep)
             return 1
+        end
+        -- 下一代也必须是单 exe：把本进程的 SDK 载荷传过去。
+        if self_exe == nil then
+            self_exe = self_exe_path()
+        end
+        if self_exe ~= nil and sdk_trailer_info(self_exe) ~= nil then
+            if not propagate_embedded_sdk(self_exe, exep) then
+                print("selfhost driver: built " .. exep .. " but failed to embed sdk trailer")
+                return 1
+            end
+            print("selfhost driver: propagated embedded sdk to " .. exep)
         end
     end
     flua.set_exit(0)

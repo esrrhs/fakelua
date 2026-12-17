@@ -53,6 +53,10 @@ for f in bin/compiler bin/compiler_v1 bin/build-program bin/link-program \
         exit 1
     fi
 done
+if [ "$(tail -c 8 "$PKG_SRC/bin/compiler_v1" 2>/dev/null || true)" != "FLSDK001" ]; then
+    echo "clean_room_check: bin/compiler_v1 missing embedded SDK magic FLSDK001 (run package.sh with embed_sdk.sh)" >&2
+    exit 1
+fi
 
 # 隔离：整包拷入工作区，后续只用副本，工作目录就是隔离区本身。
 # 复用 workdir 时先删旧副本，避免 cp -R 嵌套拷入脏目录跑陈旧产物。
@@ -61,12 +65,24 @@ cp -R "$PKG_SRC" "$WORK/pkg"
 PKG=$WORK/pkg
 cd "$WORK"
 
-echo "clean_room_check: v1 compiles packaged compiler.lua -> C1"
-"$PKG/bin/compiler" "$PKG/selfhost/compiler.lua" "$WORK/c1.c" "$WORK/glue1.cpp"
+echo "clean_room_check: single-exe isolation — only compiler_v1 in empty dir"
+ALONE=$WORK/alone_v1
+rm -rf "$ALONE"
+mkdir -p "$ALONE"
+cp "$PKG/bin/compiler_v1" "$ALONE/compiler_v1"
+chmod +x "$ALONE/compiler_v1"
+# 确认旁边没有 lib/
+if [ -e "$ALONE/lib" ]; then
+    echo "clean_room_check: FAIL: alone dir unexpectedly has lib/" >&2
+    exit 1
+fi
+
+echo "clean_room_check: v1 (alone) compiles packaged compiler.lua -> C1"
+"$ALONE/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1.c" "$WORK/glue1.cpp"
 
 echo "clean_room_check: embedded runtime header equivalence (no SELFHOST_RUNTIME_HDR)"
 env -u SELFHOST_RUNTIME_HDR -u SELFHOST_IN -u SELFHOST_OUT -u SELFHOST_GLUE_OUT -u SELFHOST_EXE -u SELFHOST_DEPS \
-    "$PKG/bin/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1_embedded.c" "$WORK/glue_embedded.cpp"
+    "$ALONE/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1_embedded.c" "$WORK/glue_embedded.cpp"
 cmp "$WORK/c1.c" "$WORK/c1_embedded.c" || {
     echo "clean_room_check: FAIL: embedded-header output differs from file-header output" >&2
     exit 1
@@ -76,12 +92,36 @@ cmp "$WORK/glue1.cpp" "$WORK/glue_embedded.cpp" || {
     exit 1
 }
 
-echo "clean_room_check: linking C1 -> compiler_v2 with packaged deps"
-"$PKG/bin/link-program" "$WORK/c1.c" "$WORK/glue1.cpp" "$WORK/compiler_v2"
+echo "clean_room_check: alone v1 links C1 -> compiler_v2 via embedded SDK (no SELFHOST_DEPS, no package lib/)"
+# argv: in out glue hdr exe  — deps 省略，驱动从自身 FLSDK001 解出
+env -u SELFHOST_DEPS -u SELFHOST_IN -u SELFHOST_OUT -u SELFHOST_GLUE_OUT -u SELFHOST_EXE -u SELFHOST_RUNTIME_HDR \
+    "$ALONE/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1_for_v2.c" "$WORK/glue_for_v2.cpp" "" "$WORK/compiler_v2"
+if [ ! -x "$WORK/compiler_v2" ]; then
+    echo "clean_room_check: FAIL: compiler_v2 not produced by alone v1" >&2
+    exit 1
+fi
+# C1 与驱动为链接而重生成的 C 应一致（同一源）
+cmp "$WORK/c1.c" "$WORK/c1_for_v2.c" || {
+    echo "clean_room_check: FAIL: C1 != C used for linking v2" >&2
+    exit 1
+}
 
-echo "clean_room_check: v2 compiles same source -> C2 (fixed-point check)"
-SELFHOST_RUNTIME_HDR="$PKG/include/c_runtime_cov.h" \
-    "$WORK/compiler_v2" "$PKG/selfhost/compiler.lua" "$WORK/c2.c" "$WORK/glue2.cpp"
+echo "clean_room_check: v2 trailer must carry FLSDK001"
+if [ "$(tail -c 8 "$WORK/compiler_v2")" != "FLSDK001" ]; then
+    echo "clean_room_check: FAIL: compiler_v2 missing embedded SDK magic" >&2
+    exit 1
+fi
+
+echo "clean_room_check: single-exe isolation — only compiler_v2 in empty dir"
+ALONE2=$WORK/alone_v2
+rm -rf "$ALONE2"
+mkdir -p "$ALONE2"
+cp "$WORK/compiler_v2" "$ALONE2/compiler_v2"
+chmod +x "$ALONE2/compiler_v2"
+
+echo "clean_room_check: alone v2 compiles same source -> C2 (fixed-point check)"
+env -u SELFHOST_RUNTIME_HDR -u SELFHOST_DEPS -u SELFHOST_EXE \
+    "$ALONE2/compiler_v2" "$PKG/selfhost/compiler.lua" "$WORK/c2.c" "$WORK/glue2.cpp"
 
 cmp "$WORK/c1.c" "$WORK/c2.c" || {
     echo "clean_room_check: FAIL: C1 != C2 (fixed point broken)" >&2
@@ -134,9 +174,9 @@ function fini()
 end
 LUAEOF
 
-echo "clean_room_check: packaged compiler builds sample program via pure-Lua driver (SELFHOST_EXE)"
-SELFHOST_EXE="$WORK/sample_exe" SELFHOST_DEPS="$PKG/fakelua_aot_deps.txt" \
-    "$PKG/bin/compiler_v1" "$WORK/sample.lua" "$WORK/sample.c"
+echo "clean_room_check: alone v1 builds sample program via embedded SDK (no package deps)"
+env -u SELFHOST_DEPS -u SELFHOST_RUNTIME_HDR \
+    "$ALONE/compiler_v1" "$WORK/sample.lua" "$WORK/sample.c" "$WORK/sample_glue.cpp" "" "$WORK/sample_exe"
 
 set +e
 sample_out=$("$WORK/sample_exe" hello 2>&1)

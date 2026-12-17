@@ -75,10 +75,10 @@ message(STATUS "fakelua native modules: "
     "random=${FAKELUA_WITH_RANDOM} (libevent=${FAKELUA_WITH_LIBEVENT} "
     "openssl=${FAKELUA_WITH_OPENSSL} boost=${FAKELUA_WITH_BOOST})")
 
-# 外部模块动态化：可选模块不再静态编进核心 libfakelua，而是各自编成动态库
-# （libfakelua_<模块>.so/.dylib/.dll，与核心同 ABI），State 构造时由核心里的
-# 加载器 dlopen 并调用注册入口。这样核心（及其自举产物 compiler_v1）完全不
-# 链接 Boost/OpenSSL/libevent 等三方库，外部库的依赖只进对应 .so。
+# 外部模块动态化（默认 ON）：可选模块编成独立 .so/.dylib/.dll，State 构造时 dlopen。
+# 核心 libfakelua / flua / 自举单 exe 只含 minimal 核心，不链 Boost/OpenSSL/libevent 等；
+# 这些外部库及其模块都在对应插件 .so 里，可有可无，不嵌进 exe。
+# 第三方系统 .so（libstdc++/libc 等）也不打进 exe，仍由动态链接器解析。
 # Windows 静态核心做不出"未定义符号由宿主 exe 满足"的插件（无导入库），强制回退静态。
 option(FAKELUA_DYNAMIC_EXTERNAL_MODULES "外部原生模块编为独立动态库，核心运行时动态加载" ON)
 if (FAKELUA_DYNAMIC_EXTERNAL_MODULES AND WIN32 AND NOT FAKELUA_BUILD_SHARED)
@@ -957,16 +957,19 @@ if (NOT FAKELUA_BUILD_SHARED)
         endif ()
         string(APPEND _fl_aot_deps "INCLUDE_DIR=${_fl_inc}\n")
     endforeach ()
-    foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
-        if (FAKELUA_WITH_${_fl_mod})
-            string(APPEND _fl_aot_deps "DEFINE=FAKELUA_WITH_${_fl_mod}=1\n")
+    # 动态模式下外部模块在插件 .so 里，核心 AOT 清单不写 FAKELUA_WITH_*，避免单 exe 误以为静态嵌入。
+    if (NOT FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+        foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
+            if (FAKELUA_WITH_${_fl_mod})
+                string(APPEND _fl_aot_deps "DEFINE=FAKELUA_WITH_${_fl_mod}=1\n")
+            endif ()
+        endforeach ()
+        if (FAKELUA_WITH_LIBEVENT)
+            string(APPEND _fl_aot_deps "DEFINE=FAKELUA_WITH_LIBEVENT=1\n")
         endif ()
-    endforeach ()
-    if (FAKELUA_WITH_LIBEVENT)
-        string(APPEND _fl_aot_deps "DEFINE=FAKELUA_WITH_LIBEVENT=1\n")
-    endif ()
-    if (FAKELUA_WITH_BOOST)
-        string(APPEND _fl_aot_deps "DEFINE=FAKELUA_WITH_BOOST=1\n")
+        if (FAKELUA_WITH_BOOST)
+            string(APPEND _fl_aot_deps "DEFINE=FAKELUA_WITH_BOOST=1\n")
+        endif ()
     endif ()
     foreach (_fl_dep IN LISTS TARGET_LIB)
         if (_fl_dep STREQUAL "Threads::Threads")
@@ -989,8 +992,28 @@ if (NOT FAKELUA_BUILD_SHARED)
                 if (NOT TARGET ${_fl_t})
                     # 非目标条目：纯库名（boost_stacktrace_backtrace 的 backtrace）补 -l，
                     # 绝对路径直写，旗标原样带过；其余（genex 等）跳过。
+                    # OpenSSL/MariaDB 常带出 -lz/-lzstd；优先改用仓库 PIC 静态归档，
+                    # 避免 AOT 依赖系统 libzstd.so（第三方 .so 不打进 exe，也不强求机器上有开发包）。
                     if (_fl_t MATCHES "^/")
-                        string(APPEND _fl_aot_deps "LIBRARY=${_fl_t}\n")
+                        if (TARGET zlibstatic AND _fl_t MATCHES "/libz\\.a$")
+                            string(APPEND _fl_aot_deps "LIBRARY=$<TARGET_FILE:zlibstatic>\n")
+                        elseif (TARGET libzstd_static AND _fl_t MATCHES "/libzstd\\.a$")
+                            string(APPEND _fl_aot_deps "LIBRARY=$<TARGET_FILE:libzstd_static>\n")
+                        else ()
+                            string(APPEND _fl_aot_deps "LIBRARY=${_fl_t}\n")
+                        endif ()
+                    elseif (_fl_t STREQUAL "-lzstd" OR _fl_t STREQUAL "zstd")
+                        if (TARGET libzstd_static)
+                            string(APPEND _fl_aot_deps "LIBRARY=$<TARGET_FILE:libzstd_static>\n")
+                        else ()
+                            string(APPEND _fl_aot_deps "LIBFLAG=-lzstd\n")
+                        endif ()
+                    elseif (_fl_t STREQUAL "-lz" OR _fl_t STREQUAL "z")
+                        if (TARGET zlibstatic)
+                            string(APPEND _fl_aot_deps "LIBRARY=$<TARGET_FILE:zlibstatic>\n")
+                        else ()
+                            string(APPEND _fl_aot_deps "LIBFLAG=-lz\n")
+                        endif ()
                     elseif (_fl_t MATCHES "^-")
                         string(APPEND _fl_aot_deps "LIBFLAG=${_fl_t}\n")
                     elseif (_fl_t MATCHES "^[A-Za-z0-9_.-]+$")

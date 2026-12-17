@@ -43,6 +43,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -295,6 +296,106 @@ bool AotLoadDeps(const std::filesystem::path &path, AotDeps &out) {
     return !out.libraries.empty();
 }
 
+std::filesystem::path AotSelfExePath() {
+#if defined(__linux__)
+    std::error_code ec;
+    auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec) return p;
+#endif
+    return {};
+}
+
+bool AotSdkTrailerInfo(const std::filesystem::path &exe, uint64_t &payload_size, uint64_t &payload_off) {
+    std::ifstream ifs(exe, std::ios::binary);
+    if (!ifs) return false;
+    ifs.seekg(0, std::ios::end);
+    const auto sz = static_cast<uint64_t>(ifs.tellg());
+    if (sz < 16) return false;
+    char magic[8];
+    ifs.seekg(static_cast<std::streamoff>(sz - 8));
+    ifs.read(magic, 8);
+    if (!ifs || std::string(magic, 8) != "FLSDK001") return false;
+    char size_bytes[8];
+    ifs.seekg(static_cast<std::streamoff>(sz - 16));
+    ifs.read(size_bytes, 8);
+    if (!ifs) return false;
+    uint64_t n = 0;
+    uint64_t basev = 1;
+    for (int i = 0; i < 8; ++i) {
+        n += static_cast<unsigned char>(size_bytes[i]) * basev;
+        basev *= 256;
+    }
+    if (n == 0 || n + 16 > sz) return false;
+    payload_size = n;
+    payload_off = sz - 16 - n;
+    return true;
+}
+
+bool AotExtractEmbeddedSdk(const std::filesystem::path &exe, const std::filesystem::path &dest_dir, std::filesystem::path &deps_out) {
+    uint64_t payload_size = 0, payload_off = 0;
+    if (!AotSdkTrailerInfo(exe, payload_size, payload_off)) {
+        std::fprintf(stderr, "flua --aot: no embedded FLSDK001 sdk in %s\n", exe.string().c_str());
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dest_dir, ec);
+    if (ec) return false;
+    const auto tar_path = dest_dir / ".sdk.tar";
+    {
+        std::ostringstream cmd;
+        cmd << "dd if=" << AotQuote(exe.string()) << " of=" << AotQuote(tar_path.string())
+            << " bs=1M iflag=skip_bytes,count_bytes skip=" << payload_off
+            << " count=" << payload_size << " status=none";
+        if (!AotRunCmd(cmd.str())) return false;
+    }
+    if (!AotRunCmd("tar -xf " + AotQuote(tar_path.string()) + " -C " + AotQuote(dest_dir.string()))) return false;
+    std::filesystem::remove(tar_path, ec);
+    deps_out = dest_dir / "fakelua_aot_deps.txt";
+    if (!std::filesystem::is_regular_file(deps_out)) {
+        std::fprintf(stderr, "flua --aot: extracted sdk missing fakelua_aot_deps.txt\n");
+        return false;
+    }
+    return true;
+}
+
+bool AotPropagateEmbeddedSdk(const std::filesystem::path &src_exe, const std::filesystem::path &dst_exe) {
+    uint64_t payload_size = 0, payload_off = 0;
+    if (!AotSdkTrailerInfo(src_exe, payload_size, payload_off)) {
+        std::fprintf(stderr, "flua --aot: cannot propagate sdk; source has no FLSDK001: %s\n", src_exe.string().c_str());
+        return false;
+    }
+    uint64_t dst_ps = 0, dst_po = 0;
+    if (AotSdkTrailerInfo(dst_exe, dst_ps, dst_po)) {
+        const auto strip = dst_exe.string() + ".strip";
+        if (!AotRunCmd("head -c " + std::to_string(dst_po) + " " + AotQuote(dst_exe.string()) + " > " + AotQuote(strip))) return false;
+        std::error_code ec;
+        std::filesystem::rename(strip, dst_exe, ec);
+        if (ec) return false;
+        std::filesystem::permissions(dst_exe,
+            std::filesystem::perms::owner_all | std::filesystem::perms::group_read | std::filesystem::perms::group_exec |
+                std::filesystem::perms::others_read | std::filesystem::perms::others_exec,
+            ec);
+    }
+    {
+        std::ostringstream cmd;
+        cmd << "dd if=" << AotQuote(src_exe.string()) << " of=" << AotQuote(dst_exe.string())
+            << " bs=1M iflag=skip_bytes,count_bytes oflag=append conv=notrunc skip=" << payload_off
+            << " count=" << (payload_size + 16) << " status=none";
+        if (!AotRunCmd(cmd.str())) return false;
+    }
+    return true;
+}
+
+void AotResolveDepsPaths(AotDeps &deps, const std::filesystem::path &root) {
+    auto resolve = [&](std::string &p) {
+        if (p.empty()) return;
+        if (p.front() == '/') return;
+        p = (root / p).string();
+    };
+    for (auto &d : deps.include_dirs) resolve(d);
+    for (auto &l : deps.libraries) resolve(l);
+}
+
 // AOT 胶水：生成的程序翻译单元之外的主函数。它经手清单注册函数、跑
 // __fakelua_init，再按 package "main" 的 init/update/fini 生命周期执行。
 // update/fini 缺席时跳过（一次性编译器类程序在 init 里返回即可）。
@@ -423,14 +524,33 @@ int RunAot(State *s, const std::string &out_path, const std::vector<std::string>
         return 1;
     }
     const auto exe_dir = AotExeDir();
-    const auto deps_path = exe_dir / "fakelua_aot_deps.txt";
+    const auto self_exe = AotSelfExePath();
     AotDeps deps;
-    if (exe_dir.empty() || !AotLoadDeps(deps_path, deps)) {
-        std::fprintf(stderr,
-                     "flua --aot: link deps not found at %s\n"
-                     "  AOT needs a static build (cmake -DFAKELUA_BUILD_SHARED=OFF); the deps file is generated next to flua.\n",
-                     deps_path.string().c_str());
-        return 1;
+    std::filesystem::path deps_root;
+    std::filesystem::path sdk_extract;
+    bool used_embedded_sdk = false;
+    {
+        const auto beside = exe_dir / "fakelua_aot_deps.txt";
+        if (!exe_dir.empty() && AotLoadDeps(beside, deps)) {
+            deps_root = exe_dir;
+        } else {
+            if (self_exe.empty()) {
+                std::fprintf(stderr, "flua --aot: cannot resolve self exe for embedded sdk\n");
+                return 1;
+            }
+            const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+            sdk_extract = std::filesystem::temp_directory_path() / ("fakelua_sdk_" + std::to_string(stamp));
+            std::filesystem::path deps_path;
+            if (!AotExtractEmbeddedSdk(self_exe, sdk_extract, deps_path) || !AotLoadDeps(deps_path, deps)) {
+                std::fprintf(stderr,
+                             "flua --aot: link deps not beside flua and no usable FLSDK001 trailer\n"
+                             "  AOT needs a static build, or a flua with embedded link SDK (package.sh).\n");
+                return 1;
+            }
+            deps_root = sdk_extract;
+            used_embedded_sdk = true;
+        }
+        AotResolveDepsPaths(deps, deps_root);
     }
     CompileConfig cfg = cfg_base;
     cfg.record_c_code = true;
@@ -512,6 +632,17 @@ int RunAot(State *s, const std::string &out_path, const std::vector<std::string>
         if (!AotRunCmd(cmd)) return fail_keep();
     }
     std::filesystem::remove_all(work, ec);
+    if (!self_exe.empty()) {
+        uint64_t ps = 0, po = 0;
+        if (AotSdkTrailerInfo(self_exe, ps, po)) {
+            if (!AotPropagateEmbeddedSdk(self_exe, out_path)) {
+                std::fprintf(stderr, "flua --aot: wrote %s but failed to propagate embedded sdk\n", out_path.c_str());
+                if (used_embedded_sdk && !sdk_extract.empty()) std::filesystem::remove_all(sdk_extract, ec);
+                return 1;
+            }
+        }
+    }
+    if (used_embedded_sdk && !sdk_extract.empty()) std::filesystem::remove_all(sdk_extract, ec);
     std::fprintf(stderr, "flua --aot: wrote %s\n", out_path.c_str());
     return 0;
 }

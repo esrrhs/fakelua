@@ -443,8 +443,8 @@ struct StateConfig {
     // 本 State 的最低日志级别。常驻服务建议调到 Warn 以上，否则每次编译都会打 INFO 日志。
     LogLevel log_level = LogLevel::Info;
 
-    // 外部模块动态库的搜索目录（构建启用动态外部模块时生效）：按此顺序查找
-    // libfakelua_<模块>.so/.dylib/.dll，之后依次尝试环境变量 FAKELUA_MODULE_PATH
+    // 外部模块动态库的搜索目录（默认动态模式：Boost/libevent 等模块在 libfakelua_*.so 里）：
+    // 按此顺序查找 libfakelua_<模块>.so/.dylib/.dll，之后依次尝试环境变量 FAKELUA_MODULE_PATH
     // （分隔符 ':'，Windows ';'）、可执行文件所在目录及其 lib/ 与 ../lib 子目录。
     std::vector<std::string> external_module_dirs;
     // 只加载名单内模块（空 = 加载全部已启用的外部模块），元素为模块名如 "json"。

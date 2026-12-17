@@ -275,7 +275,20 @@ if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
         endif ()
         # http/net 调用 crypto / serialize；用 DT_NEEDED 保证加载 net 时带上它们。
         if (_fl_plug_group STREQUAL "net")
-            set_property(TARGET fakelua_net APPEND PROPERTY BUILD_RPATH "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
+            # 用 $ORIGIN / @loader_path：net 优先从自身所在目录找同组的 crypto / serialize，
+            # 不把构建目录的绝对路径写进发行的 .so。
+            if (APPLE)
+                set(_fl_net_origin "@loader_path")
+            else ()
+                set(_fl_net_origin "$ORIGIN")
+            endif ()
+            # CMake 会把被链接 .so 所在的构建目录追加进 BUILD_RPATH；跳过自动 RPATH，
+            # 只显式写入 $ORIGIN。
+            set_target_properties(fakelua_net PROPERTIES
+                SKIP_BUILD_RPATH TRUE
+                BUILD_RPATH ""
+                INSTALL_RPATH "${_fl_net_origin}")
+            target_link_options(fakelua_net PRIVATE "-Wl,-rpath,${_fl_net_origin}")
             foreach (_fl_net_dep crypto serialize)
                 if (TARGET fakelua_${_fl_net_dep})
                     add_dependencies(fakelua_net fakelua_${_fl_net_dep})

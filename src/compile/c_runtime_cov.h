@@ -1,4 +1,6 @@
+#ifndef __TINYC__
 #include <math.h>
+#endif
 
 // 运行期报错定位槽。字段顺序与类型必须和 state/state.h 的 fakelua::LuaLoc 一致：
 // 生成的代码直接按这个布局读写 State 上的实例。
