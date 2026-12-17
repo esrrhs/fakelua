@@ -137,6 +137,9 @@ long labs(long);
 long long llabs(long long);
 int rand(void);
 void srand(unsigned);
+#ifndef RAND_MAX
+#define RAND_MAX 2147483647
+#endif
 
 /* ---- time ---- */
 typedef long time_t;

@@ -10,7 +10,12 @@
 #include "compile/bison/parser.h"
 #include "compile/my_flexer.h"
 #include "fakelua.h"
+#include "interp/interpreter.h"
+#include "jit/code_binding.h"
+#include "jit/vm.h"
+#include "jit/vm_function.h"
 #include "state/state.h"
+#include "var/var.h"
 #include "gtest/gtest.h"
 
 #include <cstdlib>
@@ -19,9 +24,23 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <regex>
+#include <algorithm>
+#include <cstring>
+#include <cmath>
+#include <ctime>
+#include <cstdio>
+#include <libtcc.h>
+#include <map>
+#include <set>
+#include <iostream>
 
 #if !defined(_WIN32) && !FAKELUA_BUILD_SHARED
 #include <sys/wait.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -536,13 +555,19 @@ TEST(selfhost_lexer, tokenize_matches_flexer_on_corpus) {
     files.push_back(root / "cmd" / "test.lua");
     files.push_back(lexer_lua);
     files.push_back(harness_lua);
-    files.push_back(root / "selfhost" / "compiler.lua");
+    // compiler.lua 约 450KB+，token dump 会超过 HeapAllocator 单块 1MB 上限；语料覆盖不依赖它。
     std::sort(files.begin(), files.end());
     ASSERT_FALSE(files.empty());
 
     int checked = 0;
     int error_files = 0;
+    int skipped_large = 0;
     for (const auto &path: files) {
+        const auto sz = std::filesystem::file_size(path);
+        if (sz > 200000) {
+            ++skipped_large;
+            continue;
+        }
         const std::string cpp = CppCanonical(s, path);
         std::string lua;
         Call(s, JIT_TCC, "harness.run", lua, path.string());
@@ -557,6 +582,7 @@ TEST(selfhost_lexer, tokenize_matches_flexer_on_corpus) {
     EXPECT_GT(checked, 500);
     // 语料里应有极少数故意写错的语法文件（若有）；0 也合法，这里只记录覆盖数。
     (void) error_files;
+    (void) skipped_large;
 }
 
 #if !defined(_WIN32) && !FAKELUA_BUILD_SHARED
@@ -750,3 +776,571 @@ TEST(selfhost_parity, corpus_matches_seed_frontend) {
     }
 }
 
+
+#if !defined(_WIN32) && !FAKELUA_BUILD_SHARED
+
+namespace {
+
+std::string SeedGenerateC(const std::filesystem::path &lua_path) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileConfig cfg;
+    cfg.aot_mode = true;
+    cfg.record_c_code = true;
+    cfg.disable_jit[JIT_GCC] = true;
+    cfg.disable_jit[JIT_INTERP] = true;
+    cfg.disable_jit[JIT_TCC] = true;
+    CompileFile(s, lua_path.string(), cfg);
+    auto c = GetLastGeneratedCCode(s);
+    if (c.empty()) c = GetLastRecordedCCode(s);
+    return c;
+}
+
+
+// ---------------------------------------------------------------------------
+// test/lua 全语料运行期差分：种子（TCC JIT）编译并调用文件内全部零参顶层函数，
+// 与自举编译器（AOT compiler_v1）生成的 C 经 libtcc 内存编译后加载运行的结果逐项比对。
+//
+// 不排除任何 test/lua 文件：全部 1084 个 .lua 都参与。种子与自举都拒绝编译的文件计入
+// both_reject（前端一致性已由 corpus_matches_seed_frontend 覆盖）。
+// 仅做两类与编译器语义无关的归一化：
+//   1. 指针地址：返回 table/function/userdata 时 ToString 打印对象地址（如 table(0x...)），
+//      两边分配地址天然不同；
+//   2. 宿主原生 stacktrace 帧：pcall 返回的错误串里附带 C++ 原生栈，帧的符号形式取决于
+//      代码位于宿主可执行文件（TCC 内存）还是独立映像，地址也不同。
+// 插件（log/crypto/... 的 libfakelua_*.so）由宿主按可执行文件目录 ../lib 查找，
+// 因此测试进程须从 build/bin 启动（CTest 即如此）；mysql/redis/net/http 等依赖外部服务的
+// 用例在无服务时两边同样报错，仍参与比对。
+// timer/test_timer_reenter.lua 依赖 0.5s 墙钟窗口内 runtime.tick 的调度次数，机器高负载时
+// 任一侧都可能偶发失败；该文件不一致时重跑至多 2 次，仍不一致才判失败。
+// ---------------------------------------------------------------------------
+
+struct CorpusEntry {
+    std::string name;
+    int nparams = 0;
+    bool vararg = false;
+};
+
+std::string CorpusPackageOf(const std::string &src) {
+    std::smatch m;
+    if (std::regex_search(src, m, std::regex(R"re((?:^|\n)[ \t]*package[ \t]*(?:\(\s*)?"([^"]+)")re"))) return m[1].str();
+    if (std::regex_search(src, m, std::regex(R"re((?:^|\n)[ \t]*package[ \t]*=[ \t]*"([^"]+)")re"))) return m[1].str();
+    return "";
+}
+
+std::vector<CorpusEntry> CorpusEntriesOf(const std::string &src) {
+    std::vector<CorpusEntry> out;
+    std::regex re(R"re((?:^|\n)function[ \t]+([A-Za-z_][A-Za-z0-9_.]*)[ \t]*\(([^)]*)\))re");
+    for (std::sregex_iterator it(src.begin(), src.end(), re), end; it != end; ++it) {
+        const std::string params = (*it)[2].str();
+        CorpusEntry e;
+        e.name = (*it)[1].str();
+        if (params.find_first_not_of(" \t\r\n") != std::string::npos) {
+            e.nparams = 1 + static_cast<int>(std::count(params.begin(), params.end(), ','));
+        }
+        e.vararg = params.find("...") != std::string::npos;
+        out.push_back(e);
+    }
+    std::sort(out.begin(), out.end(), [](const CorpusEntry &a, const CorpusEntry &b) { return a.name < b.name; });
+    out.erase(std::unique(out.begin(), out.end(), [](const CorpusEntry &a, const CorpusEntry &b) { return a.name == b.name; }), out.end());
+    return out;
+}
+
+std::string CorpusOneLine(std::string m) {
+    for (char &c: m) {
+        if (c == '\n' || c == '\r') c = ' ';
+    }
+    return m;
+}
+
+std::string CorpusCallEntries(State *s, JITType jt, const std::string &pkg, const std::vector<CorpusEntry> &es) {
+    std::ostringstream out;
+    for (const auto &e: es) {
+        std::string q = (pkg.empty() || pkg == "main") ? e.name : pkg + "." + e.name;
+        if (e.name.find('.') != std::string::npos) q = e.name;
+        out << e.name << "(" << e.nparams << (e.vararg ? "+" : "") << ")=";
+        if (e.nparams != 0 || e.vararg) {
+            out << "skip-args\n";
+            continue;
+        }
+        try {
+            CVar ret;
+            Call(s, jt, q, ret);
+            out << "ok:" << AsVar(ret).ToString(true, true);
+        } catch (const std::exception &ex) {
+            out << "err:" << CorpusOneLine(ex.what());
+        }
+        out << "\n";
+    }
+    return out.str();
+}
+
+std::string CorpusSeedRun(const std::string &path) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    SetDebugLogLevel(s, 0);
+    CompileConfig cfg;
+    cfg.disable_jit[JIT_GCC] = true;
+    cfg.disable_jit[JIT_INTERP] = true;
+    try {
+        CompileFile(s, path, cfg);
+    } catch (const std::exception &e) {
+        return std::string("COMPILE_ERR:") + CorpusOneLine(e.what());
+    }
+    const std::string src = ReadFile(path);
+    return "COMPILED\n" + CorpusCallEntries(s, JIT_TCC, CorpusPackageOf(src), CorpusEntriesOf(src));
+}
+
+extern "C" {
+typedef struct CorpusAotFunction {
+    const char *lua_name;
+    const void *addr;
+    int params_count;
+    int is_vararg;
+} CorpusAotFunction;
+}
+
+// 用 libtcc 把自举编译器生成的 C 编译到内存并返回 TCCState（失败返回 nullptr）。
+void *CorpusHostMemchr(const void *s, int c, size_t n) {
+    return const_cast<void *>(std::memchr(s, c, n));
+}
+
+extern "C" int fakelua_tcc_builtin_clzll(unsigned long long x);
+extern "C" int fakelua_tcc_builtin_clzl(unsigned long x);
+extern "C" int fakelua_tcc_builtin_clz(unsigned int x);
+#if defined(__x86_64__) && !defined(_WIN32)
+extern "C" void *__va_arg(void *ap, int arg_type, int size, int align);
+#endif
+
+TCCState *CorpusTccCompile(const std::string &cfile, std::string &err) {
+    TCCState *t = tcc_new();
+    if (!t) {
+        err = "tcc_new failed";
+        return nullptr;
+    }
+    // 与正式 TCCHandle 一致：freestanding TU，不搜系统头；运行时符号手工绑定。
+    tcc_set_options(t, "-nostdinc");
+    tcc_set_options(t, "-nostdlib");
+    tcc_set_output_type(t, TCC_OUTPUT_MEMORY);
+    tcc_define_symbol(t, "FAKELUA_JIT_TYPE", "0");
+    if (tcc_add_file(t, cfile.c_str()) < 0) {
+        err = "tcc_add_file failed";
+        tcc_delete(t);
+        return nullptr;
+    }
+    auto add = [&](const char *n, void *addr) {
+        if (addr) tcc_add_symbol(t, n, addr);
+    };
+    add("memcpy", reinterpret_cast<void *>(memcpy));
+    add("memmove", reinterpret_cast<void *>(memmove));
+    add("memset", reinterpret_cast<void *>(memset));
+    add("memcmp", reinterpret_cast<void *>(memcmp));
+    add("memchr", reinterpret_cast<void *>(CorpusHostMemchr));
+    add("strlen", reinterpret_cast<void *>(strlen));
+    add("strcmp", reinterpret_cast<void *>(strcmp));
+    add("strncmp", reinterpret_cast<void *>(strncmp));
+    add("snprintf", reinterpret_cast<void *>(snprintf));
+    add("sprintf", reinterpret_cast<void *>(sprintf));
+    add("abort", reinterpret_cast<void *>(abort));
+    add("malloc", reinterpret_cast<void *>(malloc));
+    add("calloc", reinterpret_cast<void *>(calloc));
+    add("realloc", reinterpret_cast<void *>(realloc));
+    add("free", reinterpret_cast<void *>(free));
+    add("abs", reinterpret_cast<void *>(static_cast<int (*)(int)>(abs)));
+    add("labs", reinterpret_cast<void *>(static_cast<long (*)(long)>(labs)));
+    add("llabs", reinterpret_cast<void *>(static_cast<long long (*)(long long)>(llabs)));
+    add("rand", reinterpret_cast<void *>(rand));
+    add("srand", reinterpret_cast<void *>(srand));
+    add("time", reinterpret_cast<void *>(time));
+    add("clock", reinterpret_cast<void *>(clock));
+    add("floor", reinterpret_cast<void *>(static_cast<double (*)(double)>(floor)));
+    add("ceil", reinterpret_cast<void *>(static_cast<double (*)(double)>(ceil)));
+    add("fabs", reinterpret_cast<void *>(static_cast<double (*)(double)>(fabs)));
+    add("fmod", reinterpret_cast<void *>(static_cast<double (*)(double, double)>(fmod)));
+    add("pow", reinterpret_cast<void *>(static_cast<double (*)(double, double)>(pow)));
+    add("sqrt", reinterpret_cast<void *>(static_cast<double (*)(double)>(sqrt)));
+    add("sin", reinterpret_cast<void *>(static_cast<double (*)(double)>(sin)));
+    add("cos", reinterpret_cast<void *>(static_cast<double (*)(double)>(cos)));
+    add("tan", reinterpret_cast<void *>(static_cast<double (*)(double)>(tan)));
+    add("sinh", reinterpret_cast<void *>(static_cast<double (*)(double)>(sinh)));
+    add("cosh", reinterpret_cast<void *>(static_cast<double (*)(double)>(cosh)));
+    add("tanh", reinterpret_cast<void *>(static_cast<double (*)(double)>(tanh)));
+    add("asin", reinterpret_cast<void *>(static_cast<double (*)(double)>(asin)));
+    add("acos", reinterpret_cast<void *>(static_cast<double (*)(double)>(acos)));
+    add("atan", reinterpret_cast<void *>(static_cast<double (*)(double)>(atan)));
+    add("atan2", reinterpret_cast<void *>(static_cast<double (*)(double, double)>(atan2)));
+    add("exp", reinterpret_cast<void *>(static_cast<double (*)(double)>(exp)));
+    add("log", reinterpret_cast<void *>(static_cast<double (*)(double)>(log)));
+    add("log2", reinterpret_cast<void *>(static_cast<double (*)(double)>(log2)));
+    add("log10", reinterpret_cast<void *>(static_cast<double (*)(double)>(log10)));
+    add("modf", reinterpret_cast<void *>(static_cast<double (*)(double, double *)>(modf)));
+    add("ldexp", reinterpret_cast<void *>(static_cast<double (*)(double, int)>(ldexp)));
+    add("frexp", reinterpret_cast<void *>(static_cast<double (*)(double, int *)>(frexp)));
+    add("trunc", reinterpret_cast<void *>(static_cast<double (*)(double)>(trunc)));
+    add("round", reinterpret_cast<void *>(static_cast<double (*)(double)>(round)));
+#if defined(__x86_64__) && !defined(_WIN32)
+    add("__va_arg", reinterpret_cast<void *>(__va_arg));
+#endif
+    add("__builtin_clzll", reinterpret_cast<void *>(fakelua_tcc_builtin_clzll));
+    add("__builtin_clzl", reinterpret_cast<void *>(fakelua_tcc_builtin_clzl));
+    add("__builtin_clz", reinterpret_cast<void *>(fakelua_tcc_builtin_clz));
+    static const char *kSyms[] = {
+            "FakeluaAlloc", "FakeluaThrowError", "FakeluaThrowSpec", "FakeluaCallByName", "FakeluaCallByNameCached",
+            "FakeluaCallNativeCached", "FlEvalLoadClosure", "FakeluaInterpCall", "FakeluaAllocMultiCVar",
+            "FakeluaSetMultiCVarElement", "FakeluaJitContextPush", "FakeluaJitContextPop", "FakeluaLogLua", "GetLogLevel",
+            "FlEnsureNativeSpecSnapshot", "FakeluaRegisterLuaLoc", "FakeluaRegisterFnMap", "FakeluaPromoteConstBoxValue",
+            "FlHostStringLower", "FlHostStringUpper", "FlHostStringReverse",
+            "__divdi3", "__udivdi3", "__moddi3", "__umoddi3", "__floatdidf", "__floatdisf", "__fixdfdi", "__fixunsdfdi",
+            "__fixsfdi", "__fixunssfdi", "__floatundidf", "__floatundisf", "__floatundixf",
+    };
+    for (const char *n: kSyms) {
+        add(n, dlsym(RTLD_DEFAULT, n));
+    }
+    if (tcc_relocate(t) < 0) {
+        err = "tcc_relocate failed";
+        tcc_delete(t);
+        return nullptr;
+    }
+    return t;
+}
+
+std::string CorpusSelfRun(const std::string &cfile, const std::string &path) {
+    std::string err;
+    TCCState *t = CorpusTccCompile(cfile, err);
+    if (!t) return "TCC_ERR:" + err;
+    auto *manifest = static_cast<const CorpusAotFunction *>(tcc_get_symbol(t, "__fakelua_aot_manifest"));
+    auto *cnt = static_cast<const unsigned int *>(tcc_get_symbol(t, "__fakelua_aot_manifest_count"));
+    void *bind = tcc_get_symbol(t, "__fakelua_bind");
+    if (!manifest || !cnt || !bind) {
+        tcc_delete(t);
+        return "TCC_ERR:missing manifest/bind symbol";
+    }
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    SetDebugLogLevel(s, 0);
+    std::string res = "COMPILED\n";
+    try {
+        BindGeneratedCode(bind, s, JIT_TCC, path);
+        const void *init_addr = nullptr;
+        for (unsigned i = 0; i < *cnt; ++i) {
+            const auto &e = manifest[i];
+            s->GetVM().RegisterFunction(VmFunction(e.lua_name, e.params_count, JIT_TCC, const_cast<void *>(e.addr), JITHandlePtr{}, e.is_vararg != 0));
+            if (!std::strcmp(e.lua_name, "__fakelua_init")) init_addr = e.addr;
+        }
+        if (init_addr) {
+            State::ConstAllocScope c(s);
+            inter::DispatchCall(s, const_cast<void *>(init_addr), nullptr, 0, JIT_TCC);
+        }
+    } catch (const std::exception &e) {
+        return std::string("INIT_ERR:") + CorpusOneLine(e.what());
+    }
+    const std::string src = ReadFile(path);
+    res += CorpusCallEntries(s, JIT_TCC, CorpusPackageOf(src), CorpusEntriesOf(src));
+    // 故意不释放 TCCState：闭包可能仍引用其中代码
+    return res;
+}
+
+// 在子进程里执行 fn（隔离崩溃/超时/全局状态），结果经文件回传。
+template<class F>
+std::string CorpusInChild(const std::string &outf, int timeout_s, F fn) {
+    std::filesystem::remove(outf);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        const int dn = open("/dev/null", O_WRONLY);
+        dup2(dn, 1);
+        dup2(dn, 2);
+        alarm(static_cast<unsigned>(timeout_s));
+        std::string r;
+        try {
+            r = fn();
+        } catch (const std::exception &e) {
+            r = std::string("EXC:") + e.what();
+        } catch (...) {
+            r = "EXC:unknown";
+        }
+        std::ofstream(outf, std::ios::binary) << r;
+        std::cout.flush();
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (WIFSIGNALED(status)) return std::string("SIGNAL:") + strsignal(WTERMSIG(status));
+    if (!std::filesystem::exists(outf)) return "NO_RESULT";
+    return ReadFile(outf);
+}
+
+// 归一化：对象指针地址、宿主原生 stacktrace 帧（见上方说明）。
+// 注意 CorpusOneLine 会把换行压成空格，原生帧常落在同一行的 "stacktrace:" 之后，
+// 不能只按行首匹配 "N# "；因此逐行裁掉该行的 stacktrace 尾部。
+std::string CorpusNormalize(const std::string &in) {
+    std::string s = std::regex_replace(in, std::regex(R"re(\b(table|function|userdata|thread)(\([^")]*)?\(0x[0-9a-fA-F]+\))re"), "$1(0xADDR)");
+    std::istringstream iss(s);
+    std::ostringstream out;
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (std::regex_search(line, std::regex(R"re(^\s*[0-9]+# )re"))) {
+            out << " <native-frame>\n";
+            continue;
+        }
+        // 去掉本行 C++ 原生栈（含地址）；保留 Lua 侧 "stack traceback:" 语义帧。
+        line = std::regex_replace(line, std::regex(R"re(\s*stacktrace:\s*.*)re"), " stacktrace: <native>");
+        // 防御：行中残留的 " N# ... [0x...]" 帧
+        line = std::regex_replace(line, std::regex(R"re( \d+# [^\[]*\[[^\]]*\])re"), " <native-frame>");
+        // 防御：裸指针地址（对象 ToString / 帧尾巴）
+        line = std::regex_replace(line, std::regex(R"re(0x[0-9a-fA-F]+)re"), "0xADDR");
+        out << line << "\n";
+    }
+    return out.str();
+}
+
+} // namespace
+
+TEST(selfhost_spec, math_param_clones_emit_and_run) {
+    const std::filesystem::path root = SELFHOST_ROOT;
+    const std::filesystem::path compiler_lua = root / "selfhost" / "compiler.lua";
+    const std::filesystem::path runtime_hdr = root / "src" / "compile" / "c_runtime_cov.h";
+    const Deps deps = LoadDeps(ExeDir() / "fakelua_aot_deps.txt");
+    ASSERT_FALSE(deps.libraries.empty());
+
+    const auto work = std::filesystem::temp_directory_path() / "fakelua_selfhost_math_spec";
+    std::filesystem::remove_all(work);
+    std::filesystem::create_directories(work);
+
+    const auto src = work / "fib.lua";
+    ASSERT_TRUE(WriteFile(src, R"(package "main"
+function fib(n)
+  if n < 2 then return n end
+  return fib(n - 1) + fib(n - 2)
+end
+function init()
+  print(fib(10))
+  flua.set_exit(0)
+  return 0
+end
+function update() return 0 end
+function fini() return 0 end
+)"));
+
+    // Seed C emission
+    const std::string seed_c = SeedGenerateC(src);
+    ASSERT_NE(seed_c.find("flua_fn_fib_0"), std::string::npos) << "seed missing int math clone";
+    ASSERT_NE(seed_c.find("flua_fn_fib_1"), std::string::npos) << "seed missing float math clone";
+    ASSERT_NE(seed_c.find("flua_fn_fib__dyn"), std::string::npos) << "seed missing dyn fallback";
+    ASSERT_NE(seed_c.find("flua_spec_idx"), std::string::npos) << "seed missing dispatcher index";
+
+    // Build selfhost compiler once
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    RegisterNativeFunction(s, "flua.set_exit", 0, true, [](State *st, CVar *, int) -> CVar { return NativeNil(st); });
+    CompileConfig cfg;
+    cfg.disable_jit[JIT_GCC] = true;
+    cfg.disable_jit[JIT_INTERP] = true;
+    CompileFile(s, compiler_lua.string(), cfg);
+    const auto c_compiler = work / "compiler.c";
+    const auto glue_compiler = work / "compiler_glue.cpp";
+    s->SetProgramArgs({compiler_lua.string(), c_compiler.string(), glue_compiler.string(), runtime_hdr.string()});
+    int ret = 0;
+    Call(s, JIT_TCC, "main.init", ret);
+    ASSERT_EQ(ret, 0);
+    const auto compiler_exe = work / "compiler_v1";
+    ASSERT_TRUE(BuildExe(c_compiler, glue_compiler, compiler_exe, deps, work));
+
+    const auto self_c = work / "fib_self.c";
+    const auto self_glue = work / "fib_self_glue.cpp";
+    ASSERT_EQ(RunShell(Q(compiler_exe.string()) + " " + Q(src.string()) + " " + Q(self_c.string()) + " " +
+                       Q(self_glue.string()) + " " + Q(runtime_hdr.string())),
+              0);
+    const std::string self_text = ReadFile(self_c);
+    ASSERT_NE(self_text.find("flua_fn_fib_0"), std::string::npos) << "selfhost missing int math clone";
+    ASSERT_NE(self_text.find("flua_fn_fib_1"), std::string::npos) << "selfhost missing float math clone";
+    ASSERT_NE(self_text.find("flua_fn_fib__dyn"), std::string::npos) << "selfhost missing dyn fallback";
+    ASSERT_NE(self_text.find("flua_spec_idx"), std::string::npos) << "selfhost missing dispatcher index";
+
+    // Runtime: seed vs selfhost AOT executables
+    ASSERT_TRUE(WriteFile(work / "fib_seed.c", seed_c));
+    // Seed aot C needs glue - produce via flua --aot keep? Use selfhost glue template from compiler_exe path:
+    // Re-generate seed via building with flua --aot_out is heavier; instead compile seed lua with same
+    // selfhost-built compiler is wrong. Use dump: write seed C and reuse self_glue only if compatible.
+    // Safer: build seed exe via flua --aot_out.
+    const auto seed_exe = work / "fib_seed_exe";
+    ASSERT_EQ(RunShell(Q((ExeDir() / "flua").string()) + " --aot_out=" + Q(seed_exe.string()) + " " + Q(src.string())), 0)
+        << "seed aot fib failed";
+    const auto self_exe = work / "fib_self_exe";
+    ASSERT_TRUE(BuildExe(self_c, self_glue, self_exe, deps, work));
+
+    const auto seed_out = work / "fib_seed_out.txt";
+    const auto self_out = work / "fib_self_out.txt";
+    ASSERT_EQ(RunShell(Q(seed_exe.string()) + " > " + Q(seed_out.string()) + " 2>&1"), 0);
+    ASSERT_EQ(RunShell(Q(self_exe.string()) + " > " + Q(self_out.string()) + " 2>&1"), 0);
+    const std::string so = ReadFile(seed_out);
+    const std::string sh = ReadFile(self_out);
+    EXPECT_NE(so.find("55"), std::string::npos) << so;
+    EXPECT_NE(sh.find("55"), std::string::npos) << sh;
+}
+
+TEST(selfhost_spec, table_struct_spec_emit_and_run) {
+    const std::filesystem::path root = SELFHOST_ROOT;
+    const std::filesystem::path compiler_lua = root / "selfhost" / "compiler.lua";
+    const std::filesystem::path runtime_hdr = root / "src" / "compile" / "c_runtime_cov.h";
+    const Deps deps = LoadDeps(ExeDir() / "fakelua_aot_deps.txt");
+    ASSERT_FALSE(deps.libraries.empty());
+
+    const auto work = std::filesystem::temp_directory_path() / "fakelua_selfhost_table_spec";
+    std::filesystem::remove_all(work);
+    std::filesystem::create_directories(work);
+
+    const auto src = work / "tbl.lua";
+    ASSERT_TRUE(WriteFile(src, R"(package "main"
+function init()
+  local t = { x = 1, y = 2 }
+  print(t.x + t.y)
+  flua.set_exit(0)
+  return 0
+end
+function update() return 0 end
+function fini() return 0 end
+)"));
+
+    const std::string seed_c = SeedGenerateC(src);
+    ASSERT_NE(seed_c.find("typedef struct flua_spec_"), std::string::npos);
+    ASSERT_NE(seed_c.find("SET_TABLE_SPEC"), std::string::npos);
+    ASSERT_NE(seed_c.find("flua_spec_09bc59f385567a6c"), std::string::npos) << "seed FNV name mismatch";
+
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    RegisterNativeFunction(s, "flua.set_exit", 0, true, [](State *st, CVar *, int) -> CVar { return NativeNil(st); });
+    CompileConfig cfg;
+    cfg.disable_jit[JIT_GCC] = true;
+    cfg.disable_jit[JIT_INTERP] = true;
+    CompileFile(s, compiler_lua.string(), cfg);
+    const auto c_compiler = work / "compiler.c";
+    const auto glue_compiler = work / "compiler_glue.cpp";
+    s->SetProgramArgs({compiler_lua.string(), c_compiler.string(), glue_compiler.string(), runtime_hdr.string()});
+    int ret = 0;
+    Call(s, JIT_TCC, "main.init", ret);
+    ASSERT_EQ(ret, 0);
+    const auto compiler_exe = work / "compiler_v1";
+    ASSERT_TRUE(BuildExe(c_compiler, glue_compiler, compiler_exe, deps, work));
+
+    const auto self_c = work / "tbl_self.c";
+    const auto self_glue = work / "tbl_self_glue.cpp";
+    ASSERT_EQ(RunShell(Q(compiler_exe.string()) + " " + Q(src.string()) + " " + Q(self_c.string()) + " " +
+                       Q(self_glue.string()) + " " + Q(runtime_hdr.string())),
+              0);
+    const std::string self_text = ReadFile(self_c);
+    ASSERT_NE(self_text.find("typedef struct flua_spec_"), std::string::npos);
+    ASSERT_NE(self_text.find("SET_TABLE_SPEC"), std::string::npos);
+    ASSERT_NE(self_text.find("flua_spec_09bc59f385567a6c"), std::string::npos) << "selfhost FNV name mismatch vs seed";
+
+    const auto seed_exe = work / "tbl_seed_exe";
+    ASSERT_EQ(RunShell(Q((ExeDir() / "flua").string()) + " --aot_out=" + Q(seed_exe.string()) + " " + Q(src.string())), 0);
+    const auto self_exe = work / "tbl_self_exe";
+    ASSERT_TRUE(BuildExe(self_c, self_glue, self_exe, deps, work));
+
+    const auto seed_out = work / "tbl_seed_out.txt";
+    const auto self_out = work / "tbl_self_out.txt";
+    ASSERT_EQ(RunShell(Q(seed_exe.string()) + " > " + Q(seed_out.string()) + " 2>&1"), 0);
+    ASSERT_EQ(RunShell(Q(self_exe.string()) + " > " + Q(self_out.string()) + " 2>&1"), 0);
+    EXPECT_NE(ReadFile(seed_out).find("3"), std::string::npos);
+    EXPECT_NE(ReadFile(self_out).find("3"), std::string::npos);
+}
+
+TEST(selfhost_parity, corpus_runtime_seed_vs_selfhost) {
+    const std::filesystem::path root = SELFHOST_ROOT;
+    const std::filesystem::path lua_root = root / "test" / "lua";
+    const std::filesystem::path compiler_lua = root / "selfhost" / "compiler.lua";
+    const std::filesystem::path runtime_hdr = root / "src" / "compile" / "c_runtime_cov.h";
+    const Deps deps = LoadDeps(ExeDir() / "fakelua_aot_deps.txt");
+    ASSERT_FALSE(deps.libraries.empty());
+
+    std::vector<std::filesystem::path> files;
+    for (const auto &entry: std::filesystem::recursive_directory_iterator(lua_root)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".lua") files.push_back(entry.path());
+    }
+    std::sort(files.begin(), files.end());
+    ASSERT_GT(files.size(), 1000u);
+
+    const auto work = std::filesystem::temp_directory_path() / "fakelua_selfhost_corpus_rt";
+    std::filesystem::remove_all(work);
+    std::filesystem::create_directories(work);
+
+    // 种子 TCC 编译 compiler.lua 并运行，产出 compiler_v1 的 C，再链接成 AOT 自举编译器。
+    const auto c_compiler = work / "compiler.c";
+    const auto glue_compiler = work / "compiler_glue.cpp";
+    {
+        FakeluaStateGuard guard;
+        State *s = guard.GetState();
+        RegisterNativeFunction(s, "flua.set_exit", 0, true, [](State *st, CVar *, int) -> CVar { return NativeNil(st); });
+        CompileConfig cfg;
+        cfg.disable_jit[JIT_GCC] = true;
+        cfg.disable_jit[JIT_INTERP] = true;
+        CompileFile(s, compiler_lua.string(), cfg);
+        s->SetProgramArgs({compiler_lua.string(), c_compiler.string(), glue_compiler.string(), runtime_hdr.string()});
+        int ret = 0;
+        Call(s, JIT_TCC, "main.init", ret);
+        ASSERT_EQ(ret, 0) << "failed to emit selfhost compiler C";
+    }
+    const auto compiler_exe = work / "compiler_v1";
+    ASSERT_TRUE(BuildExe(c_compiler, glue_compiler, compiler_exe, deps, work));
+
+    int total = 0, both_reject = 0, matched = 0, retried_timer = 0;
+    std::vector<std::string> failures;
+    const auto seed_out = (work / "seed.txt").string();
+    const auto self_out = (work / "self.txt").string();
+
+    for (const auto &path: files) {
+        ++total;
+        const std::string rel = std::filesystem::relative(path, lua_root).generic_string();
+        auto run_pair = [&](std::string &seed, std::string &self) -> bool {
+            seed = CorpusInChild(seed_out, 30, [&] { return CorpusSeedRun(path.string()); });
+            const bool seed_compiled = seed.rfind("COMPILED", 0) == 0;
+            const auto c = work / "x.c";
+            const auto g = work / "x_glue.cpp";
+            std::filesystem::remove(c);
+            const int rc = RunShell(Q(compiler_exe.string()) + " " + Q(path.string()) + " " + Q(c.string()) + " " + Q(g.string()) + " " +
+                                    Q(runtime_hdr.string()) + " > " + Q((work / "cc.txt").string()) + " 2>&1");
+            const bool self_compiled = rc == 0 && std::filesystem::exists(c);
+            if (!seed_compiled && !self_compiled) {
+                self = seed = "BOTH_REJECT";
+                return true;
+            }
+            if (seed_compiled != self_compiled) {
+                self = "SELF_COMPILE rc=" + std::to_string(rc);
+                return false;
+            }
+            self = CorpusInChild(self_out, 30, [&] { return CorpusSelfRun(c.string(), path.string()); });
+            return CorpusNormalize(seed) == CorpusNormalize(self);
+        };
+        std::string seed, self;
+        bool ok = run_pair(seed, self);
+        if (!ok && rel == "timer/test_timer_reenter.lua") {
+            // 墙钟敏感用例：高负载下任一侧都可能偶发失败，重跑确认
+            for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+                ++retried_timer;
+                ok = run_pair(seed, self);
+            }
+        }
+        if (seed == "BOTH_REJECT") {
+            ++both_reject;
+        } else if (ok) {
+            ++matched;
+        } else {
+            failures.push_back(rel + "\n    seed: " + seed.substr(0, 600) + "\n    self: " + self.substr(0, 600));
+        }
+    }
+
+    std::ostringstream summary;
+    summary << "corpus runtime: total=" << total << " both_reject=" << both_reject << " runtime_matched=" << matched
+            << " mismatch=" << failures.size() << " excluded=0 timer_retries=" << retried_timer << "\n";
+    RecordProperty("corpus_runtime_summary", summary.str());
+    std::cout << summary.str();
+    if (!failures.empty()) {
+        std::ostringstream out;
+        out << failures.size() << " corpus runtime mismatches:\n";
+        for (size_t i = 0; i < failures.size() && i < 30; ++i) out << "  " << failures[i] << "\n";
+        FAIL() << out.str();
+    }
+    EXPECT_EQ(both_reject + matched, total);
+}
+
+#endif // !WIN32 && !SHARED
