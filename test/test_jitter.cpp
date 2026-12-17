@@ -15,6 +15,7 @@
 #include <memory>
 #include <fstream>
 #include <string>
+#include <tuple>
 #include <thread>
 #if defined(_WIN32)
 #define NOMINMAX
@@ -4632,4 +4633,58 @@ TEST(jitter, active_self_reload_and_anon_closure_module_keep_code_alive) {
 }
 
 
+TEST(jitter, tcc_freestanding_math_string_vararg_closure_table) {
+    // TCC JIT must compile and run without any host C headers or libtcc1.a from
+    // the build tree. Covers math, string, vararg, closure, table, and os.clock.
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileConfig cfg{};
+    cfg.debug_mode = false;
+    cfg.disable_jit[JIT_TCC] = false;
+    cfg.disable_jit[JIT_GCC] = true;
+    cfg.disable_jit[JIT_INTERP] = true;
+
+    CompileString(s, R"(
+        local function add_all(...)
+            local sum = 0
+            for i = 1, select("#", ...) do
+                sum = sum + select(i, ...)
+            end
+            return sum
+        end
+
+        local function make_adder(n)
+            return function(x) return x + n end
+        end
+
+        function portable_smoke()
+            local t = { 10, 20, 30, a = 1, b = 2, c = "xy" }
+            local add5 = make_adder(5)
+            local s = string.upper(t.c) .. tostring(t.a)
+            local m = math.sin(0) + math.pow(2, 3) + math.floor(3.7) + math.sqrt(9)
+            local v = add_all(1, 2, 3, 4)
+            local clk = os.clock()
+            local now = os.time()
+            local clk_ok = type(clk) == "number" and 1 or 0
+            local time_ok = type(now) == "number" and 1 or 0
+            return s, m, v, add5(10), #t, clk_ok, time_ok
+        end
+    )", cfg);
+
+    std::string sret;
+    double mret = 0;
+    int64_t vret = 0;
+    int64_t addret = 0;
+    int64_t tlen = 0;
+    int64_t clk_ok = 0;
+    int64_t time_ok = 0;
+    Call(s, JIT_TCC, "portable_smoke", std::tie(sret, mret, vret, addret, tlen, clk_ok, time_ok));
+    EXPECT_EQ(sret, "XY1");
+    EXPECT_DOUBLE_EQ(mret, 0.0 + 8.0 + 3.0 + 3.0);
+    EXPECT_EQ(vret, 10);
+    EXPECT_EQ(addret, 15);
+    EXPECT_EQ(tlen, 3);
+    EXPECT_EQ(clk_ok, 1);
+    EXPECT_EQ(time_ok, 1);
+}
 

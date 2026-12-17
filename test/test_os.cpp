@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "fakelua.h"
+#include "state/state.h"
 #include "test_jit.h"
 
 using namespace fakelua;
@@ -352,6 +353,22 @@ TEST(test_os, test_os_setlocale_nil_and_empty) {
         res = 0;
         Call(s, jit_type, "test_os_setlocale_empty_env", res);
         EXPECT_EQ(res, 5000);
+    }
+
+    FakeluaDeleteState(s);
+}
+
+TEST(test_os, test_os_program_args) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    s->SetProgramArgs({"alpha", "beta", "gamma"});
+    CompileConfig config;
+
+    for (auto jit_type: AllJitTypes()) {
+        CompileFile(s, "./os/test_os_program_args.lua", config);
+        double res = 0;
+        Call(s, jit_type, "test_os_program_args", res);
+        EXPECT_NEAR(res, 7000, 0.5);
     }
 
     FakeluaDeleteState(s);

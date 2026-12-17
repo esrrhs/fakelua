@@ -121,6 +121,8 @@ foreach (_fl_mod NET HTTP URL TIMER RUNTIME EVENT MYSQL REDIS CRYPTO COMPRESS JS
     target_compile_definitions(unit_tests PRIVATE FAKELUA_WITH_${_fl_mod}=$<BOOL:${FAKELUA_WITH_${_fl_mod}}>)
 endforeach ()
 target_compile_definitions(unit_tests PRIVATE FAKELUA_BUILD_SHARED=$<BOOL:${FAKELUA_BUILD_SHARED}>)
+# selfhost 差分测试定位仓库根目录（selfhost/*.lua 与 test/lua 语料）。
+target_compile_definitions(unit_tests PRIVATE SELFHOST_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
 # Direct MySQL connection/pool unit tests use their internal dependency headers.
 foreach (_fl_test_dependency event_core mariadbclient libmariadb)
     if (TARGET ${_fl_test_dependency})
@@ -157,9 +159,41 @@ if (_fl_test_with_openssl)
 endif ()
 fakelua_link_fakelua(unit_tests)
 target_link_libraries(unit_tests PRIVATE ${_fl_test_libs})
+if (FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+    # 动态模式下外部模块在 libfakelua_*.so 里；部分单测直接调 C++ API，
+    # MODULE 不能当普通依赖链接，改链产物路径，并设 RPATH 以便运行/解析。
+    target_include_directories(unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/libs)
+    set(_fl_ut_plugins
+        compress crypto json serialize protobuf container
+        yaml xml toml ini csv sqlite process url random log net)
+    foreach (_fl_p IN LISTS _fl_ut_plugins)
+        if (TARGET fakelua_${_fl_p})
+            add_dependencies(unit_tests fakelua_${_fl_p})
+            target_link_libraries(unit_tests PRIVATE "$<TARGET_FILE:fakelua_${_fl_p}>")
+        endif ()
+    endforeach ()
+    set_property(TARGET unit_tests APPEND PROPERTY BUILD_RPATH "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
+    set_property(TARGET unit_tests APPEND PROPERTY INSTALL_RPATH "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}")
+    if (APPLE)
+        # @rpath 插件 install_name：再补相对 bin→lib 的路径，避免只靠绝对 BUILD_RPATH。
+        set_property(TARGET unit_tests APPEND PROPERTY BUILD_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+        set_property(TARGET unit_tests APPEND PROPERTY INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+        set_target_properties(unit_tests PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE MACOSX_RPATH ON)
+    endif ()
+endif ()
 
 add_test(NAME unit COMMAND ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}/unit_tests
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR})
+
+# Stage 3/4：静态构建下打包 + 干净室重建（包内编译器自编译不动点 + 样例行为）。
+# 长耗时（两次 AOT 链接），只挂 CTest，CI 的静态矩阵跑 unit_tests 不走这条，
+# 专用门禁在 .github/workflows/selfhost.yml。
+if (NOT FAKELUA_BUILD_SHARED AND NOT WIN32)
+    add_test(NAME selfhost_package_cleanroom
+            COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/../selfhost/e2e_check.sh
+                    ${CMAKE_BINARY_DIR} ${CMAKE_BINARY_DIR}/selfhost-e2e-work)
+    set_tests_properties(selfhost_package_cleanroom PROPERTIES TIMEOUT 1800)
+endif ()
 
 add_custom_command(
         TARGET unit_tests

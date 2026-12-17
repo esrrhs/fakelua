@@ -3,78 +3,79 @@
 #include <cstring>
 #include "fakelua.h"
 #include "jit/tcc_jit.h"
-#ifdef FAKELUA_WITH_COMPRESS
-#include "native/compress/native_compress.h"
+#include "state/external_modules.h"
+#if defined(FAKELUA_WITH_COMPRESS) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "compress/native_compress.h"
 #endif
-#ifdef FAKELUA_WITH_CONTAINER
-#include "native/container/native_container.h"
+#if defined(FAKELUA_WITH_CONTAINER) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "container/native_container.h"
 #endif
-#ifdef FAKELUA_WITH_CRYPTO
-#include "native/crypto/native_crypto.h"
+#if defined(FAKELUA_WITH_CRYPTO) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "crypto/native_crypto.h"
 #endif
-#ifdef FAKELUA_WITH_CSV
-#include "native/csv/native_csv.h"
+#if defined(FAKELUA_WITH_CSV) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "csv/native_csv.h"
 #endif
-#ifdef FAKELUA_WITH_EVENT
-#include "native/event/native_event.h"
+#if defined(FAKELUA_WITH_EVENT) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "event/native_event.h"
 #endif
-#ifdef FAKELUA_WITH_HTTP
-#include "native/http/native_http.h"
+#if defined(FAKELUA_WITH_HTTP) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "http/native_http.h"
 #endif
-#ifdef FAKELUA_WITH_INI
-#include "native/ini/native_ini.h"
+#if defined(FAKELUA_WITH_INI) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "ini/native_ini.h"
 #endif
 #include "native/io/native_io.h"
-#ifdef FAKELUA_WITH_JSON
-#include "native/json/native_json.h"
+#if defined(FAKELUA_WITH_JSON) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "json/native_json.h"
 #endif
-#ifdef FAKELUA_WITH_LOG
-#include "native/log/native_log.h"
+#if defined(FAKELUA_WITH_LOG) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "log/native_log.h"
 #endif
-#ifdef FAKELUA_WITH_MYSQL
-#include "native/mysql/native_mysql.h"
+#if defined(FAKELUA_WITH_MYSQL) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "mysql/native_mysql.h"
 #endif
 #include "native/native_io_context.h"
-#ifdef FAKELUA_WITH_NET
-#include "native/net/native_net.h"
+#if defined(FAKELUA_WITH_NET) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "net/native_net.h"
 #endif
 #include "native/os/native_os.h"
-#ifdef FAKELUA_WITH_PROCESS
-#include "native/process/native_process.h"
+#if defined(FAKELUA_WITH_PROCESS) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "process/native_process.h"
 #endif
-#ifdef FAKELUA_WITH_PROTOBUF
-#include "native/protobuf/native_protobuf.h"
+#if defined(FAKELUA_WITH_PROTOBUF) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "protobuf/native_protobuf.h"
 #endif
-#ifdef FAKELUA_WITH_RANDOM
-#include "native/random/native_random.h"
+#if defined(FAKELUA_WITH_RANDOM) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "random/native_random.h"
 #endif
-#ifdef FAKELUA_WITH_REDIS
-#include "native/redis/native_redis.h"
+#if defined(FAKELUA_WITH_REDIS) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "redis/native_redis.h"
 #endif
-#ifdef FAKELUA_WITH_RUNTIME
-#include "native/runtime/native_runtime.h"
+#if defined(FAKELUA_WITH_RUNTIME) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "runtime/native_runtime.h"
 #endif
-#ifdef FAKELUA_WITH_SERIALIZE
-#include "native/serialize/native_serialize.h"
+#if defined(FAKELUA_WITH_SERIALIZE) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "serialize/native_serialize.h"
 #endif
-#ifdef FAKELUA_WITH_SQLITE
-#include "native/sqlite/native_sqlite.h"
+#if defined(FAKELUA_WITH_SQLITE) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "sqlite/native_sqlite.h"
 #endif
-#ifdef FAKELUA_WITH_TIMER
-#include "native/timer/native_timer.h"
+#if defined(FAKELUA_WITH_TIMER) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "timer/native_timer.h"
 #endif
-#ifdef FAKELUA_WITH_TOML
-#include "native/toml/native_toml.h"
+#if defined(FAKELUA_WITH_TOML) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "toml/native_toml.h"
 #endif
-#ifdef FAKELUA_WITH_URL
-#include "native/url/native_url.h"
+#if defined(FAKELUA_WITH_URL) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "url/native_url.h"
 #endif
 #include "native/utf8/native_utf8.h"
-#ifdef FAKELUA_WITH_XML
-#include "native/xml/native_xml.h"
+#if defined(FAKELUA_WITH_XML) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "xml/native_xml.h"
 #endif
-#ifdef FAKELUA_WITH_YAML
-#include "native/yaml/native_yaml.h"
+#if defined(FAKELUA_WITH_YAML) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
+#include "yaml/native_yaml.h"
 #endif
 #include "util/logging.h"
 #include "util/utf8_io.h"
@@ -376,76 +377,79 @@ State::State(const StateConfig &config) : config_(config), compiler_(this), heap
 
     // 核心模块（basic/math/table/string/os/utf8/io）在 RegisterNativeObjectApi 里注册。
     RegisterNativeObjectApi(this);
-#ifdef FAKELUA_WITH_NET
+#if defined(FAKELUA_WITH_NET) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     net::RegisterNetLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_HTTP
+#if defined(FAKELUA_WITH_HTTP) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     http::RegisterHttpLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_URL
+#if defined(FAKELUA_WITH_URL) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     url::RegisterUrlLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_TIMER
+#if defined(FAKELUA_WITH_TIMER) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     timer::RegisterTimerLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_RUNTIME
+#if defined(FAKELUA_WITH_RUNTIME) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     runtime::RegisterRuntimeLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_SERIALIZE
+#if defined(FAKELUA_WITH_SERIALIZE) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     serialize::RegisterSerializeLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_PROTOBUF
+#if defined(FAKELUA_WITH_PROTOBUF) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     protobuf::RegisterProtobufLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_CRYPTO
+#if defined(FAKELUA_WITH_CRYPTO) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     crypto::RegisterCryptoLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_COMPRESS
+#if defined(FAKELUA_WITH_COMPRESS) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     compress::RegisterCompressLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_JSON
+#if defined(FAKELUA_WITH_JSON) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     json::RegisterJsonLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_CSV
+#if defined(FAKELUA_WITH_CSV) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     csv::RegisterCsvLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_SQLITE
+#if defined(FAKELUA_WITH_SQLITE) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     sqlite::RegisterSqliteLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_MYSQL
+#if defined(FAKELUA_WITH_MYSQL) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     mysql::RegisterMysqlLibraryApi(this);
     mysql::RegisterMysqlPoolApi(this);
 #endif
-#ifdef FAKELUA_WITH_REDIS
+#if defined(FAKELUA_WITH_REDIS) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     redis::RegisterRedisLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_PROCESS
+#if defined(FAKELUA_WITH_PROCESS) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     process::RegisterProcessLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_EVENT
+#if defined(FAKELUA_WITH_EVENT) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     event::RegisterEventLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_RANDOM
+#if defined(FAKELUA_WITH_RANDOM) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     random::RegisterRandomLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_CONTAINER
+#if defined(FAKELUA_WITH_CONTAINER) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     container::RegisterContainerLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_YAML
+#if defined(FAKELUA_WITH_YAML) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     yaml::RegisterYamlLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_XML
+#if defined(FAKELUA_WITH_XML) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     xml::RegisterXmlLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_TOML
+#if defined(FAKELUA_WITH_TOML) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     toml::RegisterTomlLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_INI
+#if defined(FAKELUA_WITH_INI) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     ini::RegisterIniLibraryApi(this);
 #endif
-#ifdef FAKELUA_WITH_LOG
+#if defined(FAKELUA_WITH_LOG) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
     log::RegisterLogLibraryApi(this);
 #endif
+    // 动态外部模块：静态注册已在上面逐个跳过，这里按配置 dlopen 插件 .so 并注册。
+    // 未启用动态模式时模块表为空，本调用是无操作。
+    LoadExternalModules(this, config_);
 }
 
 }// namespace fakelua

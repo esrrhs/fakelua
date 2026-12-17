@@ -1,5 +1,5 @@
 #include "fakelua.h"
-#include "native/compress/compress_lz4.h"
+#include "compress/compress_lz4.h"
 #include "test_jit.h"
 #include "gtest/gtest.h"
 #include <lz4frame.h>

@@ -1,7 +1,7 @@
 #include "fakelua.h"
 #include "jit/vm.h"
 #include "native/native_common.h"
-#include "native/serialize/wire_codec.h"
+#include "serialize/wire_codec.h"
 #include "native/table/native_table.h"
 #include "test_jit.h"
 #include "gtest/gtest.h"

@@ -178,6 +178,18 @@ public:
     // native 模块（net、mysql、redis、http）共用的 libevent 循环。按需创建。
     native::IoContext &GetIoContext();
 
+    // 外部模块动态库在注册时登记的 State 清理回调（模块的 OnStateDeleted）：
+    // FakeluaDeleteState 在 delete 前依次调用，与静态模块的清理同路。
+    void AddStateCleanupCallback(std::function<void(State *)> cb) {
+        state_cleanup_callbacks_.push_back(std::move(cb));
+    }
+    void RunStateCleanupCallbacks() {
+        for (auto &cb : state_cleanup_callbacks_) {
+            if (cb) cb(this);
+        }
+        state_cleanup_callbacks_.clear();
+    }
+
     // 本 State 的原生对象管理器。它是 State 的一部分，不存在游离的实例（构造函数私有，
     // 只有 State 能建）：对象、分组、全局对象、id 发号都不跨 State 共享。
     NativeObjectManager &GetNativeObjectManager() {
@@ -402,6 +414,16 @@ public:
 
     void SetLogFile(const std::string &path, size_t max_size = 10 * 1024 * 1024, size_t max_files = 5);
 
+    // 进程/宿主传入的程序启动参数（不含 argv[0] 与脚本路径）。
+    // flua 宿主：gflags 解析后 argv[2..]；AOT 可执行文件：argv[1..]。
+    // Lua 侧经 os.argc() / os.argv(i) / os.args() 读取，不走环境变量。
+    void SetProgramArgs(std::vector<std::string> args) {
+        program_args_ = std::move(args);
+    }
+    [[nodiscard]] const std::vector<std::string> &GetProgramArgs() const {
+        return program_args_;
+    }
+
     // 某个 native 模块在本 State 上的私有状态，首次访问时创建，随 State 销毁。
     // 以前各模块把它存在自己文件里的 static unordered_map<State *, X> 中，那是全进程
     // 一份：两个线程各跑自己的 State（见上面的线程模型），同时创建对象就会并发改同一个
@@ -465,6 +487,7 @@ private:
     JITType current_jit_ = JIT_TCC;
     int reentrant_count_ = 0;
     StateConfig config_;
+    std::vector<std::string> program_args_;
     Compiler compiler_;
     Heap heap_;
     ConstString const_string_;
@@ -485,6 +508,7 @@ private:
     // 常规路径上其实轮不到这里：FakeluaDeleteState 会在 delete state 之前显式做完各模块
     // 的清理。这个顺序是给直接 new/delete State 的用法兜底的。
     std::unique_ptr<native::IoContext> io_context_;
+    std::vector<std::function<void(State *)>> state_cleanup_callbacks_;
     std::unordered_map<std::type_index, ModuleStateHolder> module_states_;
     NativeObjectManager native_objects_{this};
 };

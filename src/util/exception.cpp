@@ -1,13 +1,20 @@
 #include "common.h"
 
-// 栈回溯三级回退：Boost（完整构建，行为不变）→ std::stacktrace（C++23，
-// 无 Boost 时用）→ 只输出 "stacktrace:" 头。__has_include 判定头文件存在，
-// __cpp_lib_stacktrace 判定库实际可用（GCC 14+ / MSVC 2022+）。
-#if defined(FAKELUA_WITH_BOOST)
+// 栈回溯回退：
+// 1) Boost.Stacktrace（静态嵌入完整构建，FAKELUA_WITH_BOOST）
+// 2) execinfo backtrace（动态核心 minimal，无额外库依赖）
+// 3) 只输出 "stacktrace:" 头
+// 不用 std::stacktrace：GCC 实现依赖 libstdc++exp，会破坏 package/AOT 的
+// minimal 核心清单（只允许 libfakelua.a + libtcc.a）。
+#if defined(FAKELUA_WITH_BOOST) || defined(FAKELUA_HAS_BOOST_STACKTRACE)
 #include <boost/stacktrace.hpp>
-#elif __has_include(<stacktrace>) && defined(__cpp_lib_stacktrace) && __cpp_lib_stacktrace >= 201907L
-#include <stacktrace>
-#define FAKELUA_EXCEPTION_STD_STACKTRACE 1
+#define FAKELUA_EXCEPTION_BOOST_STACKTRACE 1
+#elif defined(__has_include)
+#if __has_include(<execinfo.h>)
+#include <execinfo.h>
+#include <cstdlib>
+#define FAKELUA_EXCEPTION_EXECINFO 1
+#endif
 #endif
 
 namespace fakelua {
@@ -16,14 +23,25 @@ std::string CaptureStacktrace() {
     std::string ret;
     ret.reserve(1024);
     ret += "stacktrace:\n";
-#if defined(FAKELUA_WITH_BOOST)
+#if defined(FAKELUA_EXCEPTION_BOOST_STACKTRACE)
     ret += boost::stacktrace::to_string(boost::stacktrace::stacktrace());
-#elif defined(FAKELUA_EXCEPTION_STD_STACKTRACE)
-    ret += std::to_string(std::stacktrace::current());
+#elif defined(FAKELUA_EXCEPTION_EXECINFO)
+    void *frames[64];
+    const int n = ::backtrace(frames, 64);
+    if (n > 0) {
+        char **syms = ::backtrace_symbols(frames, n);
+        for (int i = 0; i < n; ++i) {
+            ret += " ";
+            ret += std::to_string(i);
+            ret += "# ";
+            ret += (syms && syms[i]) ? syms[i] : "?";
+            ret += "\n";
+        }
+        std::free(syms);
+    }
 #endif
     return ret;
 }
-
 FakeluaException::FakeluaException(Parts parts) : std::runtime_error(""), parts_(std::move(parts)) {
     Rebuild();
 }
