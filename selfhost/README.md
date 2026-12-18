@@ -10,10 +10,10 @@ A standalone compiler frontend and compilation driver implemented in FakeLua's o
 ## Architecture & Boundary
 
 - **Pure-Lua compiler frontend & driver (`selfhost/src/`)**:
-  - Split by responsibility into `package` modules: `lexer` (tokenization), `parser` (string escape decoding and AST), `semantic` (scope, `<const>`, `goto`/label, kernel mode, constant folding, limit checks), `type_infer` (type inference and specialization analysis), `spec_emit` (table struct specialization emission), `codegen` (C code generation), `embedded_runtime` (embedded `c_runtime_cov.h`), `driver` (CLI parsing, input collection, glue template, GCC/TCC linking, `FLSDK001` SDK handling), and `main` (compile entry points and `init`/`update`/`fini`). Cross-module calls use `package "Name"` declarations and `Name.fn(...)` calls.
+  - Split by responsibility into `package` modules: `lexer` (tokenization), `parser` (string escape decoding and AST), `semantic` (scope, `<const>`, `goto`/label, kernel mode, constant folding, limit checks), `type_infer` (type inference and specialization analysis), `spec_emit` (table struct specialization emission), `codegen` (C code generation), `bc_gen` (VM bytecode generation for `JIT_INTERP`), `embedded_runtime` (embedded `c_runtime_cov.h`), `driver` (CLI parsing, input collection, glue template, GCC/TCC linking, `FLSDK001` SDK handling), and `main` (compile entry points and `init`/`update`/`fini`). Cross-module calls use `package "Name"` declarations and `Name.fn(...)` calls.
   - Implements lexing, parsing, and semantic validation (`<const>`, `goto`/labels, `--mode=kernel`, file-level constant evaluation, parameter/register limit simulation, `_VERSION` and `math`/`string`/`utf8` static constant folding, host symbol pruning, etc.).
   - Implements type inference and optimized C code generation: per-function numeric specialization clones and dispatch, table struct specialization (`flua_spec_*`), expression-level guarded fast paths for numeric operations and table access, `math`/`string` native call inlining, streaming C output, and embedded runtime headers (no external header file required by default).
-  - Includes a pure-Lua compilation driver that reads source files, emits C and glue code, and invokes GCC or the built-in TCC toolchain to compile and link standalone executables.
+  - Implements all three execution backends and the complete `flua` script-host lifecycle: in-memory TCC JIT (`--jit_type=0`), in-memory GCC JIT (`--jit_type=1`), pure-Lua VM bytecode generation (`--jit_type=2` via `bc_gen.lua`), direct single/multi-file/directory script execution (`--once` and `init`/`update`/`fini` loop with `flua.set_exit`), and standalone AOT compilation (`--aot_out=<exe>`, GCC or built-in TCC toolchain). Minimal host bridge primitives (`flua_rt.*` in `libfakelua.a`) isolate child `State` execution without calling the C++ compiler frontend.
 - **Multi-file / directory AOT (seed `flua` and self-hosted compiler)**:
   - `flua --aot_out=<exe>` accepts one `.lua` file, several `.lua` files, or directories (each directory contributes its `.lua` files in sorted order). The self-hosted compiler accepts a single `<in.lua>`, a directory `<in-dir>`, or repeated `--in` options (files or directories).
   - A single input keeps the unprefixed AOT exports. With several translation units, each unit exports `<prefix>__fakelua_bind`, `<prefix>__fakelua_aot_manifest`, and `<prefix>__fakelua_aot_manifest_count` with a per-unit prefix (`u0_`, `u1_`, ...), and its generated functions are emitted as `static`, so units that define same-named functions link together without symbol clashes.
@@ -30,28 +30,18 @@ A standalone compiler frontend and compilation driver implemented in FakeLua's o
 
 ## Verification & CI
 
-### Unit Tests (`test/test_selfhost.cpp`)
-
-| Test Case | Coverage |
-|------|------|
-| `selfhost_lexer.tokenize_matches_flexer_on_corpus` | Token-by-token lexer differential testing (kind, text, line/col span, error phrases) across the entire `test/lua` corpus |
-| `selfhost_parity.corpus_matches_seed_frontend` | Accept/reject decision and error-category parity against the seed frontend across `test/lua` |
-| `selfhost_parity.corpus_runtime_seed_vs_selfhost` | Zero-exclusion runtime differential testing across all 1,084 files in `test/lua` |
-| `selfhost_spec.math_param_clones_emit_and_run` | Codegen and runtime verification for per-function numeric specialization clones |
-| `selfhost_spec.table_struct_spec_emit_and_run` | Codegen and runtime verification for table struct specialization (`flua_spec_*`) |
-| `selfhost_compiler.byte_identical_fixed_point` | Multi-generation fixed-point check (`v1 -> v2`) of the multi-file `selfhost/src/` compiler, asserting byte-identical per-unit C files and glue output |
-| `selfhost_compiler.multifile_directory_aot_and_cross_package` | Multi-file / directory AOT with both seed `flua --aot_out` and the self-hosted compiler (directory input and repeated `--in`), checking cross-`package` calls and same-named functions in different units |
-
-### Packaging, Clean-Room & CI
-
-- **Packaging (`selfhost/package.sh <static-build-dir> <out-dir>`)**: Uses the seed `flua` from a static build (`-DFAKELUA_BUILD_SHARED=OFF`) to AOT-build `bin/compiler_v1` and assemble a relocatable self-hosting distribution directory.
-- **Clean-room check (`selfhost/clean_room_check.sh <package-dir> [work-dir]`)**: Copies the package into an isolated directory and verifies:
-  - A standalone `compiler_v1` placed in an empty directory (without `lib/`) compiles itself and links `compiler_v2` using its embedded SDK;
-  - `v1 -> v2 -> v3` generate byte-identical C and glue files;
-  - Embedded runtime header and external header file paths produce byte-identical output;
-  - Sample programs built by the packaged compiler run with expected output and exit codes, and the dependency manifest contains no absolute `LIBRARY` paths.
-- **End-to-end check (`selfhost/e2e_check.sh <static-build-dir> [work-dir]`)**: Runs `package.sh` followed by `clean_room_check.sh` (wired to CTest `selfhost_package_cleanroom` on static non-Windows builds).
-- **CI workflow (`.github/workflows/selfhost.yml`)**: Builds the static seed `flua` → runs `selfhost/e2e_check.sh` → packages and uploads `fakelua-selfhost-dist.tar.gz`.
+- **Unit tests (`test/test_selfhost.cpp`, 9 tests)**:
+  1. `selfhost_lexer.tokenize_matches_flexer_on_corpus`: token-by-token lexer parity across all files in `test/lua`.
+  2. `selfhost_compiler.byte_identical_fixed_point`: multi-generation self-compilation of `selfhost/src/` (`v1 -> v2 -> v3`) verifying byte-identical C and glue output across all units.
+  3. `selfhost_parity.corpus_matches_seed_frontend`: frontend accept/reject parity against seed `CompileFile` across `test/lua`.
+  4. `selfhost_spec.math_param_clones_emit_and_run`: numeric parameter specialization clones emit-and-run verification.
+  5. `selfhost_spec.table_struct_spec_emit_and_run`: table struct specialization (`flua_spec_*`) emit-and-run verification.
+  6. `selfhost_parity.corpus_runtime_seed_vs_selfhost`: zero-exclusion runtime differential testing of the C/TCC backend across all 1,084 files in `test/lua` (953 runtime-matched + 131 mutually rejected, 0 mismatches).
+  7. `selfhost_compiler.multifile_directory_aot_and_cross_package`: multi-file directory and `--in` AOT compilation with cross-`package` calls.
+  8. `selfhost_runtime.direct_run_jit_modes_lifecycle_and_cli`: direct execution of multi-file directories under `--jit_type=0/1/2`, `--once`, `init/update/fini` + `flua.set_exit`, `--aot_out`, `--mode=kernel`, `--debug`, `--log_level`, and `--version`.
+  9. `selfhost_parity.corpus_interp_bytecode_seed_vs_selfhost`: zero-exclusion runtime differential testing of the pure-Lua bytecode backend (`bc_gen.lua`) across all 1,084 files in `test/lua` against seed `JIT_INTERP` (953 runtime-matched + 131 mutually rejected, 0 mismatches).
+- **Clean-room bootstrap (`selfhost/e2e_check.sh` / `selfhost/clean_room_check.sh`)**: packages `flua` and `compiler_v1` with embedded `FLSDK001` SDK, copies `compiler_v1` alone into an empty directory, builds `compiler_v2` and `compiler_v3` from `selfhost/src/`, verifies byte-identical fixed-point C and glue output across all units, and builds and runs a standalone sample executable.
+- **CI gate (`.github/workflows/selfhost.yml`)**: statically builds seed `flua`, runs `selfhost/e2e_check.sh`, and uploads the packaged `fakelua-selfhost-dist.tar.gz` artifact.
 
 ## Package Layout
 

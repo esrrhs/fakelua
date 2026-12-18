@@ -753,7 +753,9 @@ end
 
     -- 入口：先摘 package 声明（三种写法），其余文件级语句只允许声明类。
     local package_name = "main"
+    local package_explicit = false
     if at("IDENTIFIER") and peek().text == "package" then
+        package_explicit = true
         local save = pos
         advance()
         if at("STRING") then
@@ -799,6 +801,7 @@ end
     end
     local chunk = new_node("chunk", tokens[1])
     chunk.package = package_name
+    chunk.package_explicit = package_explicit
     chunk.stmts = stmts
     return chunk
 end
