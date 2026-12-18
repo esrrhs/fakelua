@@ -4,11 +4,13 @@
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build.yml?branch=master&label=Linux">](https://github.com/esrrhs/fakelua/actions/workflows/build.yml)
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build_with_macos.yml?branch=master&label=macOS">](https://github.com/esrrhs/fakelua/actions/workflows/build_with_macos.yml)
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build_with_windows.yml?branch=master&label=Windows">](https://github.com/esrrhs/fakelua/actions/workflows/build_with_windows.yml)
+[<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/selfhost.yml?branch=master&label=Selfhost">](https://github.com/esrrhs/fakelua/actions/workflows/selfhost.yml)
+[<img src="https://img.shields.io/badge/self--hosted-Lua%20compiler-blue">](selfhost/README.md)
 [![codecov](https://codecov.io/gh/esrrhs/fakelua/graph/badge.svg?token=9ZCUH1Q632)](https://codecov.io/gh/esrrhs/fakelua)
 
 [中文](README.zh.md) | English
 
-FakeLua is an embeddable Lua-subset runtime for high-performance hosts: it compiles scripts to a bytecode VM and optionally to native code via GCC/TCC JIT, ships a large C++ native standard library (net/http/db/crypto/…), and uses an arena allocator with frame reset so there is no GC pause.
+FakeLua is an embeddable Lua-subset runtime and self-hosted compiler for high-performance hosts: it compiles scripts to a bytecode VM or native code via GCC/TCC JIT and AOT, includes a pure-Lua self-hosted compiler frontend (`selfhost/compiler.lua`) capable of producing standalone single-binary executables, ships a C++ native standard library (net/http/db/crypto/…), and uses an arena allocator with frame reset so there is no GC pause.
 
 ## Design Philosophy & Memory Model
 
@@ -125,6 +127,17 @@ FL_SET_SPEC(Table_Spec_1, point, y, 1, (CVar){.type_ = VAR_INT, .data_.i = 20});
 // 3. Field access converted to ultra-fast pointer member offsets (no hash table lookup)
 FL_SPEC(Table_Spec_1, point, x) = NativeAdd(FL_SPEC(Table_Spec_1, point, x), (CVar){.type_ = VAR_INT, .data_.i = 5});
 ```
+
+### Self-Hosted Compiler
+
+FakeLua includes a complete pure-Lua self-hosted compiler frontend and compilation driver (`selfhost/compiler.lua`, ~9,500 lines, alongside standalone `selfhost/lexer.lua`):
+
+- **Full frontend & optimization parity**: Implements lexing, parsing, semantic validation (`<const>`, `goto`/labels, `--mode=kernel`, constant folding, parameter/register limit checks), type inference, per-function numeric specialization clones, table struct specialization (`flua_spec_*`), expression-level guarded fast paths, embedded runtime headers, streaming C code generation, and pure-Lua driver invocation for GCC or the built-in TCC toolchain.
+- **Seed & shared runtime boundary**: The C++ frontend (`flua`) serves as the bootstrap seed and default host frontend. The seed `flua`, the self-hosted compiler (`v1`/`v2`), and AOT-compiled user binaries all link against the shared C++ core runtime (`libfakelua.a`), while optional third-party modules (Boost, libevent, OpenSSL, etc.) are loaded on demand as external `.so` plugins (`lib/libfakelua_*.so`).
+- **Standalone single executable & clean-room bootstrap**: `flua`, `compiler_v1`, and `compiler_v2` are single executables with the core runtime archives and TCC/GCC compilation headers embedded (`FLSDK001`). They can run and rebuild themselves in an isolated clean-room environment without the repository build tree.
+- **Verification & CI**: Covered by 6 unit tests in `test/test_selfhost.cpp` (token-level lexer diff, frontend static parity, zero-exclusion runtime differential testing across all 1,084 files in `test/lua`, numeric/table specialization emit-and-run tests, and byte-identical multi-generation fixed-point verification) plus `selfhost/e2e_check.sh` / `selfhost/clean_room_check.sh` and the [`.github/workflows/selfhost.yml`](.github/workflows/selfhost.yml) CI pipeline.
+
+See [selfhost/README.md](selfhost/README.md) for CLI options, packaging layout, and clean-room verification details.
 
 ## Language Features
 
@@ -557,6 +570,7 @@ Lua source
 | `native/*` | Built-in standard libraries (net, http, db, crypto, …) |
 | `state` | FakeLua runtime state management |
 | `var` | Dynamic value CVar and conversion utilities |
+| `selfhost/*` | Pure-Lua self-hosted compiler (`compiler.lua`, `lexer.lua`), packaging, and clean-room bootstrap scripts |
 
 ## FAQ
 

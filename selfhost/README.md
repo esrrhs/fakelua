@@ -1,76 +1,94 @@
-# fakelua 自举（self-hosting）
+# FakeLua 自举编译器（Self-Hosting）
 
-用 fakelua 自己的 Lua 子集从头实现 fakelua 编译前端，最终编译器本身由
-AOT 产出（`flua --aot_out=<exe> compiler.lua`）。
+[<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/selfhost.yml?branch=master&label=Selfhost">](https://github.com/esrrhs/fakelua/actions/workflows/selfhost.yml)
+[<img src="https://img.shields.io/badge/self--hosted-Lua%20compiler-blue">](README.md)
 
-## 路线
+使用 FakeLua 自身的 Lua 子集实现的独立编译前端与驱动（`selfhost/compiler.lua`、`selfhost/lexer.lua`），通过 AOT 编译产出独立单文件可执行程序，可在洁净室环境中脱离仓库构建树完成自身编译并达到多代逐字节一致的固定点。
 
-- **种子**：现有 C++ 实现编译出的 `flua`（v0）。**保留 C++ 前端作为种子**：
-  默认 `flua` 路径不替换、flex/bison/语义分析/代码生成不删除；自举产物是
-  并行存在的一条可分发编译路径，种子负责把它“编译出生”。
-- **Stage 1（已完成）**：纯 Lua 词法分析器 `lexer.lua`，与 `src/compile/flex/scanner.l`
-  逐 token 差分验证（`test_selfhost` / selfhost_lexer，对 `test/lua` 全语料比对种类/文本/起止行列/错误短语）。
-- **Stage 2（已完成）**：纯 Lua 解析器 + 语义分析 + 代码生成（`compiler.lua`，单文件），
-  输出与宿主运行时兼容的 C 翻译单元。种子编译出的编译器 exe 再编译自身，
-  两代生成代码逐字节一致（`test_selfhost` / selfhost_compiler 不动点测试，静态构建启用）。
-  代码生成走通用 CVar 路径，不含数学特化/表特化；不支持的构造（goto、方法定义、
-  generic for 的非 pairs 迭代器等）明确报错，编译器源码本身避开这些用法。
-- **Stage 3（已完成）**：打包文件夹 `package.sh <static-build-dir> <out-dir>`。
-  用种子 `flua --aot_out` 产出 `bin/compiler_v1`，连同 `bin/compiler` 包装脚本
-  （自动指向包内 `include/c_runtime_cov.h`）、`bin/build-program`/`bin/link-program`、
-  `lib/*.a`（`libfakelua.a` + deps 清单全部归档的本地副本）、`src/` 头文件树、
-  改写为包内相对路径的 `fakelua_aot_deps.txt`、`selfhost/compiler.lua` 源码副本
-  与 `SEED.txt`（种子 commit + 产物哈希）装配成可整包搬迁的目录。
-  全量构建的系统头目录（如 Boost）仍为绝对路径引用；`FAKELUA_MINIMAL=ON`
-  的静态包全部本地化。
-- **Stage 4（已完成）**：干净室重建 `clean_room_check.sh <package-dir>`。
-  整包拷入隔离目录后只用包内工具：v1 编译包内 `compiler.lua` → C1，链包内
-  依赖出 compiler_v2，v2 再编译同一源码 → C2，断言 C1/C2 与胶水逐字节一致；
-  再用包内编译器编译样例程序（循环/表/闭包/字符串/argv）运行核对输出与退出码。
-  全程不调用种子 `flua`、不读仓库构建树；包清单残留绝对 `LIBRARY` 路径即失败。
-  `e2e_check.sh <static-build-dir>` 一键串起 Stage 3 + 4。
-- **Stage 5（已完成）**：CI 发布产物 `.github/workflows/selfhost.yml`。
-  静态 minimal 构建种子 → 跑 `e2e_check.sh` 门禁 → `package.sh` 打包 →
-  上传 `fakelua-selfhost-dist.tar.gz` 产物。本地等价入口为 CTest 的
-  `selfhost_package_cleanroom`（仅静态、非 Windows）。
-- **Stage 6（已完成）**：前端完全对标 + 纯 Lua 驱动。
-  `compiler.lua` 补齐全部语言构造（goto/label 与种子同款校验、方法定义按种子
-  规则拒绝块级命名函数、调用糖、return 尾分号、`...` 外层捕获、文件级常量
-  求值与计数/重复/参数上限/寄存器峰值模拟、`<const>` 强制、kernel 模式、
-  `_VERSION` 与 math/string/utf8 静态常量折叠、宿主符号 roots 裁剪），
-  代码生成补齐数值守卫特化（双整回绕/双浮点快路径、未命中回退运行时 `Op*`）、
-  math/string 原生调用内联（守卫 libm/运行时辅助 + 按名回退）、字面量键
-  `FlGetTableInt/StrId` 快速路径。验收为 `test_selfhost` / selfhost_parity：全部
-  `test/lua` 语料在同一全新 State 环境下与种子 `CompileFile` 的接受/拒绝
-  结论及错误类别逐文件一致。编译器运行时（驱动）改为纯 Lua：`init` 完成
-  打开文件、解析、生成 C、写胶水、`os.execute` 调用 gcc/g++（或
-  `--toolchain=tcc` 时以 tcc 编译 prog.c）编译链接出可执行文件；
-  运行时头内嵌进 `compiler.lua`（分块字符串，`gen_embedded_runtime.lua`
-  生成，缺省免文件、显式传参优先），干净室额外验证内嵌/文件两条路径输出一致。
+## 架构与边界
 
-## 后续（不删除种子）
+- **纯 Lua 编译前端与驱动（`selfhost/compiler.lua`、`selfhost/lexer.lua`）**：
+  - 完整实现词法、语法、语义校验（`<const>`、`goto`/label、`--mode=kernel`、文件级常量求值、参数/寄存器上限模拟、`_VERSION` 与 `math`/`string`/`utf8` 静态常量折叠、宿主符号裁剪等）。
+  - 完整实现类型推导与优化代码生成：按函数参数数学特化克隆分发、表结构特化（`flua_spec_*`）、表达式级数值/表访问守卫快路径、`math`/`string` 原生调用内联、流式 C 代码生成，以及内嵌运行时头（缺省免外部头文件）。
+  - 内置纯 Lua 编译驱动：负责读入源码、生成 C 与胶水代码，并调用 GCC 或内置 TCC 工具链编译链接为可执行文件。
+- **C++ 引导种子（`flua`）**：
+  - `src/compile/` 编译出的 C++ `flua` 作为引导种子与默认宿主前端保留，用于首次 AOT 产出 `compiler_v1`，同时作为差分测试基准。
+- **C++ 核心运行时与外部插件**：
+  - `libfakelua.a`（`state`/`var`/`interp`/`jit` 与核心标准库）作为共享宿主运行时，统一服务于种子 `flua`、自举编译器（`v1`/`v2`）和 AOT 用户程序。
+  - Boost、libevent、OpenSSL 等可选第三方依赖模块以独立动态库插件（`lib/libfakelua_*.so`）形式在运行期按需 `dlopen` 加载，核心单可执行文件保持精简。
+- **单可执行文件与内嵌 SDK**：
+  - 种子 `flua` 与自举产出的 `compiler_v1`、`compiler_v2` 均为单可执行文件，末尾附带核心 SDK 载荷（`FLSDK001`，包含核心 `.a` 归档、头文件与依赖清单）。
+  - 未指定 `--deps` 时，驱动自动从自身可执行文件解出内嵌 SDK 完成编译链接，且链接出的下一代可执行文件会自动继承同一 SDK 载荷。
 
-未移植的部分是种子 TypeInferencer 的 per-function 数学参数 spec 克隆与
-表结构 spec 类型生成（生成代码形态与种子不同，语义/错误行为已对标；
-表达式级守卫特化已覆盖主要热路径）。继续补这部分与全语料行为差分前，
-默认 `flua` 前端保持 C++ 种子不变。自举范围是编译前端：生成的程序与编译器
-本身仍链接 `libfakelua.a` 的 State/VM/解释器核心作为宿主运行时，那是种子
-核心的一部分，不在纯 Lua 化范围内。
+## 验证与 CI
 
-## 约束
+### 单元测试（`test/test_selfhost.cpp`）
 
-`lexer.lua` 只使用 fakelua 语言子集（文件级只有声明、无元表、严格实参个数、
-无隐式全局），且不依赖任何可选 native 模块（仅用核心 string/table/basic），
-保证在 `FAKELUA_MINIMAL=ON` 构建下同样可运行。
+| 测试用例 | 验证内容 |
+|------|------|
+| `selfhost_lexer.tokenize_matches_flexer_on_corpus` | `test/lua` 全语料逐 token（种类、文本、起止行列、错误短语）词法差分 |
+| `selfhost_parity.corpus_matches_seed_frontend` | `test/lua` 全语料与种子前端接受/拒绝结论及错误类别一致性 |
+| `selfhost_parity.corpus_runtime_seed_vs_selfhost` | `test/lua` 全语料（1,084 文件零排除）运行期结果差分 |
+| `selfhost_spec.math_param_clones_emit_and_run` | 按函数参数数学特化克隆的代码生成与运行结果校验 |
+| `selfhost_spec.table_struct_spec_emit_and_run` | 表结构特化（`flua_spec_*`）的代码生成与运行结果校验 |
+| `selfhost_compiler.byte_identical_fixed_point` | 多代自举编译（`v1 -> v2 -> v3`）生成 C 与胶水代码逐字节一致固定点 |
 
-`compiler.lua` 入口参数走命令行（`os.argc()` / `os.argv(i)`，由宿主 `State::SetProgramArgs` 注入）：
-`compiler [options] <in.lua> <out.c> [glue-out] [runtime-hdr] [exe] [deps]`，
-命名选项含 `--in` `--out` `--runtime-hdr` `--glue-out` `--exe` `--deps` `--mode`
-`--version` `--symbols` `--toolchain` `--cc` `--cxx` `--workdir` `--keep-work` `--no-start-group`。
-AOT 胶水（`cmd/main.cpp` 的 `kAotGlueMain` 与 `compiler.lua` 内模板，两份须同步）
-调用 `SetProgramArgs`，不再写环境变量；包内 `bin/compiler` 直接把参数转给 `compiler_v1`。
-种子 `flua` 跑 `compiler.lua` 时请用位置参数（`flua --once compiler.lua in.lua out.c ...`）：
-宿主 gflags 会拦截未知 `--xxx` 命名选项；AOT 后的 `compiler_v1` 无 gflags，命名选项与位置参数均可。
-运行时头缺省用内嵌副本（`src/compile/c_runtime_cov.h` 经
-`gen_embedded_runtime.lua` 分块嵌入，16KB/块以避开 arena 单块上限；
-`c_escape` 与种子 `EscapeCStringLiteral` 逐字节一致）。
+### 打包、洁净室与 CI
+
+- **打包（`selfhost/package.sh <static-build-dir> <out-dir>`）**：基于静态构建目录（`-DFAKELUA_BUILD_SHARED=OFF`）用种子 `flua` AOT 产出 `bin/compiler_v1`，装配可整包搬迁的自举发行目录。
+- **洁净室验证（`selfhost/clean_room_check.sh <package-dir> [work-dir]`）**：将发行包复制到隔离目录，验证：
+  - 单文件 `compiler_v1` 独立置于空目录（无 `lib/`）即可编译自身并经内嵌 SDK 链接出 `compiler_v2`；
+  - `v1 -> v2 -> v3` 生成的 C 代码与胶水代码逐字节一致；
+  - 内嵌运行时头与外部头文件两条路径输出逐字节一致；
+  - 包内编译器编译并运行样例程序输出与退出码正确，且依赖清单不含绝对 `LIBRARY` 路径。
+- **一键端到端验证（`selfhost/e2e_check.sh <static-build-dir> [work-dir]`）**：串联 `package.sh` 与 `clean_room_check.sh`，对应 CTest 用例 `selfhost_package_cleanroom`（静态非 Windows 构建启用）。
+- **CI 门禁（`.github/workflows/selfhost.yml`）**：静态构建种子 `flua` → 运行 `selfhost/e2e_check.sh` → 打包并上传 `fakelua-selfhost-dist.tar.gz` 产物。
+
+## 打包产物布局
+
+```text
+<dist>/
+├── bin/
+│   ├── flua              # 种子单 exe（末尾内嵌核心 SDK：FLSDK001）
+│   ├── compiler_v1       # 自举编译器单 exe（同样内嵌核心 SDK）
+│   ├── compiler          # 包装脚本（配置 FAKELUA_MODULE_PATH 并转发 CLI 参数）
+│   ├── build-program     # 单文件 Lua -> 独立可执行文件便捷脚本
+│   └── link-program      # prog.c + glue.cpp -> 可执行文件链接脚本
+├── include/              # c_runtime_cov.h、fakelua.h
+├── src/                  # 胶水编译所需头文件树
+├── generated/            # 构建期生成头文件（如有）
+├── third_party/          # libtcc.h / tinycc_include 等核心构建期头文件（如有）
+├── lib/
+│   ├── *.a               # 核心静态库归档（libfakelua.a、libtcc.a 等）
+│   └── libfakelua_*.so   # 可选外部原生模块插件（按需 dlopen）
+├── fakelua_aot_deps.txt  # 相对路径本地依赖清单
+├── selfhost/             # compiler.lua 与 lexer.lua 源码副本
+└── SEED.txt              # 种子 commit 与产物哈希记录
+```
+
+## 命令行用法与约束
+
+### 调用方式
+
+```bash
+# 位置参数形式
+compiler [options] <in.lua> <out.c> [glue-out] [runtime-hdr] [exe] [deps]
+
+# 示例：仅生成 C 与胶水
+compiler_v1 prog.lua prog.c prog_glue.cpp
+
+# 示例：使用内嵌 SDK 直接编译链接为可执行文件（GCC / TCC）
+compiler_v1 --in=prog.lua --out=prog.c --glue-out=prog_glue.cpp --exe=prog
+compiler_v1 --toolchain=tcc --in=prog.lua --out=prog.c --glue-out=prog_glue.cpp --exe=prog
+```
+
+支持命名选项：`--in`、`--out`、`--runtime-hdr`、`--glue-out`、`--exe`、`--deps`、`--mode`、`--version`、`--symbols`、`--toolchain`、`--cc`、`--cxx`、`--workdir`、`--keep-work`、`--no-start-group`。
+
+- **通过 AOT 产物（`compiler_v1` / `bin/compiler`）调用**：无 gflags 拦截，命名选项与位置参数均可使用。
+- **通过种子 `flua` 直接解释/JIT 运行 `compiler.lua`**：请使用位置参数（`flua --once compiler.lua in.lua out.c ...`），避免宿主 gflags 拦截未知 `--xxx` 选项。
+
+### 实现约束
+
+- **核心子集自包含**：`lexer.lua` 与 `compiler.lua` 仅使用 FakeLua 语言子集与核心原生模块（`string`/`table`/基础函数），不依赖任何可选外部模块，在 `FAKELUA_MINIMAL=ON` 构建下同样可直接运行。
+- **运行时头内嵌**：`src/compile/c_runtime_cov.h` 经 `gen_embedded_runtime.lua` 以 16KB/块分块嵌入 `compiler.lua`（避开 arena 单块上限），`c_escape` 与种子 `EscapeCStringLiteral` 逐字节一致；缺省使用内嵌副本，显式传入 `--runtime-hdr` 或第 4 位置参数时以文件为准。
+- **入口参数传递**：AOT 胶水（`cmd/main.cpp` 的 `kAotGlueMain` 与 `compiler.lua` 内模板保持同步）通过宿主 `State::SetProgramArgs` 注入 `os.argc()` / `os.argv(i)`。
