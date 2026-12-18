@@ -55,10 +55,68 @@ local function is_float_literal(text)
     return false
 end
 
+
+local c_reserved_idents = {
+    ["auto"] = true, ["break"] = true, ["case"] = true, ["char"] = true, ["const"] = true,
+    ["continue"] = true, ["default"] = true, ["do"] = true, ["double"] = true, ["else"] = true,
+    ["enum"] = true, ["extern"] = true, ["float"] = true, ["for"] = true, ["goto"] = true,
+    ["if"] = true, ["inline"] = true, ["int"] = true, ["long"] = true, ["register"] = true,
+    ["restrict"] = true, ["return"] = true, ["short"] = true, ["signed"] = true, ["sizeof"] = true,
+    ["static"] = true, ["struct"] = true, ["switch"] = true, ["typedef"] = true, ["union"] = true,
+    ["unsigned"] = true, ["void"] = true, ["volatile"] = true, ["while"] = true,
+    ["_Alignas"] = true, ["_Alignof"] = true, ["_Atomic"] = true, ["_Bool"] = true,
+    ["_Complex"] = true, ["_Generic"] = true, ["_Imaginary"] = true, ["_Noreturn"] = true,
+    ["_Static_assert"] = true, ["_Thread_local"] = true, ["bool"] = true, ["class"] = true,
+    ["template"] = true, ["typename"] = true, ["namespace"] = true, ["new"] = true,
+    ["delete"] = true, ["this"] = true, ["operator"] = true, ["private"] = true,
+    ["public"] = true, ["protected"] = true, ["virtual"] = true, ["override"] = true,
+    ["final"] = true, ["constexpr"] = true, ["nullptr"] = true, ["true"] = true, ["false"] = true,
+    ["catch"] = true, ["try"] = true, ["throw"] = true, ["using"] = true, ["friend"] = true,
+    ["explicit"] = true, ["export"] = true, ["mutable"] = true, ["wchar_t"] = true,
+    ["char16_t"] = true, ["char32_t"] = true, ["char8_t"] = true, ["noexcept"] = true,
+    ["static_assert"] = true, ["thread_local"] = true, ["alignas"] = true, ["alignof"] = true,
+    ["decltype"] = true, ["consteval"] = true, ["constinit"] = true, ["concept"] = true,
+    ["requires"] = true, ["co_await"] = true, ["co_return"] = true, ["co_yield"] = true,
+    ["and"] = true, ["or"] = true, ["not"] = true, ["xor"] = true, ["bitand"] = true,
+    ["bitor"] = true, ["compl"] = true, ["and_eq"] = true, ["or_eq"] = true, ["xor_eq"] = true,
+    ["not_eq"] = true, ["CVar"] = true, ["VarType"] = true, ["VarTable"] = true,
+    ["VarClosure"] = true, ["State"] = true, ["stdin"] = true, ["stdout"] = true, ["stderr"] = true,
+    ["_S"] = true, ["_CL"] = true, ["kNil"] = true, ["kTrue"] = true, ["kFalse"] = true,
+}
+
+local function sanitize_c_ident(name)
+    if c_reserved_idents[name] then
+        return "flua_id_" .. name
+    end
+    if string.sub(name, 1, 16) == "__fakelua_cache_" or string.sub(name, 1, 5) == "__fl_" or string.sub(name, 1, 7) == "fl_lua_" then
+        return "flua_id_" .. name
+    end
+    local out = {}
+    for i = 1, #name do
+        local b = string.byte(name, i)
+        if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95 then
+            out[#out + 1] = string.sub(name, i, i)
+        else
+            out[#out + 1] = "_"
+        end
+    end
+    local s = table.concat(out)
+    if s == "" then return "flua_id" end
+    return s
+end
+
 function resolve(chunk, opts)
     local next_binding_id = 0
     local next_func_seq = 0
-    local used_cnames = {}
+    local used_cnames = {
+        ["__fakelua_bind"] = true, ["_S"] = true, ["__fakelua_init_flag__"] = true,
+        ["fl_const_alloc"] = true, ["fl_const_alloc_false"] = true, ["fl_temp_heap"] = true,
+        ["fl_const_heap"] = true, ["fl_lua_loc"] = true, ["fl_active_loc"] = true,
+        ["fl_vm_version"] = true, ["fl_lua_file"] = true, ["fl_lua_frames"] = true,
+        ["fl_lua_depth"] = true, ["fl_active_base"] = true, ["fl_lua_fn_map"] = true,
+        ["fl_lua_fn_map_n"] = true, ["__fl_saved_frame"] = true, ["__fl_frame_ret"] = true,
+        ["kNil"] = true, ["kTrue"] = true, ["kFalse"] = true, ["__fakelua_init"] = true,
+    }
     local all_funcs = {}
     local file_funcs = {}
     local chunk_const_names = {}
@@ -91,7 +149,7 @@ function resolve(chunk, opts)
         return name
     end
 
-    local function new_binding(name, kind)
+    local function new_binding(name, kind, owner_ctx)
         next_binding_id = next_binding_id + 1
         local b = {
             name = name,
@@ -100,11 +158,35 @@ function resolve(chunk, opts)
             boxed = false,
             funcnode = nil,
         }
-        local san = sanitize(name)
+        local san = sanitize_c_ident(name)
         if kind == "filelocal" then
-            b.cname = alloc_cname("__fl_g_" .. san)
+            b.cname = alloc_cname(san)
         else
-            b.cname = alloc_cname("flua_v_" .. san)
+            if owner_ctx ~= nil and owner_ctx.c_ident_map ~= nil then
+                if owner_ctx.c_ident_map[name] == nil then
+                    local cand = san
+                    local n = 0
+                    while owner_ctx.c_ident_used[cand] ~= nil do
+                        n = n + 1
+                        cand = san .. "_" .. tostring(n)
+                    end
+                    owner_ctx.c_ident_used[cand] = true
+                    owner_ctx.c_ident_map[name] = cand
+                    b.cname = cand
+                else
+                    local sbase = "flua_s_" .. san
+                    local n = 0
+                    local cand
+                    repeat
+                        n = n + 1
+                        cand = sbase .. "_" .. tostring(n)
+                    until owner_ctx.c_ident_used[cand] == nil
+                    owner_ctx.c_ident_used[cand] = true
+                    b.cname = cand
+                end
+            else
+                b.cname = alloc_cname("flua_v_" .. san)
+            end
             b.boxname = "__box_" .. san .. "_" .. tostring(next_binding_id)
         end
         return b
@@ -251,6 +333,8 @@ end
             reg_live = 0,
             is_chunk = false,
             funcnode = funcnode,
+            c_ident_map = {},
+            c_ident_used = {},
         }
         if funcnode.cname == nil then
             next_func_seq = next_func_seq + 1
@@ -271,7 +355,7 @@ end
             error("function input parameters exceed limit 32, got " .. tostring(#funcnode.params) .. " at " .. tostring(funcnode.line) .. ":" .. tostring(funcnode.col))
         end
         if funcnode.vararg then
-            ctx.vararg_binding = new_binding("...", "param")
+            ctx.vararg_binding = new_binding("...", "param", ctx)
             ctx.vararg_binding.funcnode = nil
         end
         local seen_params = {}
@@ -283,7 +367,7 @@ end
                 error("the param name is duplicated: " .. funcnode.params[i] .. " at " .. tostring(funcnode.line) .. ":" .. tostring(funcnode.col))
             end
             seen_params[funcnode.params[i]] = true
-            local b = new_binding(funcnode.params[i], "param")
+            local b = new_binding(funcnode.params[i], "param", ctx)
             b.funcnode = nil
             ctx.scopes[1][funcnode.params[i]] = b
             info.params[#info.params + 1] = b
@@ -808,9 +892,16 @@ end
                     if ctx.file_scope[stmt.names[i]] ~= nil then
                         error("duplicate global const variable: " .. stmt.names[i] .. " at " .. tostring(stmt.line) .. ":" .. tostring(stmt.col))
                     end
-                    local b = new_binding(stmt.names[i], "filelocal")
+                    local b = new_binding(stmt.names[i], "filelocal", ctx)
                     if stmt.exps[i] ~= nil and stmt.exps[i].tag == "func" then
                         b.funcnode = stmt.exps[i]
+                        stmt.exps[i].cname = alloc_cname("flua_fn_" .. sanitize_c_ident(stmt.names[i]))
+                        stmt.exps[i].lua_bare = stmt.names[i]
+                        if chunk.package ~= nil and chunk.package ~= "" then
+                            stmt.exps[i].display_name = chunk.package .. "." .. stmt.names[i]
+                        else
+                            stmt.exps[i].display_name = stmt.names[i]
+                        end
                     end
                     if stmt.attrs ~= nil and stmt.attrs[i] == "const" then
                         b.const = true
@@ -831,7 +922,7 @@ end
                     if chunk_const_names[stmt.names[i]] then
                         error("local variable conflicts with global constant: " .. stmt.names[i] .. " at " .. tostring(stmt.line) .. ":" .. tostring(stmt.col))
                     end
-                    local b = new_binding(stmt.names[i], "local")
+                    local b = new_binding(stmt.names[i], "local", ctx)
                     if stmt.exps[i] ~= nil and stmt.exps[i].tag == "func" then
                         b.funcnode = stmt.exps[i]
                     end
@@ -845,10 +936,14 @@ end
         elseif tag == "localfunc" then
             local b
             if ctx.is_chunk then
-                b = new_binding(stmt.name, "filelocal")
+                b = new_binding(stmt.name, "filelocal", ctx)
                 ctx.file_scope[stmt.name] = b
+                if stmt.func.cname == nil then
+                    stmt.func.cname = alloc_cname("flua_fn_" .. sanitize_c_ident(stmt.name))
+                end
+                stmt.func.lua_bare = stmt.name
             else
-                b = new_binding(stmt.name, "local")
+                b = new_binding(stmt.name, "local", ctx)
                 ctx.scopes[#ctx.scopes][stmt.name] = b
             end
             b.funcnode = stmt.func
@@ -924,7 +1019,7 @@ end
             end
             ctx.scopes[#ctx.scopes + 1] = {}
             local saved_regs = ctx.reg_live
-            local b = new_binding(stmt.var, "local")
+            local b = new_binding(stmt.var, "local", ctx)
             ctx.scopes[#ctx.scopes][stmt.var] = b
             stmt.binding = b
             ctx.loop_depth = ctx.loop_depth + 1
@@ -940,7 +1035,7 @@ end
             local saved_regs = ctx.reg_live
             stmt.bindings = {}
             for i = 1, #stmt.names do
-                local b = new_binding(stmt.names[i], "local")
+                local b = new_binding(stmt.names[i], "local", ctx)
                 ctx.scopes[#ctx.scopes][stmt.names[i]] = b
                 stmt.bindings[#stmt.bindings + 1] = b
             end
@@ -1339,7 +1434,7 @@ end
             end
             local dotted = table.concat(stmt.parts, ".")
             local qualified = chunk.package .. "." .. dotted
-            stmt.func.cname = alloc_cname("flua_fn_" .. sanitize(dotted))
+            stmt.func.cname = alloc_cname("flua_fn_" .. sanitize_c_ident(dotted))
             stmt.func.lua_qualified = qualified
             stmt.func.lua_bare = dotted
             stmt.func.display_name = qualified

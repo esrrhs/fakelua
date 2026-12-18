@@ -38,13 +38,13 @@ end
             end
             puts(fn_storage .. type_infer.ret_ctype(mi.ret_types[bitmask]) .. " " .. type_infer.spec_func_name(f.cname, mi.indices, bitmask) .. "(" .. table.concat(plist, ", ") .. ");")
         end
-        puts(fn_storage .. "CVar " .. f.cname .. "__dyn(" .. table.concat(params, ", ") .. ", int flua_spec_mask, int flua_float_mask);")
+        puts(fn_storage .. "CVar " .. f.cname .. "__dyn(" .. table.concat(params, ", ") .. ");")
     end
 end
 
 end
 
-local function emit_func_impls(all_funcs, bodies, ir, puts, puts_all, spec_entry_lines, spec_exit_lines, display_of, fn_storage)
+local function emit_func_impls(all_funcs, bodies, spec_bodies, ir, puts, puts_all, spec_entry_lines, spec_exit_lines, display_of, fn_storage)
 for i = 1, #all_funcs do
     local f = all_funcs[i]
     local body = bodies[f]
@@ -83,20 +83,21 @@ end
             end
             local sn = type_infer.spec_func_name(f.cname, mi.indices, bitmask)
             local rtc = type_infer.ret_ctype(mi.ret_types[bitmask])
+            local sbody = spec_bodies[f][bitmask]
             puts(fn_storage .. rtc .. " " .. sn .. "(" .. table.concat(plist, ", ") .. ") {")
-            -- 克隆体目前直接委托 __dyn；__dyn 自己维护栈帧，这里不再压栈/出栈，避免栈回溯重复一帧。
-            puts("CVar __fl_fb = " .. f.cname .. "__dyn(" .. table.concat(call_args, ", ") .. ", " .. tostring(spec_mask) .. ", " .. tostring(float_mask) .. ");")
-            if rtc == "int64_t" then
-                puts("return (__fl_fb.type_ == VAR_INT) ? __fl_fb.data_.i : (int64_t)__fl_fb.data_.f;")
-            elseif rtc == "double" then
-                puts("return (__fl_fb.type_ == VAR_FLOAT) ? __fl_fb.data_.f : (double)__fl_fb.data_.i;")
-            else
-                puts("return __fl_fb;")
-            end
+            puts_all(spec_entry_lines(display_of(f), f.line or 1))
+            for j = 1, #sbody.temps do puts(sbody.temps[j]) end
+            puts_all(sbody.lines)
+            local def_ret = (rtc == "int64_t") and "0" or ((rtc == "double") and "0.0" or "kNil")
+            puts("#if FL_SPEC_TRACK_FRAME")
+            puts("{ " .. rtc .. " __fl_frame_ret = " .. def_ret .. "; FL_LUA_POP(&__fl_saved_frame); return __fl_frame_ret; }")
+            puts("#else")
+            puts("return " .. def_ret .. ";")
+            puts("#endif")
             puts_all(spec_exit_lines())
             puts("}")
         end
-        puts(fn_storage .. "CVar " .. f.cname .. "__dyn(" .. table.concat(params, ", ") .. ", int flua_spec_mask, int flua_float_mask) {")
+        puts(fn_storage .. "CVar " .. f.cname .. "__dyn(" .. table.concat(params, ", ") .. ") {")
         puts_all(spec_entry_lines(display_of(f), f.line or 1))
         for j = 1, #body.temps do puts(body.temps[j]) end
         puts_all(body.lines)
@@ -113,7 +114,7 @@ end
             local pname = f.info.params[mi.indices[k] + 1].cname
             checks[#checks + 1] = "(" .. pname .. ".type_ != VAR_INT && " .. pname .. ".type_ != VAR_FLOAT)"
         end
-        puts("    if (UNLIKELY(" .. table.concat(checks, " || ") .. ")) { return " .. f.cname .. "__dyn(" .. table.concat(dyn_args, ", ") .. ", 0, 0); }")
+        puts("    if (UNLIKELY(" .. table.concat(checks, " || ") .. ")) { return " .. f.cname .. "__dyn(" .. table.concat(dyn_args, ", ") .. "); }")
         puts("    int flua_spec_idx = 0;")
         for k = 1, #mi.indices do
             local pname = f.info.params[mi.indices[k] + 1].cname
@@ -192,6 +193,55 @@ puts("#endif")
 
 end
 
+
+
+local function emit_file_globals(chunk, ir, puts)
+    local file_locals = {}
+    local file_local_exps = {}
+    local chunk_localfunc_names = {}
+    for i = 1, #chunk.stmts do
+        local stmt = chunk.stmts[i]
+        if stmt.tag == "local" then
+            for j = 1, #stmt.bindings do
+                local b = stmt.bindings[j]
+                file_locals[#file_locals + 1] = b
+                file_local_exps[b] = stmt.exps[j]
+            end
+        elseif stmt.tag == "localfunc" then
+            file_locals[#file_locals + 1] = stmt.binding
+            chunk_localfunc_names[stmt.func] = stmt.name
+        end
+    end
+    local const_cg = {}
+    const_cg.lines = {}
+    const_cg.temps = {}
+    const_cg.ir = ir
+    const_cg.snap = ir.main_eval_types
+    const_cg.btypes = ir.main_binding_types
+    const_cg.is_dyn = false
+    const_cg.emit = function() end
+    const_cg.new_temp = function(prefix) return "" end
+    const_cg.new_typed_temp = function(prefix, ctype) return "" end
+    const_cg.new_typed_temp = function() return "" end
+    const_cg.snapshot = function() return { 0, 0 } end
+    const_cg.rollback = function() end
+    for i = 1, #file_locals do
+        local b = file_locals[i]
+        local gt = ir.global_const_vars[b]
+        if gt == "INT" then
+            local e = file_local_exps[b]
+            local ne = (e ~= nil) and native_emit.try_compile_native_expr(const_cg, e) or "0"
+            puts("static const int64_t " .. b.cname .. " = " .. (ne or "0") .. ";")
+        elseif gt == "FLOAT" then
+            local e = file_local_exps[b]
+            local ne = (e ~= nil) and native_emit.try_compile_native_expr(const_cg, e) or "0.0"
+            puts("static const double " .. b.cname .. " = " .. (ne or "0.0") .. ";")
+        else
+            puts("static CVar " .. b.cname .. ";")
+        end
+    end
+    return file_locals, chunk_localfunc_names
+end
 
 function generate(chunk, resolved, runtime_header, source_name, opts, ir)
     if ir == nil then ir = { math_by_cname = {}, table_spec_infos = {}, spec_type_metadata = {} } end
@@ -338,10 +388,20 @@ end
         return "(CVar){.type_ = VAR_FLOAT, .data_.f = (double)(" .. lit .. ")}"
     end
 
-    local function generate_body(funcnode, ctx, is_chunk)
+    local function generate_body(funcnode, ctx, is_chunk, spec_ctx)
         local lines = {}
         local temps = {}
         local temp_counter = 0
+        local cg = {}
+        cg.lines = lines
+        cg.temps = temps
+        cg.ir = ir
+        cg.snap = (spec_ctx ~= nil and spec_ctx.snap ~= nil) and spec_ctx.snap or ((ir ~= nil and not is_chunk and ir.func_snaps ~= nil and ir.func_snaps[funcnode] ~= nil) and ir.func_snaps[funcnode] or ir.main_eval_types)
+        cg.btypes = (spec_ctx ~= nil and spec_ctx.btypes ~= nil) and spec_ctx.btypes or ir.main_binding_types
+        cg.is_dyn = (spec_ctx ~= nil and spec_ctx.is_dyn == true)
+        cg.spec_ctx = spec_ctx
+        cg.intern = intern
+        cg.c_escape = c_escape
         local cache_counter = 0
         local loop_stack = {}
         local label_stack = {}
@@ -358,11 +418,15 @@ end
             emit("#endif")
         end
 
-        local function new_temp(prefix)
+        local function new_typed_temp(prefix, ctype)
+            local id = temp_counter
             temp_counter = temp_counter + 1
-            local name = prefix .. "_" .. tostring(temp_counter)
-            temps[#temps + 1] = "CVar " .. name .. ";"
+            local name = prefix .. "_" .. tostring(id)
+            temps[#temps + 1] = "    " .. (ctype or "CVar") .. " " .. name .. ";"
             return name
+        end
+        local function new_temp(prefix)
+            return new_typed_temp(prefix, "CVar")
         end
 
         local function new_cache()
@@ -392,11 +456,19 @@ end
                 local b = ref.binding
                 if b.boxed then
                     return "FlLoadUpvalueBox(" .. b.boxname .. ")"
-end
+                end
+                local bt = native_emit.get_binding_type(cg, b)
+                if type_infer.is_num(bt) then
+                    return type_infer.box_native(b.cname, bt)
+                end
                 return b.cname
             elseif ref.kind == "upvalue" then
                 return "FlLoadUpvalueBox(_CL->upvalues[" .. tostring(ref.index) .. "])"
             elseif ref.kind == "filelocal" then
+                local ft = ir.global_const_vars[ref.binding]
+                if type_infer.is_num(ft) then
+                    return type_infer.box_native(ref.binding.cname, ft)
+                end
                 return ref.binding.cname
             elseif ref.kind == "filefunc" then
                 local f = ref.func
@@ -478,7 +550,9 @@ end
         }
 
         gen_call = function(node)
-            local result = new_temp("flua_call")
+            local dspec = native_emit.try_compile_spec_direct_call(cg, node)
+            if dspec ~= nil then return dspec end
+            local result = new_temp("flua_call_res")
             if node.method == nil and node.func.tag == "ident" and node.func.name == "FAKELUA_SET_TABLE" then
                 local tv = gen_single(node.args[1])
                 local kv = gen_single(node.args[2])
@@ -920,6 +994,45 @@ end
             end
         end
 
+        local function gen_table_ctor(node)
+
+            local t = new_temp("flua_tbl")
+            local spec_info = ir.table_spec_infos[node]
+            if spec_info ~= nil and spec_info.can_specialize and #spec_info.fields > 0 then
+                local sn = spec_info.spec_name
+                emit("SET_TABLE_SPEC(" .. t .. ", " .. sn .. ", FlGetTableStrId_" .. sn .. ", FlSetTableStrId_" .. sn .. ", " .. tostring(#spec_info.fields) .. ");")
+            else
+                emit("SET_TABLE(" .. t .. ");")
+end
+            local posi = 0
+            for i = 1, #node.fields do
+                local f = node.fields[i]
+                if f.fieldname ~= nil then
+                    local v = gen_single(f.value)
+                    emit("FlSetTableStrId(" .. t .. ", __fakelua_cache_sid_" .. tostring(intern(f.fieldname)) .. ", " .. v .. ");")
+                elseif f.key ~= nil then
+                    local lk = table_spec.classify_literal_key(f.key)
+                    if lk ~= nil and lk.kind == "string" then
+                        local sid = intern(lk.key)
+                        local v = gen_single(f.value)
+                        emit("FlSetTableStrId(" .. t .. ", __fakelua_cache_sid_" .. tostring(sid) .. ", " .. v .. ");")
+                    elseif lk ~= nil and lk.kind == "int" then
+                        local v = gen_single(f.value)
+                        emit("FlSetTableInt(" .. t .. ", " .. native_emit.format_c_int64(lk.int_value) .. ", " .. v .. ");")
+                    else
+                        local k = gen_single(f.key)
+                        local v = gen_single(f.value)
+                        emit("FlSetTable(" .. t .. ", " .. k .. ", " .. v .. ");")
+                    end
+                else
+                    posi = posi + 1
+                    gen_table_array_field(t, f.value, posi, i == #node.fields)
+                end
+            end
+            native_emit.emit_table_optional_fields(cg, t, spec_info)
+            return t
+        end
+
         gen_exp = function(node)
             local tag = node.tag
             if tag == "nil" then
@@ -951,23 +1064,26 @@ end
                     end
 end
                 local obj = gen_single(node.obj)
+                local sfr = native_emit.try_spec_field_read(cg, node.obj, obj, node.name)
+                if sfr ~= nil then return sfr end
                 local t = new_temp("flua_op")
                 emit(t .. " = FlGetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(intern(node.name)) .. ");")
                 return t
             elseif tag == "index" then
                 local obj = gen_single(node.obj)
+                local sir, lk = native_emit.try_spec_index_read(cg, node.obj, obj, node.key)
+                if sir ~= nil then return sir end
                 local t = new_temp("flua_op")
-                if node.key.tag == "number" then
-                    local kv = tonumber(node.key.text)
-                    if kv ~= nil and math.type(kv) == "integer" then
-                        emit(t .. " = FlGetTableInt(" .. obj .. ", (int64_t)(" .. tostring(kv) .. "));")
+                if lk ~= nil then
+                    if lk.kind == "int" then
+                        emit(t .. " = FlGetTableInt(" .. obj .. ", " .. native_emit.format_c_int64(lk.int_value) .. ");")
+                        return t
+                    elseif lk.kind == "string" then
+                        local sid = intern(lk.key)
+                        emit(t .. " = FlGetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(sid) .. ");")
                         return t
                     end
-                elseif node.key.tag == "string" then
-                    local sid = intern(parser.decode_string_raw(node.key.raw))
-                    emit(t .. " = FlGetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(sid) .. ");")
-                    return t
-end
+                end
                 local key = gen_single(node.key)
                 emit(t .. " = FlGetTable(" .. obj .. ", " .. key .. ");")
                 return t
@@ -976,39 +1092,7 @@ end
             elseif tag == "call" then
                 return gen_call(node)
             elseif tag == "table" then
-                local t = new_temp("flua_tbl")
-                local spec_info = ir.table_spec_infos[node]
-                if spec_info ~= nil and spec_info.can_specialize and #spec_info.fields > 0 then
-                    local sn = spec_info.spec_name
-                    emit("SET_TABLE_SPEC(" .. t .. ", " .. sn .. ", FlGetTableStrId_" .. sn .. ", FlSetTableStrId_" .. sn .. ", " .. tostring(#spec_info.fields) .. ");")
-                else
-                    emit("SET_TABLE(" .. t .. ");")
-end
-                local posi = 0
-                for i = 1, #node.fields do
-                    local f = node.fields[i]
-                    if f.fieldname ~= nil then
-                        local v = gen_single(f.value)
-                        emit("FlSetTableStrId(" .. t .. ", __fakelua_cache_sid_" .. tostring(intern(f.fieldname)) .. ", " .. v .. ");")
-                    elseif f.key ~= nil then
-                        if f.key.tag == "string" then
-                            local sid = intern(parser.decode_string_raw(f.key.raw))
-                            local v = gen_single(f.value)
-                            emit("FlSetTableStrId(" .. t .. ", __fakelua_cache_sid_" .. tostring(sid) .. ", " .. v .. ");")
-                        elseif f.key.tag == "number" and not ti_is_float_text(f.key.text) then
-                            local v = gen_single(f.value)
-                            emit("FlSetTableInt(" .. t .. ", (int64_t)(" .. f.key.text .. "), " .. v .. ");")
-                        else
-                            local k = gen_single(f.key)
-                            local v = gen_single(f.value)
-                            emit("FlSetTable(" .. t .. ", " .. k .. ", " .. v .. ");")
-                        end
-                    else
-                        posi = posi + 1
-                        gen_table_array_field(t, f.value, posi, i == #node.fields)
-                    end
-end
-                return t
+                return gen_table_ctor(node)
             elseif tag == "binop" then
                 if node.op == "and" then
                     local l = gen_single(node.l)
@@ -1029,6 +1113,10 @@ end
                     emit("}")
                     return t
 end
+                local narith = native_emit.compile_native_arith_cvar(cg, node)
+                if narith ~= nil then return narith end
+                local ncmp = native_emit.compile_native_cmp_cvar(cg, node)
+                if ncmp ~= nil then return ncmp end
                 local l = gen_single(node.l)
                 local r = gen_single(node.r)
                 local t = new_temp("flua_op")
@@ -1161,6 +1249,8 @@ end
 end
                 return t
             elseif tag == "unop" then
+                local nun = native_emit.compile_native_unop_cvar(cg, node)
+                if nun ~= nil then return nun end
                 local e = gen_single(node.e)
                 local t = new_temp("flua_op")
                 local function materialize1(frag)
@@ -1224,35 +1314,12 @@ end
             local ref = node.ref
             if ref.kind == "local" then
                 local b = ref.binding
-                local pidx = nil
-                if not is_chunk and not b.boxed and b.kind == "param" and ir ~= nil and ir.math_by_cname[funcnode.cname] ~= nil then
-                    for i = 1, #funcnode.info.params do
-                        if funcnode.info.params[i] == b then pidx = i - 1; break end
-                    end
+                local bt = native_emit.get_binding_type(cg, b)
+                if not b.boxed and type_infer.is_num(bt) then
+                    native_emit.emit_typed_assign(cg, b, bt, nil, value_frag)
+                    return
                 end
-                if pidx ~= nil then
-                    -- 数学特化克隆体内，被特化的参数是原生 int64_t/double：经 CVar 回退路径赋值时
-                    -- 必须检查 RHS 为数值并按目标类型转换，非数值则抛运行时错误（与种子一致）。
-                    local t = new_temp("flua_typed_assign")
-                    local bit = tostring(1 << pidx)
-                    emit(t .. " = " .. value_frag .. ";")
-                    emit("if ((flua_spec_mask & " .. bit .. ") != 0) {")
-                    emit("    if ((" .. t .. ").type_ != VAR_INT && (" .. t .. ").type_ != VAR_FLOAT) {")
-                    emit("        if ((flua_float_mask & " .. bit .. ") != 0) { FL_RAISE(_S, \"attempt to assign non-numeric value to typed float variable\"); }")
-                    emit("        else { FL_RAISE(_S, \"attempt to assign non-numeric value to typed int variable\"); }")
-                    emit("    }")
-                    emit("    if ((flua_float_mask & " .. bit .. ") != 0) {")
-                    emit("        if ((" .. t .. ").type_ == VAR_INT) { " .. t .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = (double)(" .. t .. ").data_.i}; }")
-                    emit("    } else {")
-                    emit("        if ((" .. t .. ").type_ == VAR_FLOAT) { " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)(" .. t .. ").data_.f}; }")
-                    emit("    }")
-                    emit("}")
-                    if b.boxed then
-                        emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", " .. t .. ");")
-                    else
-                        emit(b.cname .. " = " .. t .. ";")
-                    end
-                elseif b.boxed then
+                if b.boxed then
                     emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", " .. value_frag .. ");")
                 else
                     emit(b.cname .. " = " .. value_frag .. ";")
@@ -1271,20 +1338,28 @@ end
                 store_ident(target, value_frag)
             elseif target.tag == "field" then
                 local obj = gen_single(target.obj)
+                local sp = native_emit.lookup_var_spec(cg, target.obj)
+                if sp ~= nil and native_emit.emit_table_spec_write(cg, sp, obj, "S_" .. target.name, { kind = "string", key = target.name }, value_frag) then
+                    return
+                end
                 emit("FlSetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(intern(target.name)) .. ", " .. value_frag .. ");")
             elseif target.tag == "index" then
                 local obj = gen_single(target.obj)
-                if target.key.tag == "number" then
-                    local kv = tonumber(target.key.text)
-                    if kv ~= nil and math.type(kv) == "integer" then
-                        emit("FlSetTableInt(" .. obj .. ", (int64_t)(" .. tostring(kv) .. "), " .. value_frag .. ");")
+                local sp = native_emit.lookup_var_spec(cg, target.obj)
+                local lk = table_spec.classify_literal_key(target.key)
+                if sp ~= nil and lk ~= nil and native_emit.emit_table_spec_write(cg, sp, obj, lk.desc, lk, value_frag) then
+                    return
+                end
+                if lk ~= nil then
+                    if lk.kind == "int" then
+                        emit("FlSetTableInt(" .. obj .. ", " .. native_emit.format_c_int64(lk.int_value) .. ", " .. value_frag .. ");")
+                        return
+                    elseif lk.kind == "string" then
+                        local sid = intern(lk.key)
+                        emit("FlSetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(sid) .. ", " .. value_frag .. ");")
                         return
                     end
-                elseif target.key.tag == "string" then
-                    local sid = intern(parser.decode_string_raw(target.key.raw))
-                    emit("FlSetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(sid) .. ", " .. value_frag .. ");")
-                    return
-end
+                end
                 local key = gen_single(target.key)
                 emit("FlSetTable(" .. obj .. ", " .. key .. ", " .. value_frag .. ");")
             else
@@ -1292,9 +1367,10 @@ end
             end
         end
 
-        local function emit_return(value_frag)
+        local function emit_return(value_frag, ctype)
+            local ct = ctype or "CVar"
             emit("#if FL_SPEC_TRACK_FRAME")
-            emit("{ CVar __fl_frame_ret = " .. value_frag .. "; FL_LUA_POP(&__fl_saved_frame); return __fl_frame_ret; }")
+            emit("{ " .. ct .. " __fl_frame_ret = " .. value_frag .. "; FL_LUA_POP(&__fl_saved_frame); return __fl_frame_ret; }")
             emit("#else")
             emit("return " .. value_frag .. ";")
             emit("#endif")
@@ -1339,26 +1415,90 @@ for i = 1, #stmt.targets do
 end
         end
 
+        local function gen_stmt_fornum(stmt)
+
+            if native_emit.try_emit_typed_fornum(cg, stmt) then
+                -- emitted typed numeric for loop
+            else
+            local ctrl = new_temp("flua_for_ctrl")
+            local endv = new_temp("flua_for_end")
+            local stepv = new_temp("flua_for_step")
+            emit(ctrl .. " = " .. gen_single(stmt.init) .. ";")
+            emit(endv .. " = " .. gen_single(stmt.limit) .. ";")
+            if stmt.step ~= nil then
+                emit(stepv .. " = " .. gen_single(stmt.step) .. ";")
+            else
+                emit(stepv .. " = (CVar){.type_ = VAR_INT, .data_.i = 1};")
+end
+            emit("if (LIKELY(" .. stepv .. ".type_ == VAR_INT)) { if (UNLIKELY(" .. stepv .. ".data_.i == 0)) { FL_RAISE(_S, \"'for' step is zero\"); } } else if (" .. stepv .. ".type_ == VAR_FLOAT) { if (UNLIKELY(" .. stepv .. ".data_.f == 0.0)) { FL_RAISE(_S, \"'for' step is zero\"); } } else { FL_RAISE(_S, \"'for' step must be a number\"); }")
+            local b = stmt.binding
+            temp_counter = temp_counter + 1
+            local uniq = tostring(temp_counter)
+            local cont_label = "flua_for_cont_" .. uniq
+            -- Lua 5.4 FORPREP：init 与 step 都是整数时走整数 forlimit（浮点 limit 经 FlForLimitToInt
+            -- 裁剪；NaN / 超范围按 step 方向决定跳过），与种子 CompileDynamicForLoop 对齐。
+            emit("if (" .. ctrl .. ".type_ == VAR_INT && " .. stepv .. ".type_ == VAR_INT) {")
+            emit("int64_t flua_for_icttrl_" .. uniq .. " = " .. ctrl .. ".data_.i;")
+            emit("int64_t flua_for_ilim_" .. uniq .. " = 0;")
+            emit("int flua_for_skip_" .. uniq .. " = 0;")
+            emit("if (" .. endv .. ".type_ == VAR_INT) {")
+            emit("    flua_for_ilim_" .. uniq .. " = " .. endv .. ".data_.i;")
+            emit("} else if (" .. endv .. ".type_ == VAR_FLOAT) {")
+            emit("    flua_for_skip_" .. uniq .. " = FlForLimitToInt(" .. endv .. ".data_.f, " .. stepv .. ".data_.i, &flua_for_ilim_" .. uniq .. ");")
+            emit("} else { FL_RAISE(_S, \"'for' limit must be a number\"); }")
+            emit("if (!flua_for_skip_" .. uniq .. ") {")
+            emit("flua_for_skip_" .. uniq .. " = (" .. stepv .. ".data_.i > 0) ? (flua_for_icttrl_" .. uniq .. " > flua_for_ilim_" .. uniq .. ") : (flua_for_icttrl_" .. uniq .. " < flua_for_ilim_" .. uniq .. ");")
+            emit("}")
+            emit("while (!flua_for_skip_" .. uniq .. ") {")
+            if b.boxed then
+                emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
+                emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", (CVar){.type_ = VAR_INT, .data_.i = flua_for_icttrl_" .. uniq .. "});")
+            else
+                emit("CVar " .. b.cname .. " = (CVar){.type_ = VAR_INT, .data_.i = flua_for_icttrl_" .. uniq .. "};")
+end
+            loop_stack[#loop_stack + 1] = { cont = cont_label }
+            gen_block(stmt.block)
+            loop_stack[#loop_stack] = nil
+            emit(cont_label .. ":")
+            emit("if (!FlForIntAdvance(&flua_for_icttrl_" .. uniq .. ", " .. stepv .. ".data_.i)) break;")
+            emit("if ((" .. stepv .. ".data_.i > 0 && flua_for_icttrl_" .. uniq .. " > flua_for_ilim_" .. uniq .. ") || (" .. stepv .. ".data_.i < 0 && flua_for_icttrl_" .. uniq .. " < flua_for_ilim_" .. uniq .. ")) break;")
+            emit("}")
+            emit("} else {")
+            emit("if (" .. ctrl .. ".type_ != VAR_INT && " .. ctrl .. ".type_ != VAR_FLOAT) { FL_RAISE(_S, \"'for' initial value must be a number\"); }")
+            emit("if (" .. endv .. ".type_ != VAR_INT && " .. endv .. ".type_ != VAR_FLOAT) { FL_RAISE(_S, \"'for' limit must be a number\"); }")
+            emit("double flua_for_fctrl_" .. uniq .. " = CVAR_TO_DOUBLE(" .. ctrl .. ");")
+            emit("double flua_for_fend_" .. uniq .. " = CVAR_TO_DOUBLE(" .. endv .. ");")
+            emit("double flua_for_fstep_" .. uniq .. " = CVAR_TO_DOUBLE(" .. stepv .. ");")
+            -- 浮点 FORPREP 用严格 <（NaN limit 不跳过，循环体执行一次），FORLOOP 步进后用 <=。
+            emit("int flua_for_started_" .. uniq .. " = 0;")
+            emit("while (1) {")
+            emit("if (!flua_for_started_" .. uniq .. ") {")
+            emit("    flua_for_started_" .. uniq .. " = 1;")
+            emit("    if ((flua_for_fstep_" .. uniq .. " > 0 && (flua_for_fend_" .. uniq .. " < flua_for_fctrl_" .. uniq .. ")) || (flua_for_fstep_" .. uniq .. " < 0 && (flua_for_fctrl_" .. uniq .. " < flua_for_fend_" .. uniq .. "))) break;")
+            emit("} else {")
+            emit("    flua_for_fctrl_" .. uniq .. " += flua_for_fstep_" .. uniq .. ";")
+            emit("    if ((flua_for_fstep_" .. uniq .. " > 0 && !(flua_for_fctrl_" .. uniq .. " <= flua_for_fend_" .. uniq .. ")) || (flua_for_fstep_" .. uniq .. " < 0 && !(flua_for_fend_" .. uniq .. " <= flua_for_fctrl_" .. uniq .. "))) break;")
+            emit("}")
+            if b.boxed then
+                emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
+                emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", (CVar){.type_ = VAR_FLOAT, .data_.f = flua_for_fctrl_" .. uniq .. "});")
+            else
+                emit("CVar " .. b.cname .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = flua_for_fctrl_" .. uniq .. "};")
+end
+            loop_stack[#loop_stack + 1] = { cont = cont_label .. "f" }
+            gen_block(stmt.block)
+            loop_stack[#loop_stack] = nil
+            emit(cont_label .. "f: ;")
+            emit("}")
+            emit("}")
+            end
+        end
+
         gen_stmt = function(stmt)
             loc_set(stmt.line or 1)
             local tag = stmt.tag
             if tag == "local" then
-local vals = eval_values(stmt.exps, #stmt.names)
-                for i = 1, #stmt.names do
-                    local b = stmt.bindings[i]
-                    if is_chunk then
-                        emit(b.cname .. " = " .. vals[i] .. ";")
-                    elseif b.boxed then
-                        emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
-                        emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", " .. vals[i] .. ");")
-                    else
-                        emit("CVar " .. b.cname .. " = " .. vals[i] .. ";")
-                    end
-end
-                -- 多余表达式仍须求值（副作用），与种子 CompileStmtLocalVar 一致。
-                for i = #stmt.names + 1, #stmt.exps do
-                    gen_exp(stmt.exps[i])
-end
+                native_emit.emit_local_stmt(cg, stmt, is_chunk)
             elseif tag == "localfunc" then
                 local b = stmt.binding
                 local cfrag = make_closure_fragment(stmt.func)
@@ -1382,11 +1522,22 @@ end
 end
             elseif tag == "assign" then
                 if #stmt.targets == 1 then
-                    local vals = eval_values(stmt.exps, 1)
-                    store_target(stmt.targets[1], vals[1])
+                    local tg = stmt.targets[1]
+                    if tg.tag == "ident" and tg.ref ~= nil and tg.ref.kind == "local" and not tg.ref.binding.boxed then
+                        local bt = native_emit.get_binding_type(cg, tg.ref.binding)
+                        if type_infer.is_num(bt) and #stmt.exps >= 1 then
+                            native_emit.emit_typed_assign(cg, tg.ref.binding, bt, stmt.exps[1], nil)
+                        else
+                            local vals = eval_values(stmt.exps, 1)
+                            store_target(tg, vals[1])
+                        end
+                    else
+                        local vals = eval_values(stmt.exps, 1)
+                        store_target(tg, vals[1])
+                    end
                 else
                     gen_multi_assign(stmt)
-end
+                end
                 for i = #stmt.targets + 1, #stmt.exps do
                     gen_exp(stmt.exps[i])
 end
@@ -1401,8 +1552,8 @@ end
                 -- 若在 emit("} else if") 之前调用，语句会落进上一个分支体内。嵌套 else 结构发射。
                 local function gen_if_from(idx)
                     local clause = stmt.clauses[idx]
-                    local cfrag = gen_single(clause.cond)
-                    emit("if (FlIsTrue(" .. cfrag .. ")) {")
+                    local cbool = native_emit.compile_cond_bool(cg, clause.cond)
+                    emit("if (" .. cbool .. ") {")
                     gen_block(clause.block)
                     if idx < #stmt.clauses or stmt.else_block ~= nil then
                         emit("} else {")
@@ -1418,13 +1569,22 @@ end
 end
                 gen_if_from(1)
             elseif tag == "while" then
-                emit("while (1) {")
-                local cfrag = gen_single(stmt.cond)
-                emit("if (!(FlIsTrue(" .. cfrag .. "))) break;")
-                loop_stack[#loop_stack + 1] = { cont = nil }
-                gen_block(stmt.block)
-                loop_stack[#loop_stack] = nil
-                emit("}")
+                local nb = native_emit.try_native_bool(cg, stmt.cond, true)
+                if nb ~= nil then
+                    emit("while (" .. nb .. ") {")
+                    loop_stack[#loop_stack + 1] = { cont = nil }
+                    gen_block(stmt.block)
+                    loop_stack[#loop_stack] = nil
+                    emit("}")
+                else
+                    emit("while (1) {")
+                    local cbool = native_emit.compile_cond_bool(cg, stmt.cond)
+                    emit("if (!(" .. cbool .. ")) break;")
+                    loop_stack[#loop_stack + 1] = { cont = nil }
+                    gen_block(stmt.block)
+                    loop_stack[#loop_stack] = nil
+                    emit("}")
+                end
             elseif tag == "repeat" then
                 emit("do {")
                 temp_counter = temp_counter + 1
@@ -1435,83 +1595,13 @@ end
                 -- until 条件可见 repeat 块内声明的 local：条件放在块的 C 作用域内求值。
                 gen_block(stmt.block, function()
                     emit(cont_label .. ": ;")
-                    local cfrag = gen_single(stmt.cond)
-                    emit("if (FlIsTrue(" .. cfrag .. ")) break;")
+                    local cbool = native_emit.compile_cond_bool(cg, stmt.cond)
+                    emit("if (" .. cbool .. ") break;")
 end)
                 loop_stack[#loop_stack] = nil
                 emit("} while (1);")
             elseif tag == "fornum" then
-                local ctrl = new_temp("flua_for_ctrl")
-                local endv = new_temp("flua_for_end")
-                local stepv = new_temp("flua_for_step")
-                emit(ctrl .. " = " .. gen_single(stmt.init) .. ";")
-                emit(endv .. " = " .. gen_single(stmt.limit) .. ";")
-                if stmt.step ~= nil then
-                    emit(stepv .. " = " .. gen_single(stmt.step) .. ";")
-                else
-                    emit(stepv .. " = (CVar){.type_ = VAR_INT, .data_.i = 1};")
-end
-                emit("if (LIKELY(" .. stepv .. ".type_ == VAR_INT)) { if (UNLIKELY(" .. stepv .. ".data_.i == 0)) { FL_RAISE(_S, \"'for' step is zero\"); } } else if (" .. stepv .. ".type_ == VAR_FLOAT) { if (UNLIKELY(" .. stepv .. ".data_.f == 0.0)) { FL_RAISE(_S, \"'for' step is zero\"); } } else { FL_RAISE(_S, \"'for' step must be a number\"); }")
-                local b = stmt.binding
-                temp_counter = temp_counter + 1
-                local uniq = tostring(temp_counter)
-                local cont_label = "flua_for_cont_" .. uniq
-                -- Lua 5.4 FORPREP：init 与 step 都是整数时走整数 forlimit（浮点 limit 经 FlForLimitToInt
-                -- 裁剪；NaN / 超范围按 step 方向决定跳过），与种子 CompileDynamicForLoop 对齐。
-                emit("if (" .. ctrl .. ".type_ == VAR_INT && " .. stepv .. ".type_ == VAR_INT) {")
-                emit("int64_t flua_for_icttrl_" .. uniq .. " = " .. ctrl .. ".data_.i;")
-                emit("int64_t flua_for_ilim_" .. uniq .. " = 0;")
-                emit("int flua_for_skip_" .. uniq .. " = 0;")
-                emit("if (" .. endv .. ".type_ == VAR_INT) {")
-                emit("    flua_for_ilim_" .. uniq .. " = " .. endv .. ".data_.i;")
-                emit("} else if (" .. endv .. ".type_ == VAR_FLOAT) {")
-                emit("    flua_for_skip_" .. uniq .. " = FlForLimitToInt(" .. endv .. ".data_.f, " .. stepv .. ".data_.i, &flua_for_ilim_" .. uniq .. ");")
-                emit("} else { FL_RAISE(_S, \"'for' limit must be a number\"); }")
-                emit("if (!flua_for_skip_" .. uniq .. ") {")
-                emit("flua_for_skip_" .. uniq .. " = (" .. stepv .. ".data_.i > 0) ? (flua_for_icttrl_" .. uniq .. " > flua_for_ilim_" .. uniq .. ") : (flua_for_icttrl_" .. uniq .. " < flua_for_ilim_" .. uniq .. ");")
-                emit("}")
-                emit("while (!flua_for_skip_" .. uniq .. ") {")
-                if b.boxed then
-                    emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
-                    emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", (CVar){.type_ = VAR_INT, .data_.i = flua_for_icttrl_" .. uniq .. "});")
-                else
-                    emit("CVar " .. b.cname .. " = (CVar){.type_ = VAR_INT, .data_.i = flua_for_icttrl_" .. uniq .. "};")
-end
-                loop_stack[#loop_stack + 1] = { cont = cont_label }
-                gen_block(stmt.block)
-                loop_stack[#loop_stack] = nil
-                emit(cont_label .. ":")
-                emit("if (!FlForIntAdvance(&flua_for_icttrl_" .. uniq .. ", " .. stepv .. ".data_.i)) break;")
-                emit("if ((" .. stepv .. ".data_.i > 0 && flua_for_icttrl_" .. uniq .. " > flua_for_ilim_" .. uniq .. ") || (" .. stepv .. ".data_.i < 0 && flua_for_icttrl_" .. uniq .. " < flua_for_ilim_" .. uniq .. ")) break;")
-                emit("}")
-                emit("} else {")
-                emit("if (" .. ctrl .. ".type_ != VAR_INT && " .. ctrl .. ".type_ != VAR_FLOAT) { FL_RAISE(_S, \"'for' initial value must be a number\"); }")
-                emit("if (" .. endv .. ".type_ != VAR_INT && " .. endv .. ".type_ != VAR_FLOAT) { FL_RAISE(_S, \"'for' limit must be a number\"); }")
-                emit("double flua_for_fctrl_" .. uniq .. " = CVAR_TO_DOUBLE(" .. ctrl .. ");")
-                emit("double flua_for_fend_" .. uniq .. " = CVAR_TO_DOUBLE(" .. endv .. ");")
-                emit("double flua_for_fstep_" .. uniq .. " = CVAR_TO_DOUBLE(" .. stepv .. ");")
-                -- 浮点 FORPREP 用严格 <（NaN limit 不跳过，循环体执行一次），FORLOOP 步进后用 <=。
-                emit("int flua_for_started_" .. uniq .. " = 0;")
-                emit("while (1) {")
-                emit("if (!flua_for_started_" .. uniq .. ") {")
-                emit("    flua_for_started_" .. uniq .. " = 1;")
-                emit("    if ((flua_for_fstep_" .. uniq .. " > 0 && (flua_for_fend_" .. uniq .. " < flua_for_fctrl_" .. uniq .. ")) || (flua_for_fstep_" .. uniq .. " < 0 && (flua_for_fctrl_" .. uniq .. " < flua_for_fend_" .. uniq .. "))) break;")
-                emit("} else {")
-                emit("    flua_for_fctrl_" .. uniq .. " += flua_for_fstep_" .. uniq .. ";")
-                emit("    if ((flua_for_fstep_" .. uniq .. " > 0 && !(flua_for_fctrl_" .. uniq .. " <= flua_for_fend_" .. uniq .. ")) || (flua_for_fstep_" .. uniq .. " < 0 && !(flua_for_fend_" .. uniq .. " <= flua_for_fctrl_" .. uniq .. "))) break;")
-                emit("}")
-                if b.boxed then
-                    emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
-                    emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", (CVar){.type_ = VAR_FLOAT, .data_.f = flua_for_fctrl_" .. uniq .. "});")
-                else
-                    emit("CVar " .. b.cname .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = flua_for_fctrl_" .. uniq .. "};")
-end
-                loop_stack[#loop_stack + 1] = { cont = cont_label .. "f" }
-                gen_block(stmt.block)
-                loop_stack[#loop_stack] = nil
-                emit(cont_label .. "f: ;")
-                emit("}")
-                emit("}")
+                gen_stmt_fornum(stmt)
             elseif tag == "forin" then
                 -- pairs(t) 单参数形态走表展开特化（与 CGen 一致），其余走迭代器协议
                 local is_pairs_spec = false
@@ -1565,6 +1655,9 @@ end
                         error("unsupported in codegen: generic for over native iterator at " .. tostring(stmt.line) .. ":" .. tostring(stmt.col))
                     end
                     local vals = eval_values(stmt.exps, 3)
+                    for ei = 4, #stmt.exps do
+                        emit("(void)(" .. gen_single(stmt.exps[ei]) .. ");")
+                    end
                     local iter_t = new_temp("flua_for_iter")
                     local state_t = new_temp("flua_for_state")
                     local ctrl_t = new_temp("flua_for_ctrl")
@@ -1594,13 +1687,17 @@ end
 end
             elseif tag == "return" then
                 if #stmt.exps == 0 then
-                    emit_return("kNil")
+                    local rc = (spec_ctx ~= nil and type_infer.is_num(spec_ctx.ret_type)) and type_infer.ret_ctype(spec_ctx.ret_type) or "CVar"
+                    local dv = (rc == "int64_t") and "0" or ((rc == "double") and "0.0" or "kNil")
+                    emit_return(dv, rc)
                 elseif #stmt.exps == 1 then
                     local e = stmt.exps[1]
-                    if is_expandable(e) then
-                        emit_return(gen_exp(e))
+                    if spec_ctx ~= nil and type_infer.is_num(spec_ctx.ret_type) then
+                        native_emit.emit_native_return(cg, e, is_expandable(e), emit_return)
+                    elseif is_expandable(e) then
+                        emit_return(gen_exp(e), "CVar")
                     else
-                        emit_return(gen_single(e))
+                        emit_return(gen_single(e), "CVar")
                     end
                 else
                     local last = stmt.exps[#stmt.exps]
@@ -1613,13 +1710,13 @@ end
                         for i = 1, nprefix do
                             emit(arr .. "[" .. tostring(i - 1) .. "] = " .. gen_single(stmt.exps[i]) .. ";")
                         end
-                        emit_return("FlCombineMulti(_S, " .. tostring(nprefix) .. ", " .. arr .. ", " .. gen_exp(last) .. ")")
+                        emit_return("FlCombineMulti(_S, " .. tostring(nprefix) .. ", " .. arr .. ", " .. gen_exp(last) .. ")", "CVar")
                     else
                         local vals = {}
                         for i = 1, #stmt.exps do
                             vals[#vals + 1] = gen_single(stmt.exps[i])
                         end
-                        emit_return("FlMakeMulti(_S, " .. tostring(#vals) .. ", " .. table.concat(vals, ", ") .. ")")
+                        emit_return("FlMakeMulti(_S, " .. tostring(#vals) .. ", " .. table.concat(vals, ", ") .. ")", "CVar")
                     end
 end
             elseif tag == "goto" then
@@ -1681,6 +1778,14 @@ end
             emit("}")
         end
 
+        cg.emit = emit
+        cg.new_temp = new_temp
+        cg.new_typed_temp = new_typed_temp
+        cg.gen_single = gen_single
+        cg.gen_exp = gen_exp
+        cg.gen_block = gen_block
+        cg.loop_stack = loop_stack
+
         if not is_chunk then
             for i = 1, #funcnode.info.params do
                 local b = funcnode.info.params[i]
@@ -1707,11 +1812,28 @@ end
 
     -- 先生成所有函数体（副作用：登记字符串 intern），再按固定顺序组装翻译单元
     local bodies = {}
+    local spec_bodies = {}
     for i = 1, #all_funcs do
         local f = all_funcs[i]
-        bodies[f] = generate_body(f, f.info.ctx, false)
+        local mi = ir.math_by_cname[f.cname]
+        if mi ~= nil then
+            spec_bodies[f] = {}
+            local nspecs = 1 << #mi.indices
+            for bm = 0, nspecs - 1 do
+                spec_bodies[f][bm] = generate_body(f, f.info.ctx, false, {
+                    bitmask = bm,
+                    ret_type = mi.ret_types[bm],
+                    snap = mi.snapshots[bm],
+                    btypes = mi.binding_types[bm],
+                    is_dyn = false,
+                })
+            end
+            bodies[f] = generate_body(f, f.info.ctx, false, { is_dyn = true })
+        else
+            bodies[f] = generate_body(f, f.info.ctx, false, nil)
+        end
     end
-    local chunk_body = generate_body(nil, chunk_ctx, true)
+    local chunk_body = generate_body(nil, chunk_ctx, true, nil)
     for i = 1, #chunk.stmts do
         local stmt = chunk.stmts[i]
         if stmt.tag == "local" or stmt.tag == "localfunc" then
@@ -1768,7 +1890,12 @@ end
     end
     local function puts_all(list)
         for i = 1, #list do
-            puts(list[i])
+            local line = list[i]
+            if string.sub(line, 1, 1) == "#" then
+                puts(line)
+            else
+                puts("    " .. line)
+            end
         end
     end
 
@@ -1941,22 +2068,7 @@ clock_t clock(void);
     puts("static const CVar kFalse = (CVar){.type_ = VAR_BOOL, .data_.b = false};")
     spec_emit.emit_table_spec_types(ir, puts, intern, c_escape)
 
-    local file_locals = {}
-    local chunk_localfunc_names = {}
-    for i = 1, #chunk.stmts do
-        local stmt = chunk.stmts[i]
-        if stmt.tag == "local" then
-            for j = 1, #stmt.bindings do
-                file_locals[#file_locals + 1] = stmt.bindings[j]
-            end
-        elseif stmt.tag == "localfunc" then
-            file_locals[#file_locals + 1] = stmt.binding
-            chunk_localfunc_names[stmt.func] = stmt.name
-        end
-    end
-    for i = 1, #file_locals do
-        puts("static CVar " .. file_locals[i].cname .. ";")
-    end
+    local file_locals, chunk_localfunc_names = emit_file_globals(chunk, ir, puts)
 
     local sym_prefix = (opts ~= nil and opts.symbol_prefix ~= nil) and opts.symbol_prefix or ""
     local fn_storage = (sym_prefix ~= "") and "static " or ""
@@ -1972,7 +2084,9 @@ clock_t clock(void);
         puts(chunk_body.temps[i])
     end
     for i = 1, #file_locals do
-        puts(file_locals[i].cname .. " = (CVar){.type_ = VAR_NIL};")
+        if not type_infer.is_num(ir.global_const_vars[file_locals[i]]) then
+            puts(file_locals[i].cname .. " = (CVar){.type_ = VAR_NIL};")
+        end
     end
     puts_all(chunk_body.lines)
     puts("__fakelua_init_flag__ = true;")
@@ -2002,7 +2116,7 @@ clock_t clock(void);
         return "(anonymous)"
     end
 
-    emit_func_impls(all_funcs, bodies, ir, puts, puts_all, spec_entry_lines, spec_exit_lines, display_of, fn_storage)
+    emit_func_impls(all_funcs, bodies, spec_bodies, ir, puts, puts_all, spec_entry_lines, spec_exit_lines, display_of, fn_storage)
 
     emit_fn_map(all_funcs, ir, puts, c_escape, display_of)
     puts("void *" .. sym_prefix .. "__fakelua_bind(void *s, void *temp, void *constant, const char *file, int64_t (*intern)(void *, const char *, size_t), void *active_loc, const void *vm_ver, void *lua_frames, int *lua_depth, const void *const_alloc) {")
