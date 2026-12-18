@@ -735,6 +735,8 @@ struct GenResult {
     std::string recorded_c_code;
     // 函数名->函数元信息
     std::unordered_map<std::string, JitFunctionInfo> function_names;
+    // true 时 JIT 直接从生成 C 里的 __fakelua_aot_manifest / __fakelua_aot_manifest_count 注册函数与 __fakelua_init
+    bool use_aot_manifest = false;
 };
 
 

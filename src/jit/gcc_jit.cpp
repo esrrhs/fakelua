@@ -461,33 +461,65 @@ void GccJitter::Compile(const ParseResult &pr, const GenResult &gr, const Compil
     // Own this exact image's location before init: init may throw or compile
     // another module recursively, so GetLuaLocs().back() is not reliable.
     handle->SetLuaLoc(BindGeneratedCode(dlsym_lambda("__fakelua_bind"), s_, JIT_GCC, pr.file_name));
+    struct FlAotFunction {
+        const char *lua_name;
+        const void *addr;
+        int params_count;
+        int is_vararg;
+    };
+    const FlAotFunction *manifest = nullptr;
+    const unsigned int *manifest_cnt = nullptr;
+
     // Validate before publication/registration. Runtime init executes separately
     // for every private image, including cache hits.
-    for (const auto &[name, info]: gr.function_names) {
-        const auto &symbol = info.c_symbol_name.empty() ? name : info.c_symbol_name;
-        if (!dlsym_lambda(symbol)) {
+    if (gr.use_aot_manifest) {
+        manifest = static_cast<const FlAotFunction *>(dlsym_lambda("__fakelua_aot_manifest"));
+        manifest_cnt = static_cast<const unsigned int *>(dlsym_lambda("__fakelua_aot_manifest_count"));
+        if (!manifest || !manifest_cnt) {
             cache.Invalidate();
-            ThrowFakeluaException("GCC image missing function " + symbol);
+            ThrowFakeluaException("GCC image missing __fakelua_aot_manifest");
+        }
+    } else {
+        for (const auto &[name, info]: gr.function_names) {
+            const auto &symbol = info.c_symbol_name.empty() ? name : info.c_symbol_name;
+            if (!dlsym_lambda(symbol)) {
+                cache.Invalidate();
+                ThrowFakeluaException("GCC image missing function " + symbol);
+            }
         }
     }
     if (!cache_hit && !published_before_load) cache.Publish(so_file, dep_file, c_file);
     cache.Release();// init may call native code which recursively compiles Lua
 
     // ---- Common post-load: register compiled functions + call init ----
-    LOG_DEBUG(s_, "engine", "GCC: registering {} functions from {}", gr.function_names.size(), so_file);
     const uint64_t anon_seq = s_->NextAnonFnSeq();
-    for (const auto &[name, info]: gr.function_names) {
-        const std::string &sym = info.c_symbol_name.empty() ? name : info.c_symbol_name;
-        void *func_ptr = dlsym_lambda(sym);
-        if (!func_ptr) {
-            ThrowFakeluaException(std::format("GCC compile failed, symbol resolution failed for {} in {}", name, so_file));
+    void *init_ptr = nullptr;
+    if (gr.use_aot_manifest) {
+        LOG_DEBUG(s_, "engine", "GCC: registering {} manifest functions from {}", *manifest_cnt, so_file);
+        for (unsigned i = 0; i < *manifest_cnt; ++i) {
+            const auto &e = manifest[i];
+            const std::string vm_name = std::string_view(e.lua_name).starts_with("__fl_func_")
+                                                ? std::format("{}#{}", e.lua_name, anon_seq)
+                                                : std::string(e.lua_name);
+            s_->GetVM().RegisterFunction(VmFunction(vm_name, e.params_count, JIT_GCC, const_cast<void *>(e.addr), handle, e.is_vararg != 0));
+            if (std::string_view(e.lua_name) == kInitFunctionName) {
+                init_ptr = const_cast<void *>(e.addr);
+            }
         }
-        const std::string vm_name = name.starts_with("__fl_func_") ? std::format("{}#{}", name, anon_seq) : name;
-        s_->GetVM().RegisterFunction(VmFunction(vm_name, info.params_count, JIT_GCC, func_ptr, handle, info.is_vararg));
-        LOG_DEBUG(s_, "engine", "Registered gcc function {} with {} params (vararg: {}) at address {}", vm_name, info.params_count, info.is_vararg, func_ptr);
+    } else {
+        LOG_DEBUG(s_, "engine", "GCC: registering {} functions from {}", gr.function_names.size(), so_file);
+        for (const auto &[name, info]: gr.function_names) {
+            const std::string &sym = info.c_symbol_name.empty() ? name : info.c_symbol_name;
+            void *func_ptr = dlsym_lambda(sym);
+            if (!func_ptr) {
+                ThrowFakeluaException(std::format("GCC compile failed, symbol resolution failed for {} in {}", name, so_file));
+            }
+            const std::string vm_name = name.starts_with("__fl_func_") ? std::format("{}#{}", name, anon_seq) : name;
+            s_->GetVM().RegisterFunction(VmFunction(vm_name, info.params_count, JIT_GCC, func_ptr, handle, info.is_vararg));
+            LOG_DEBUG(s_, "engine", "Registered gcc function {} with {} params (vararg: {}) at address {}", vm_name, info.params_count, info.is_vararg, func_ptr);
+        }
+        init_ptr = dlsym_lambda(kInitFunctionName);
     }
-
-    void *init_ptr = dlsym_lambda(kInitFunctionName);
     if (init_ptr) {
         State::ConstAllocScope const_alloc(s_);
         inter::DispatchCall(s_, init_ptr, nullptr, 0, JIT_GCC);

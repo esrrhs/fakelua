@@ -94,13 +94,12 @@ function detect_version(hdrp, version_override)
     return nil
 end
 
--- 符号清单文件：每行 "<kind> <name>"（kind=func|value|root），# 开头为注释
-function read_symbols(path)
-    local content = read_all(path)
-    if content == nil then
-        return nil
-    end
+-- 符号清单解析：每行 "<kind> <name>"（kind=func|value|root），# 开头为注释
+function parse_symbols_text(content)
     local symbols = {}
+    if content == nil or content == "" then
+        return symbols
+    end
     for line in string.gmatch(content, "[^\n]+") do
         local kind, name = string.match(line, "^%s*(%S+)%s+(%S+)%s*$")
         if kind ~= nil and string.sub(line, 1, 1) ~= "#" then
@@ -108,6 +107,14 @@ function read_symbols(path)
         end
     end
     return symbols
+end
+
+function read_symbols(path)
+    local content = read_all(path)
+    if content == nil then
+        return nil
+    end
+    return parse_symbols_text(content)
 end
 
 -- 收集输入 Lua 文件：每个输入项可以是单个 .lua 文件或目录（目录内按字节字典序收集全部 .lua）。
@@ -649,7 +656,9 @@ function parse_cli()
         if a == nil then
             break
         end
-        if a == "--help" or a == "-h" then
+        if a == "--worker" then
+            return { action = "worker" }
+        elseif a == "--help" or a == "-h" then
             show_help = true
             i = i + 1
         elseif a == "--once" then

@@ -37,6 +37,9 @@ private:
     // 核心编译流程实现，由 CompileFile 和 CompileString 调用
     ParseResult Compile(MyFlexer &f, const CompileConfig &cfg);
 
+    // 当 FAKELUA_SELFHOST_COMPILER 设置且 !cfg.skip_jit 时，完全通过自举单 exe 编译并加载
+    ParseResult CompileViaSelfhost(const std::string &compiler_path, const std::string &file_name, bool from_string, const std::string &source, const CompileConfig &cfg);
+
 private:
     State *s_;// FakeLua 状态指针
     std::string last_recorded_c_code_;

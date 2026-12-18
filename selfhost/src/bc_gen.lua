@@ -513,6 +513,18 @@ function compile_call(fs, node, preserve_multi, is_tail)
     local unbox = preserve_multi and 0 or 1
     local nargs = #node.args
 
+    -- 0. 编译期内置宏 FAKELUA_SET_TABLE(t, k, v) -> OP_SETTABLE
+    if node.method == nil and node.func.tag == "ident" and node.func.name == "FAKELUA_SET_TABLE" then
+        local tr = compile_single(fs, node.args[1])
+        local kr = compile_single(fs, node.args[2])
+        local vr = compile_single(fs, node.args[3])
+        emit(fs, OP_SETTABLE, tr, kr, vr, 0)
+        local res = alloc_reg(fs)
+        emit(fs, OP_LOADNIL, res, 1, 0, 0)
+        fs.cur_line = prev_line
+        return res
+    end
+
     -- 1. 方法调用 obj:method(args...) -> STRMETHOD（表则查表调闭包，非表则调 string.<method>）
     if node.method ~= nil then
         local base = alloc_reg(fs)
@@ -1449,6 +1461,21 @@ function generate(chunk, resolved, opts)
             end
             if f.lua_qualified ~= nil and f.lua_qualified ~= "" and f.lua_qualified ~= f.lua_bare then
                 unit.exports[#unit.exports + 1] = { name = f.lua_qualified, proto_idx = p.idx }
+            end
+        elseif st.tag == "localfunc" then
+            local f = st.func
+            local nparams = #f.params
+            if f.vararg then
+                nparams = nparams + 1
+            end
+            local frame_name = chunk.package_explicit and (chunk.package .. "." .. st.name) or st.name
+            local p = new_proto(unit, frame_name, nparams, f.vararg == true)
+            unit.proto_of[f] = p
+            file_func_nodes[#file_func_nodes + 1] = f
+            unit.exports[#unit.exports + 1] = { name = st.name, proto_idx = p.idx }
+            local qual = chunk.package .. "." .. st.name
+            if qual ~= st.name then
+                unit.exports[#unit.exports + 1] = { name = qual, proto_idx = p.idx }
             end
         end
     end

@@ -217,6 +217,9 @@ end
                 node.ref = { kind = "native", name = node.name }
                 return node.ref
             end
+            if is_write then
+                error("SemanticAnalysis check failed, undeclared variable '" .. node.name .. "' on the left side of assignment; fakelua has no implicit globals, declare it with 'local' before assigning at " .. tostring(node.line) .. ":" .. tostring(node.col))
+            end
             error("SemanticAnalysis check failed, unknown variable '" .. node.name .. "'; fakelua has no implicit globals, declare it with 'local' first at " .. tostring(node.line) .. ":" .. tostring(node.col))
         end
         if is_write then
@@ -254,7 +257,7 @@ end
             funcnode.cname = "__fl_func_" .. tostring(next_func_seq)
         end
         if funcnode.display_name == nil then
-            funcnode.display_name = funcnode.cname
+            funcnode.display_name = "(anonymous)"
         end
         local info = {
             cname = funcnode.cname,
@@ -395,12 +398,52 @@ end
         end
     end
 
+    local known_module_constants = {
+        ["math.pi"] = true, ["math.huge"] = true,
+        ["math.maxinteger"] = true, ["math.mininteger"] = true,
+        ["utf8.charpattern"] = true, ["string.charpattern"] = true,
+    }
+    local function walk_callee(ctx, node)
+        if node.tag == "ident" then
+            resolve_ident(ctx, node, false)
+        elseif node.tag == "field" then
+            walk_callee(ctx, node.obj)
+        else
+            walk_exp(ctx, node)
+        end
+    end
     walk_exp = function(ctx, node)
         local tag = node.tag
         if tag == "ident" then
             resolve_ident(ctx, node, false)
+            if node.ref ~= nil and node.ref.kind == "native" then
+                error("native function '" .. node.name .. "' cannot be used as a value; fakelua dispatches native calls by name at compile time, call it directly or wrap it in a Lua function at " .. tostring(node.line) .. ":" .. tostring(node.col))
+            end
         elseif tag == "field" then
-            walk_exp(ctx, node.obj)
+            walk_callee(ctx, node.obj)
+            local parts = { node.name }
+            local cur = node.obj
+            local is_dot = true
+            while cur.tag == "field" do
+                parts[#parts + 1] = cur.name
+                cur = cur.obj
+            end
+            if cur.tag == "ident" and cur.ref ~= nil and cur.ref.kind == "nativeroot" then
+                local rev = { cur.name }
+                for idx = #parts, 1, -1 do
+                    rev[#rev + 1] = parts[idx]
+                end
+                local full = table.concat(rev, ".")
+                local is_native_fn = false
+                if opts ~= nil and opts.symbols ~= nil then
+                    is_native_fn = (opts.symbols[full] == "func")
+                else
+                    is_native_fn = not known_module_constants[full]
+                end
+                if is_native_fn then
+                    error("native function '" .. full .. "' cannot be used as a value; fakelua dispatches native calls by name at compile time, call it directly or wrap it in a Lua function at " .. tostring(node.line) .. ":" .. tostring(node.col))
+                end
+            end
         elseif tag == "index" then
             walk_exp(ctx, node.obj)
             walk_exp(ctx, node.key)
@@ -450,6 +493,8 @@ end
             end
             if dynamic_root ~= nil then
                 dynamic_root.ref = { kind = "dynamic", name = dynamic_root.name }
+            elseif node.method == nil then
+                walk_callee(ctx, node.func)
             else
                 walk_exp(ctx, node.func)
             end
@@ -937,7 +982,7 @@ end
             -- 标签定义本身无语义动作（收集在 walk_block 入口完成）
         elseif tag == "break" then
             if ctx.loop_depth == 0 then
-                error("break outside loop at " .. tostring(stmt.line) .. ":" .. tostring(stmt.col))
+                error("'break' statement not inside a loop at " .. tostring(stmt.line) .. ":" .. tostring(stmt.col))
             end
         elseif tag == "continue" then
             if ctx.loop_depth == 0 then

@@ -7,8 +7,8 @@ package "codegen"
 -- 通用 CVar 路径 + 数学参数特化克隆 + 表结构特化类型。
 -- 代码严格按语句顺序发射到临时变量，保证求值顺序与 Lua 一致。
 
-local function emit_func_decls(all_funcs, ir, puts)
-puts("static CVar __fakelua_init(VarClosure *_CL);")
+local function emit_func_decls(all_funcs, ir, puts, fn_storage)
+puts(fn_storage .. "CVar __fakelua_init(VarClosure *_CL);")
 for i = 1, #all_funcs do
     local f = all_funcs[i]
     local params = { "VarClosure *_CL" }
@@ -18,7 +18,7 @@ for i = 1, #all_funcs do
     if f.vararg then
         params[#params + 1] = "CVar __fakelua_vararg_0"
     end
-    puts("static CVar " .. f.cname .. "(" .. table.concat(params, ", ") .. ");")
+    puts(fn_storage .. "CVar " .. f.cname .. "(" .. table.concat(params, ", ") .. ");")
     local mi = ir.math_by_cname[f.cname]
     if mi ~= nil then
         local nspecs = 1 << #mi.indices
@@ -36,15 +36,15 @@ end
                     plist[#plist + 1] = "CVar " .. pname
 end
             end
-            puts("static " .. type_infer.ret_ctype(mi.ret_types[bitmask]) .. " " .. type_infer.spec_func_name(f.cname, mi.indices, bitmask) .. "(" .. table.concat(plist, ", ") .. ");")
+            puts(fn_storage .. type_infer.ret_ctype(mi.ret_types[bitmask]) .. " " .. type_infer.spec_func_name(f.cname, mi.indices, bitmask) .. "(" .. table.concat(plist, ", ") .. ");")
         end
-        puts("static CVar " .. f.cname .. "__dyn(" .. table.concat(params, ", ") .. ");")
+        puts(fn_storage .. "CVar " .. f.cname .. "__dyn(" .. table.concat(params, ", ") .. ", int flua_spec_mask, int flua_float_mask);")
     end
 end
 
 end
 
-local function emit_func_impls(all_funcs, bodies, ir, puts, puts_all, spec_entry_lines, spec_exit_lines, display_of)
+local function emit_func_impls(all_funcs, bodies, ir, puts, puts_all, spec_entry_lines, spec_exit_lines, display_of, fn_storage)
 for i = 1, #all_funcs do
     local f = all_funcs[i]
     local body = bodies[f]
@@ -63,6 +63,7 @@ for i = 1, #all_funcs do
         if f.vararg then dyn_args[#dyn_args + 1] = "__fakelua_vararg_0" end
         for bitmask = 0, nspecs - 1 do
             local plist, call_args = {}, { "NULL" }
+            local spec_mask, float_mask = 0, 0
             for j = 1, #mi.param_names do
                 local bit = nil
                 for k = 1, #mi.indices do
@@ -73,6 +74,8 @@ end
                     local kind = type_infer.math_kind(bitmask, bit)
                     plist[#plist + 1] = type_infer.math_ctype(kind) .. " " .. pname
                     call_args[#call_args + 1] = type_infer.box_native(pname, kind)
+                    spec_mask = spec_mask | (1 << (j - 1))
+                    if kind == "FLOAT" then float_mask = float_mask | (1 << (j - 1)) end
                 else
                     plist[#plist + 1] = "CVar " .. pname
                     call_args[#call_args + 1] = pname
@@ -80,9 +83,9 @@ end
             end
             local sn = type_infer.spec_func_name(f.cname, mi.indices, bitmask)
             local rtc = type_infer.ret_ctype(mi.ret_types[bitmask])
-            puts("static " .. rtc .. " " .. sn .. "(" .. table.concat(plist, ", ") .. ") {")
+            puts(fn_storage .. rtc .. " " .. sn .. "(" .. table.concat(plist, ", ") .. ") {")
             -- 克隆体目前直接委托 __dyn；__dyn 自己维护栈帧，这里不再压栈/出栈，避免栈回溯重复一帧。
-            puts("CVar __fl_fb = " .. f.cname .. "__dyn(" .. table.concat(call_args, ", ") .. ");")
+            puts("CVar __fl_fb = " .. f.cname .. "__dyn(" .. table.concat(call_args, ", ") .. ", " .. tostring(spec_mask) .. ", " .. tostring(float_mask) .. ");")
             if rtc == "int64_t" then
                 puts("return (__fl_fb.type_ == VAR_INT) ? __fl_fb.data_.i : (int64_t)__fl_fb.data_.f;")
             elseif rtc == "double" then
@@ -93,7 +96,7 @@ end
             puts_all(spec_exit_lines())
             puts("}")
         end
-        puts("static CVar " .. f.cname .. "__dyn(" .. table.concat(params, ", ") .. ") {")
+        puts(fn_storage .. "CVar " .. f.cname .. "__dyn(" .. table.concat(params, ", ") .. ", int flua_spec_mask, int flua_float_mask) {")
         puts_all(spec_entry_lines(display_of(f), f.line or 1))
         for j = 1, #body.temps do puts(body.temps[j]) end
         puts_all(body.lines)
@@ -104,13 +107,13 @@ end
         puts("#endif")
         puts_all(spec_exit_lines())
         puts("}")
-        puts("static CVar " .. f.cname .. "(" .. table.concat(params, ", ") .. ") {")
+        puts(fn_storage .. "CVar " .. f.cname .. "(" .. table.concat(params, ", ") .. ") {")
         local checks = {}
         for k = 1, #mi.indices do
             local pname = f.info.params[mi.indices[k] + 1].cname
             checks[#checks + 1] = "(" .. pname .. ".type_ != VAR_INT && " .. pname .. ".type_ != VAR_FLOAT)"
         end
-        puts("    if (UNLIKELY(" .. table.concat(checks, " || ") .. ")) { return " .. f.cname .. "__dyn(" .. table.concat(dyn_args, ", ") .. "); }")
+        puts("    if (UNLIKELY(" .. table.concat(checks, " || ") .. ")) { return " .. f.cname .. "__dyn(" .. table.concat(dyn_args, ", ") .. ", 0, 0); }")
         puts("    int flua_spec_idx = 0;")
         for k = 1, #mi.indices do
             local pname = f.info.params[mi.indices[k] + 1].cname
@@ -143,7 +146,7 @@ end
         puts("    return kNil;")
         puts("}")
     else
-        puts("static CVar " .. f.cname .. "(" .. table.concat(params, ", ") .. ") {")
+        puts(fn_storage .. "CVar " .. f.cname .. "(" .. table.concat(params, ", ") .. ") {")
         puts_all(spec_entry_lines(display_of(f), f.line or 1))
         for j = 1, #body.temps do puts(body.temps[j]) end
         puts_all(body.lines)
@@ -476,6 +479,14 @@ end
 
         gen_call = function(node)
             local result = new_temp("flua_call")
+            if node.method == nil and node.func.tag == "ident" and node.func.name == "FAKELUA_SET_TABLE" then
+                local tv = gen_single(node.args[1])
+                local kv = gen_single(node.args[2])
+                local vv = gen_single(node.args[3])
+                emit("FlSetTable(" .. tv .. ", " .. kv .. ", " .. vv .. ");")
+                emit(result .. " = kNil;")
+                return result
+            end
             local frags = {}
             local callee_frag = nil
             local named = nil
@@ -1213,7 +1224,35 @@ end
             local ref = node.ref
             if ref.kind == "local" then
                 local b = ref.binding
-                if b.boxed then
+                local pidx = nil
+                if not is_chunk and not b.boxed and b.kind == "param" and ir ~= nil and ir.math_by_cname[funcnode.cname] ~= nil then
+                    for i = 1, #funcnode.info.params do
+                        if funcnode.info.params[i] == b then pidx = i - 1; break end
+                    end
+                end
+                if pidx ~= nil then
+                    -- 数学特化克隆体内，被特化的参数是原生 int64_t/double：经 CVar 回退路径赋值时
+                    -- 必须检查 RHS 为数值并按目标类型转换，非数值则抛运行时错误（与种子一致）。
+                    local t = new_temp("flua_typed_assign")
+                    local bit = tostring(1 << pidx)
+                    emit(t .. " = " .. value_frag .. ";")
+                    emit("if ((flua_spec_mask & " .. bit .. ") != 0) {")
+                    emit("    if ((" .. t .. ").type_ != VAR_INT && (" .. t .. ").type_ != VAR_FLOAT) {")
+                    emit("        if ((flua_float_mask & " .. bit .. ") != 0) { FL_RAISE(_S, \"attempt to assign non-numeric value to typed float variable\"); }")
+                    emit("        else { FL_RAISE(_S, \"attempt to assign non-numeric value to typed int variable\"); }")
+                    emit("    }")
+                    emit("    if ((flua_float_mask & " .. bit .. ") != 0) {")
+                    emit("        if ((" .. t .. ").type_ == VAR_INT) { " .. t .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = (double)(" .. t .. ").data_.i}; }")
+                    emit("    } else {")
+                    emit("        if ((" .. t .. ").type_ == VAR_FLOAT) { " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)(" .. t .. ").data_.f}; }")
+                    emit("    }")
+                    emit("}")
+                    if b.boxed then
+                        emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", " .. t .. ");")
+                    else
+                        emit(b.cname .. " = " .. t .. ";")
+                    end
+                elseif b.boxed then
                     emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", " .. value_frag .. ");")
                 else
                     emit(b.cname .. " = " .. value_frag .. ";")
@@ -1919,10 +1958,12 @@ clock_t clock(void);
         puts("static CVar " .. file_locals[i].cname .. ";")
     end
 
-    emit_func_decls(all_funcs, ir, puts)
+    local sym_prefix = (opts ~= nil and opts.symbol_prefix ~= nil) and opts.symbol_prefix or ""
+    local fn_storage = (sym_prefix ~= "") and "static " or ""
+    emit_func_decls(all_funcs, ir, puts, fn_storage)
 
     -- chunk 函数
-    puts("static CVar __fakelua_init(VarClosure *_CL) {")
+    puts(fn_storage .. "CVar __fakelua_init(VarClosure *_CL) {")
     puts("    if (fl_const_alloc != &fl_const_alloc_false) __fakelua_init_flag__ = true;")
     puts("    fl_lua_loc.file = fl_lua_file;")
     puts("    FakeluaRegisterLuaLoc(_S, FAKELUA_JIT_TYPE, &fl_lua_loc);")
@@ -1958,14 +1999,12 @@ clock_t clock(void);
             end
             return d
         end
-        return f.cname
+        return "(anonymous)"
     end
 
-    emit_func_impls(all_funcs, bodies, ir, puts, puts_all, spec_entry_lines, spec_exit_lines, display_of)
+    emit_func_impls(all_funcs, bodies, ir, puts, puts_all, spec_entry_lines, spec_exit_lines, display_of, fn_storage)
 
     emit_fn_map(all_funcs, ir, puts, c_escape, display_of)
-
-    local sym_prefix = (opts ~= nil and opts.symbol_prefix ~= nil) and opts.symbol_prefix or ""
     puts("void *" .. sym_prefix .. "__fakelua_bind(void *s, void *temp, void *constant, const char *file, int64_t (*intern)(void *, const char *, size_t), void *active_loc, const void *vm_ver, void *lua_frames, int *lua_depth, const void *const_alloc) {")
     puts("    _S = s; fl_temp_heap = temp; fl_const_heap = constant; fl_lua_file = file;")
     puts("    if (active_loc) { fl_active_loc = (FlLuaLoc *) active_loc; fl_active_base = fl_active_loc; }")
