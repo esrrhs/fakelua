@@ -20,7 +20,7 @@
 #   generated/         构建期生成的头（若有）
 #   third_party/       libtcc.h 等核心构建期头（若存在于 deps 清单）
 #   fakelua_aot_deps.txt  改写后的本地依赖清单（相对路径以包根为基准）
-#   selfhost/          compiler.lua / lexer.lua 源码副本
+#   selfhost/src/      自举编译器模块化源码副本（lexer/parser/semantic/type_infer/spec_emit/codegen/embedded_runtime/driver/main）
 #   SEED.txt / README.md
 #
 # 注意：嵌入 exe 的 SDK 只含核心 .a 与核心头，不含 Boost/libevent/OpenSSL 等。
@@ -76,16 +76,15 @@ if [ -d "$BUILD_DIR/third_party/tinycc_include" ]; then
 fi
 
 # ── 编译器源码副本（干净室自编译的对象）──
-cp "$SRC/selfhost/compiler.lua" "$OUT/selfhost/compiler.lua"
-cp "$SRC/selfhost/lexer.lua" "$OUT/selfhost/lexer.lua"
+cp -R "$SRC/selfhost/src" "$OUT/selfhost/src"
 
 # ── 用种子 flua AOT 出 v1 编译器 ──
-"$FLUA" --aot_out="$OUT/bin/compiler_v1" "$SRC/selfhost/compiler.lua"
+"$FLUA" --aot_out="$OUT/bin/compiler_v1" "$SRC/selfhost/src"
 chmod +x "$OUT/bin/compiler_v1"
 
 cat > "$OUT/bin/compiler" <<'EOF'
 #!/usr/bin/env bash
-# 自举编译器入口：compiler <in.lua> <out.c> [glue-out] [runtime-hdr] [exe] [deps]
+# 自举编译器入口：compiler <in.lua|in-dir> <out.c|out-dir> [glue-out] [runtime-hdr] [exe] [deps]
 # 未显式传 runtime-hdr 时 compiler_v1 使用内嵌运行时头；如需包内头文件可传：
 #   compiler in.lua out.c glue.cpp "$DIR/../include/c_runtime_cov.h"
 # 未设 FAKELUA_MODULE_PATH 时指向包内 lib/（外部原生模块 .so，不嵌进 exe）。

@@ -10,7 +10,7 @@
 
 [中文](README.zh.md) | English
 
-FakeLua is an embeddable Lua-subset runtime and self-hosted compiler for high-performance hosts: it compiles scripts to a bytecode VM or native code via GCC/TCC JIT and AOT, includes a pure-Lua self-hosted compiler frontend (`selfhost/compiler.lua`) capable of producing standalone single-binary executables, ships a C++ native standard library (net/http/db/crypto/…), and uses an arena allocator with frame reset so there is no GC pause.
+FakeLua is an embeddable Lua-subset runtime and self-hosted compiler for high-performance hosts: it compiles scripts to a bytecode VM or native code via GCC/TCC JIT and AOT, includes a pure-Lua self-hosted compiler frontend (`selfhost/src/`) capable of producing standalone single-binary executables, ships a C++ native standard library (net/http/db/crypto/…), and uses an arena allocator with frame reset so there is no GC pause.
 
 ## Design Philosophy & Memory Model
 
@@ -130,12 +130,13 @@ FL_SPEC(Table_Spec_1, point, x) = NativeAdd(FL_SPEC(Table_Spec_1, point, x), (CV
 
 ### Self-Hosted Compiler
 
-FakeLua includes a complete pure-Lua self-hosted compiler frontend and compilation driver (`selfhost/compiler.lua`, ~9,500 lines, alongside standalone `selfhost/lexer.lua`):
+FakeLua includes a complete pure-Lua self-hosted compiler frontend and compilation driver (`selfhost/src/`, split into `package` modules for lexing, parsing, semantic analysis, type inference, specialization emission, C code generation, the embedded runtime header, the driver, and the entry point):
 
 - **Full frontend & optimization parity**: Implements lexing, parsing, semantic validation (`<const>`, `goto`/labels, `--mode=kernel`, constant folding, parameter/register limit checks), type inference, per-function numeric specialization clones, table struct specialization (`flua_spec_*`), expression-level guarded fast paths, embedded runtime headers, streaming C code generation, and pure-Lua driver invocation for GCC or the built-in TCC toolchain.
+- **Multi-file / directory AOT**: Both the seed `flua --aot_out=<exe>` and the self-hosted compiler accept a single `.lua` file, several files, or a directory. Each translation unit of a multi-file program exports its AOT symbols with a per-unit prefix and emits its functions as `static`; the glue registers every unit's functions before running any unit's initialization, so cross-`package` calls work across units.
 - **Seed & shared runtime boundary**: The C++ frontend (`flua`) serves as the bootstrap seed and default host frontend. The seed `flua`, the self-hosted compiler (`v1`/`v2`), and AOT-compiled user binaries all link against the shared C++ core runtime (`libfakelua.a`), while optional third-party modules (Boost, libevent, OpenSSL, etc.) are loaded on demand as external `.so` plugins (`lib/libfakelua_*.so`).
 - **Standalone single executable & clean-room bootstrap**: `flua`, `compiler_v1`, and `compiler_v2` are single executables with the core runtime archives and TCC/GCC compilation headers embedded (`FLSDK001`). They can run and rebuild themselves in an isolated clean-room environment without the repository build tree.
-- **Verification & CI**: Covered by 6 unit tests in `test/test_selfhost.cpp` (token-level lexer diff, frontend static parity, zero-exclusion runtime differential testing across all 1,084 files in `test/lua`, numeric/table specialization emit-and-run tests, and byte-identical multi-generation fixed-point verification) plus `selfhost/e2e_check.sh` / `selfhost/clean_room_check.sh` and the [`.github/workflows/selfhost.yml`](.github/workflows/selfhost.yml) CI pipeline.
+- **Verification & CI**: Covered by 7 unit tests in `test/test_selfhost.cpp` (token-level lexer diff, frontend static parity, zero-exclusion runtime differential testing across all 1,084 files in `test/lua`, numeric/table specialization emit-and-run tests, byte-identical multi-generation fixed-point verification of the multi-file compiler, and multi-file / directory AOT with cross-`package` calls) plus `selfhost/e2e_check.sh` / `selfhost/clean_room_check.sh` and the [`.github/workflows/selfhost.yml`](.github/workflows/selfhost.yml) CI pipeline.
 
 See [selfhost/README.md](selfhost/README.md) for CLI options, packaging layout, and clean-room verification details.
 
@@ -570,7 +571,7 @@ Lua source
 | `native/*` | Built-in standard libraries (net, http, db, crypto, …) |
 | `state` | FakeLua runtime state management |
 | `var` | Dynamic value CVar and conversion utilities |
-| `selfhost/*` | Pure-Lua self-hosted compiler (`compiler.lua`, `lexer.lua`), packaging, and clean-room bootstrap scripts |
+| `selfhost/*` | Pure-Lua self-hosted compiler modules (`selfhost/src/`), packaging, and clean-room bootstrap scripts |
 
 ## FAQ
 

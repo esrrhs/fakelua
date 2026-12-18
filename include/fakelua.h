@@ -389,6 +389,8 @@ struct CompileConfig {
     // __fakelua_aot_manifest 函数清单，供链接成独立可执行文件的胶水代码注册函数。
     // 完整翻译单元（含公共头部）通过 GetLastGeneratedCCode(State*) 获取。
     bool aot_mode = false;
+    // 多文件 AOT 时的导出符号前缀（如 "u0_"）；单文件留空即保持无前缀。
+    std::string aot_symbol_prefix;
     // flua 的 `--mode=kernel` 对应 CompileMode::Kernel。默认值不要改成 Kernel。
     CompileMode mode = CompileMode::Default;
 };

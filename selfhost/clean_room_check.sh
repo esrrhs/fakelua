@@ -2,9 +2,9 @@
 # clean_room_check.sh <package-dir> [work-dir]
 #
 # Stage 4 干净室验证：把包拷到隔离目录后，只用包内工具完成
-#   v1 编译 compiler.lua -> C1/glue1 -> 链接出 compiler_v2
-#   v2 编译同一源码 -> C2/glue2，断言 C1==C2、glue1==glue2（不动点）
-#   包内编译器编译样例程序并运行，核对输出与退出码（覆盖度冒烟）
+#   v1 编译 selfhost/src -> c1_dir/glue1 -> 链接出 compiler_v2
+#   v2 编译同一源码目录 -> c2_dir/glue2，断言 c1_dir==c2_dir、glue1==glue2（不动点）
+#   包内编译器编译单文件与多文件样例程序并运行，核对输出与退出码
 # 全程不调用种子 flua、不读取仓库构建树；包清单中出现绝对 LIBRARY 路径即失败。
 set -euo pipefail
 
@@ -12,8 +12,6 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
     echo "usage: clean_room_check.sh <package-dir> [work-dir]" >&2
     exit 2
 fi
-
-# 启动参数已全部走命令行；不再依赖 SELFHOST_* 环境变量。
 
 PKG_SRC=$(cd "$1" && pwd)
 KEEP_WORK=0
@@ -42,8 +40,7 @@ if grep -q '^LIBRARY=/' "$DEPS"; then
     grep '^LIBRARY=/' "$DEPS" >&2
     exit 1
 fi
-for f in bin/compiler bin/compiler_v1 bin/build-program bin/link-program \
-         include/c_runtime_cov.h lib/libfakelua.a selfhost/compiler.lua; do
+for f in bin/compiler bin/compiler_v1 bin/build-program bin/link-program          include/c_runtime_cov.h lib/libfakelua.a selfhost/src/main.lua; do
     if [ ! -e "$PKG_SRC/$f" ]; then
         echo "clean_room_check: package is missing '$f'" >&2
         exit 1
@@ -54,8 +51,6 @@ if [ "$(tail -c 8 "$PKG_SRC/bin/compiler_v1" 2>/dev/null || true)" != "FLSDK001"
     exit 1
 fi
 
-# 隔离：整包拷入工作区，后续只用副本，工作目录就是隔离区本身。
-# 复用 workdir 时先删旧副本，避免 cp -R 嵌套拷入脏目录跑陈旧产物。
 rm -rf "$WORK/pkg"
 cp -R "$PKG_SRC" "$WORK/pkg"
 PKG=$WORK/pkg
@@ -67,18 +62,18 @@ rm -rf "$ALONE"
 mkdir -p "$ALONE"
 cp "$PKG/bin/compiler_v1" "$ALONE/compiler_v1"
 chmod +x "$ALONE/compiler_v1"
-# 确认旁边没有 lib/
 if [ -e "$ALONE/lib" ]; then
     echo "clean_room_check: FAIL: alone dir unexpectedly has lib/" >&2
     exit 1
 fi
 
-echo "clean_room_check: v1 (alone) compiles packaged compiler.lua -> C1"
-"$ALONE/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1.c" "$WORK/glue1.cpp"
+echo "clean_room_check: v1 (alone) compiles packaged selfhost/src -> c1_dir"
+rm -rf "$WORK/c1_dir" "$WORK/c1_embedded_dir" "$WORK/c1_for_v2_dir" "$WORK/c2_dir"
+"$ALONE/compiler_v1" "$PKG/selfhost/src" "$WORK/c1_dir" "$WORK/glue1.cpp" "$PKG/include/c_runtime_cov.h"
 
 echo "clean_room_check: embedded runtime header equivalence (CLI args only)"
-"$ALONE/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1_embedded.c" "$WORK/glue_embedded.cpp"
-cmp "$WORK/c1.c" "$WORK/c1_embedded.c" || {
+"$ALONE/compiler_v1" "$PKG/selfhost/src" "$WORK/c1_embedded_dir" "$WORK/glue_embedded.cpp"
+diff -ru "$WORK/c1_dir" "$WORK/c1_embedded_dir" || {
     echo "clean_room_check: FAIL: embedded-header output differs from file-header output" >&2
     exit 1
 }
@@ -87,16 +82,14 @@ cmp "$WORK/glue1.cpp" "$WORK/glue_embedded.cpp" || {
     exit 1
 }
 
-echo "clean_room_check: alone v1 links C1 -> compiler_v2 via embedded SDK (CLI args only)"
-# argv: in out glue hdr exe  — deps 省略，驱动从自身 FLSDK001 解出
-"$ALONE/compiler_v1" "$PKG/selfhost/compiler.lua" "$WORK/c1_for_v2.c" "$WORK/glue_for_v2.cpp" "" "$WORK/compiler_v2"
+echo "clean_room_check: alone v1 links c1_dir -> compiler_v2 via embedded SDK (CLI args only)"
+"$ALONE/compiler_v1" "$PKG/selfhost/src" "$WORK/c1_for_v2_dir" "$WORK/glue_for_v2.cpp" "" "$WORK/compiler_v2"
 if [ ! -x "$WORK/compiler_v2" ]; then
     echo "clean_room_check: FAIL: compiler_v2 not produced by alone v1" >&2
     exit 1
 fi
-# C1 与驱动为链接而重生成的 C 应一致（同一源）
-cmp "$WORK/c1.c" "$WORK/c1_for_v2.c" || {
-    echo "clean_room_check: FAIL: C1 != C used for linking v2" >&2
+diff -ru "$WORK/c1_dir" "$WORK/c1_for_v2_dir" || {
+    echo "clean_room_check: FAIL: c1_dir != C used for linking v2" >&2
     exit 1
 }
 
@@ -113,21 +106,22 @@ mkdir -p "$ALONE2"
 cp "$WORK/compiler_v2" "$ALONE2/compiler_v2"
 chmod +x "$ALONE2/compiler_v2"
 
-echo "clean_room_check: alone v2 compiles same source -> C2 (fixed-point check)"
-"$ALONE2/compiler_v2" "$PKG/selfhost/compiler.lua" "$WORK/c2.c" "$WORK/glue2.cpp"
+echo "clean_room_check: alone v2 compiles same source dir -> c2_dir (fixed-point check)"
+"$ALONE2/compiler_v2" "$PKG/selfhost/src" "$WORK/c2_dir" "$WORK/glue2.cpp"
 
-cmp "$WORK/c1.c" "$WORK/c2.c" || {
-    echo "clean_room_check: FAIL: C1 != C2 (fixed point broken)" >&2
+diff -ru "$WORK/c1_dir" "$WORK/c2_dir" || {
+    echo "clean_room_check: FAIL: c1_dir != c2_dir (fixed point broken)" >&2
     exit 1
 }
 cmp "$WORK/glue1.cpp" "$WORK/glue2.cpp" || {
     echo "clean_room_check: FAIL: glue1 != glue2" >&2
     exit 1
 }
-echo "clean_room_check: fixed point OK ($(wc -c < "$WORK/c1.c") bytes)"
+c_bytes=$(cat "$WORK/c1_dir"/*.c | wc -c)
+c_count=$(find "$WORK/c1_dir" -maxdepth 1 -name '*.c' | wc -l)
+echo "clean_room_check: fixed point OK ($c_count units, $c_bytes bytes)"
 
-# 样例程序：数值循环 + 表构造 + 闭包计数器 + 字符串拼接 + argv + set_exit，
-# 覆盖编译器自身之外的构造，核对行为（输出片段与退出码）而非生成代码字节。
+# 单文件样例程序
 cat > "$WORK/sample.lua" <<'LUAEOF'
 package "main"
 

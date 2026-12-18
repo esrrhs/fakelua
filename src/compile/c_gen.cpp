@@ -340,6 +340,11 @@ GenResult CGen::Build(const ParseResult &pr, const CompileConfig &cfg) {
         }
     }
 
+    // 多文件 AOT（设置了 aot_symbol_prefix）时将生成函数标为 static，避免跨单元符号冲突；
+    // 单文件 aot_mode 保持外链接，兼容依赖 tcc_get_symbol 的测试路径。
+    aot_mode_ = cfg.aot_mode && !cfg.aot_symbol_prefix.empty();
+    aot_symbol_prefix_ = cfg.aot_mode ? cfg.aot_symbol_prefix : std::string();
+
     // 0. Resolve lexical scopes and closure upvalues
     std::vector<Scope> scopes;
     std::vector<FuncInfo *> func_stack;
@@ -406,7 +411,7 @@ void CGen::GenerateBindings() {
     Out() << "};\n";
     Out() << "static const int fl_lua_fn_map_n = " << fn_map_n << ";\n";
     Out() << "#endif\n";
-    Out() << "void *__fakelua_bind(void *s, void *temp, void *constant, const char *file, int64_t (*intern)(void *, const char *, size_t), void *active_loc, const void *vm_ver, void *lua_frames, int *lua_depth, const void *const_alloc) {\n"
+    Out() << "void *" << aot_symbol_prefix_ << "__fakelua_bind(void *s, void *temp, void *constant, const char *file, int64_t (*intern)(void *, const char *, size_t), void *active_loc, const void *vm_ver, void *lua_frames, int *lua_depth, const void *const_alloc) {\n"
           << "    _S = s; fl_temp_heap = temp; fl_const_heap = constant; fl_lua_file = file;\n"
           << "    if (active_loc) { fl_active_loc = (FlLuaLoc *) active_loc; fl_active_base = fl_active_loc; }\n"
           << "    if (vm_ver) fl_vm_version = (const uint64_t *) vm_ver;\n"
@@ -432,13 +437,13 @@ void CGen::GenerateAotManifest(const GenResult &gr) {
     std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
     Out() << "\n// ===== AOT Function Manifest =====\n";
     Out() << "typedef struct FlAotFunction { const char *lua_name; const void *addr; int params_count; int is_vararg; } FlAotFunction;\n";
-    Out() << "const FlAotFunction __fakelua_aot_manifest[] = {\n";
+    Out() << "const FlAotFunction " << aot_symbol_prefix_ << "__fakelua_aot_manifest[] = {\n";
     for (const auto &[name, info]: entries) {
         const std::string &sym = info.c_symbol_name.empty() ? name : info.c_symbol_name;
         Out() << "    {\"" << EscapeCStringLiteral(name) << "\", (const void *)" << sym << ", " << info.params_count << ", " << (info.is_vararg ? 1 : 0) << "},\n";
     }
     Out() << "};\n";
-    Out() << "const unsigned int __fakelua_aot_manifest_count = " << entries.size() << ";\n";
+    Out() << "const unsigned int " << aot_symbol_prefix_ << "__fakelua_aot_manifest_count = " << entries.size() << ";\n";
 }
 
 // EmitSpecAccessorBody —— 按 key kind（string / int / float / bool）发射
@@ -749,8 +754,9 @@ void CGen::GenerateDecls(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
         const auto cparams = CIdents(func->params);
         cur_func_info_ = prev;
 
+        const char *linkage = aot_mode_ ? "static " : "";
         // 生成带有 VarClosure *_CL 的函数声明
-        Out() << "CVar " << name << "(VarClosure *_CL";
+        Out() << linkage << "CVar " << name << "(VarClosure *_CL";
         for (size_t i = 0; i < cparams.size(); ++i) {
             Out() << ", CVar " << cparams[i];
         }
@@ -776,7 +782,7 @@ void CGen::GenerateDecls(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
                 for (int bitmask = 0; bitmask < num_specs; ++bitmask) {
                     const auto spec_name = SpecFuncName(name, math_params, bitmask);
                     const auto spec_ret = GetSpecReturnType(func->name, bitmask);
-                    Out() << SpecReturnCTypeName(spec_ret) << " " << spec_name << "(";
+                    Out() << linkage << SpecReturnCTypeName(spec_ret) << " " << spec_name << "(";
                     EmitSpecParamList(cparams, math_params, bitmask);
                     Out() << ");\n";
                     // 注册特化函数名，使 CompileFunctioncall 能将其识别为
@@ -784,7 +790,7 @@ void CGen::GenerateDecls(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
                     gr.function_names[spec_name] = JitFunctionInfo{static_cast<int>(func->params.size()), is_vararg, spec_name};
                 }
                 // 动态去优化变体（签名与入口分发器一致），前向声明与定义保持同步。
-                Out() << "CVar " << name << "__dyn(VarClosure *_CL";
+                Out() << linkage << "CVar " << name << "__dyn(VarClosure *_CL";
                 for (size_t i = 0; i < cparams.size(); ++i) {
                     Out() << ", CVar " << cparams[i];
                 }
@@ -893,7 +899,7 @@ void CGen::GenerateImpl(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
             for (int bitmask = 0; bitmask < num_specs; ++bitmask) {
                 const auto spec_name = SpecFuncName(name, math_params, bitmask);
                 const auto spec_ret = GetSpecReturnType(func->name, bitmask);
-                Out() << SpecReturnCTypeName(spec_ret) << " " << spec_name << "(";
+                Out() << (aot_mode_ ? "static " : "") << SpecReturnCTypeName(spec_ret) << " " << spec_name << "(";
                 EmitSpecParamList(c_func_params, math_params, bitmask);
                 Out() << ") {\n";
                 CompileFuncBody(func->name, func_block, bitmask, sections_[static_cast<size_t>(Section::Impls)]);
@@ -914,7 +920,7 @@ void CGen::GenerateImpl(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
             // Lua 层 type() 守卫/动态运算决定语义（与 INTERP 后端行为一致），
             // 而不是在函数入口直接抛错导致整个进程 abort。
             const auto dyn_name = name + "__dyn";
-            Out() << "CVar " << dyn_name << "(VarClosure *_CL";
+            Out() << (aot_mode_ ? "static " : "") << "CVar " << dyn_name << "(VarClosure *_CL";
             for (size_t i = 0; i < c_func_params.size(); ++i) {
                 Out() << ", CVar " << c_func_params[i];
             }
@@ -926,7 +932,7 @@ void CGen::GenerateImpl(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
             Out() << "}\n";
             GenerateEntryDispatcher(name, func->name, c_func_params, math_params, dyn_name);
         } else {
-            Out() << "CVar " << name << "(VarClosure *_CL";
+            Out() << (aot_mode_ ? "static " : "") << "CVar " << name << "(VarClosure *_CL";
             for (size_t i = 0; i < c_func_params.size(); ++i) {
                 Out() << ", CVar " << c_func_params[i];
             }
@@ -962,7 +968,7 @@ void CGen::GenerateEntryDispatcher(const std::string &c_name, const std::string 
     const int k = static_cast<int>(math_param_indices.size());
     const int num_specs = 1 << k;
 
-    Out() << "CVar " << c_name << "(VarClosure *_CL";
+    Out() << (aot_mode_ ? "static " : "") << "CVar " << c_name << "(VarClosure *_CL";
     for (size_t i = 0; i < func_params.size(); ++i) {
         Out() << ", CVar " << func_params[i];
     }
