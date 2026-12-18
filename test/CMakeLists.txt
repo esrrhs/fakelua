@@ -14,7 +14,7 @@ CPMAddPackage(
 )
 
 file(GLOB TEST_SRC_LIST "*.cpp")
-# 模块关掉（FAKELUA_WITH_<X>=OFF 或 FAKELUA_MINIMAL=ON）时对应测试源不编译：
+# 模块关掉（-DFAKELUA_WITH_<X>=OFF）时对应测试源不编译：
 # 它依赖的注册函数、Lua 模块、第三方头都不在，留着编不过、编过也跑不过。
 set(_fl_test_module_map
     COMPRESS:test_compress.cpp

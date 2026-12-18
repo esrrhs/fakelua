@@ -129,6 +129,6 @@ compiler_v1 --version
 
 ### 实现约束
 
-- **核心子集自包含**：`selfhost/src/` 下各模块仅使用 FakeLua 语言子集与核心原生模块（`string`/`table`/基础函数），不依赖任何可选外部模块，在 `FAKELUA_MINIMAL=ON` 构建下同样可直接运行。
+- **核心子集自包含**：`selfhost/src/` 下各模块仅使用 FakeLua 语言子集与核心原生模块（`string`/`table`/基础函数），不依赖任何可选外部模块。
 - **运行时头内嵌**：`src/compile/c_runtime_cov.h` 经 `gen_embedded_runtime.lua` 以 16KB/块分块嵌入 `selfhost/src/embedded_runtime.lua`（避开 arena 单块上限），`c_escape` 与种子 `EscapeCStringLiteral` 逐字节一致；缺省使用内嵌副本，显式传入 `--runtime-hdr` 或第 4 位置参数时以文件为准。
 - **入口参数传递**：AOT 胶水（`cmd/main.cpp` 的 `BuildAotGlueMain` 与 `selfhost/src/driver.lua` 的 `driver.glue_main` 按单元列表生成并保持同步）通过宿主 `State::SetProgramArgs` 注入 `os.argc()` / `os.argv(i)`。

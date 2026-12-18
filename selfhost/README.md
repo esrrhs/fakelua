@@ -107,6 +107,6 @@ Supported named options: `--in` (repeatable), `--out`, `--runtime-hdr`, `--glue-
 
 ### Implementation Constraints
 
-- **Self-contained core subset**: The modules in `selfhost/src/` use only FakeLua's Lua subset and core native modules (`string`/`table`/basic functions) with no optional external dependencies, so they run directly under `FAKELUA_MINIMAL=ON` builds.
+- **Self-contained core subset**: The modules in `selfhost/src/` use only FakeLua's Lua subset and core native modules (`string`/`table`/basic functions) with no optional external dependencies.
 - **Embedded runtime header**: `src/compile/c_runtime_cov.h` is embedded in `selfhost/src/embedded_runtime.lua` in 16KB chunks via `gen_embedded_runtime.lua` (staying under the arena single-chunk limit), with `c_escape` byte-identical to the seed's `EscapeCStringLiteral`. The embedded copy is used by default; passing `--runtime-hdr` or the 4th positional argument overrides it with a file.
 - **Program arguments**: AOT glue (generated per unit list by `BuildAotGlueMain` in `cmd/main.cpp` and by `driver.glue_main` in `selfhost/src/driver.lua`) injects `os.argc()` / `os.argv(i)` through `State::SetProgramArgs`.
