@@ -36,17 +36,6 @@ jobs:
           restore-keys: |
             cpm-${{ runner.os }}-
 
-      - name: Configure (static minimal)
-        run: |
-          set -eux
-          export CPM_SOURCE_CACHE=$HOME/.cache/CPM
-          cmake -S . -B build-selfhost \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DFAKELUA_BUILD_SHARED=OFF \
-            -DFAKELUA_MINIMAL=ON \
-            -DFAKELUA_BUILD_TESTS=ON \
-            -DFAKELUA_BUILD_BENCHMARKS=OFF
-
       - name: Setup Lua
         timeout-minutes: 30
         run: |
@@ -63,6 +52,17 @@ jobs:
           sudo ldconfig
           cd ..
           rm -rf lua
+
+      - name: Configure (static minimal)
+        run: |
+          set -eux
+          export CPM_SOURCE_CACHE=$HOME/.cache/CPM
+          cmake -S . -B build-selfhost \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DFAKELUA_BUILD_SHARED=OFF \
+            -DFAKELUA_MINIMAL=ON \
+            -DFAKELUA_BUILD_TESTS=ON \
+            -DFAKELUA_BUILD_BENCHMARKS=OFF
 
       - name: Build seed flua + unit_tests
         timeout-minutes: 40
