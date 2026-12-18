@@ -426,6 +426,8 @@ private:
     FuncInfo *cur_func_info_ = nullptr;                 // The function currently being compiled
     const SyntaxTreeInterface *cur_stmt_node_ = nullptr;// 当前正在编译的语句节点，用于在调用返回后重新锚定 Lua 源码位置
     std::string cur_package_name_;                      // Current package name declared in chunk
+    bool aot_mode_ = false;
+    std::string aot_symbol_prefix_;
 
     // 文件级非数值 CVar 全局名：供 CompileVar 识别已声明绑定
     std::unordered_set<std::string> global_const_table_vars_;

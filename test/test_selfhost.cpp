@@ -1,9 +1,9 @@
 // Selfhost 差分与不动点测试（原 test_selfhost_lexer / test_selfhost_compiler / test_selfhost_parity）：
-// Stage 1：纯 Lua 词法分析器（selfhost/lexer.lua）对 test/lua 全语料的 token 流必须与
+// Stage 1：纯 Lua 词法分析器（selfhost/src/lexer.lua）对 test/lua 全语料的 token 流必须与
 //          C++ flex 版本（MyFlexer）逐 token 一致（种类、文本值、起止行列）；词法错误
 //          的文件比对错误关键短语。
-// Stage 2：自举不动点（仅静态构建）——种子运行 selfhost/compiler.lua 编译自身 → C1+glue，
-//          链出 compiler_v1 再编译同一源码 → C2，要求 C1 与 C2 逐字节一致，且样例行为正确。
+// Stage 2：自举不动点（仅静态构建）——种子运行 selfhost/src/ 多文件编译器编译自身 → c1_dir+glue，
+//          链出 compiler_v1 再编译同一源码目录 → c2_dir，要求各单元 C 与胶水逐字节一致，且样例行为正确。
 // Stage 2+：全语料差分——同一全新 State 下逐文件比对种子 CompileFile 与纯 Lua 编译器的
 //          接受/拒绝结论；双双拒绝时比对错误类别。两边环境刻意相同（默认注册表 /
 //          核对过的内置符号表），单元测试额外注册的宿主符号两边都不给。
@@ -46,6 +46,20 @@
 namespace {
 
 using namespace fakelua;
+
+void CompileSelfhostDir(State *s, const std::filesystem::path &src_dir, const CompileConfig &cfg) {
+    std::vector<std::filesystem::path> files;
+    for (const auto &entry: std::filesystem::directory_iterator(src_dir)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".lua") {
+            files.push_back(entry.path());
+        }
+    }
+    std::sort(files.begin(), files.end());
+    ASSERT_FALSE(files.empty()) << "no .lua files under " << src_dir;
+    for (const auto &f: files) {
+        CompileFile(s, f.string(), cfg);
+    }
+}
 
 std::string ReadFile(const std::filesystem::path &p) {
     std::ifstream ifs(p, std::ios::binary);
@@ -500,15 +514,32 @@ Deps LoadDeps(const std::filesystem::path &path) {
     return d;
 }
 
-bool BuildExe(const std::filesystem::path &cfile, const std::filesystem::path &gluecpp,
+bool BuildExe(const std::filesystem::path &cfile_or_dir, const std::filesystem::path &gluecpp,
               const std::filesystem::path &outexe, const Deps &deps, const std::filesystem::path &work) {
     const char *env_cc = std::getenv("FAKELUA_CC");
     const char *env_cxx = std::getenv("FAKELUA_CXX");
     const std::string cc = env_cc && *env_cc ? env_cc : "gcc";
     const std::string cxx = env_cxx && *env_cxx ? env_cxx : "g++";
-    const auto prog_o = work / "prog.o";
+    std::vector<std::filesystem::path> cfiles;
+    if (std::filesystem::is_directory(cfile_or_dir)) {
+        for (const auto &entry: std::filesystem::directory_iterator(cfile_or_dir)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".c") {
+                cfiles.push_back(entry.path());
+            }
+        }
+        std::sort(cfiles.begin(), cfiles.end());
+    } else {
+        cfiles.push_back(cfile_or_dir);
+    }
+    if (cfiles.empty()) return false;
+    std::vector<std::filesystem::path> objs;
+    objs.reserve(cfiles.size());
+    for (size_t i = 0; i < cfiles.size(); ++i) {
+        const auto obj = work / ("unit_" + std::to_string(i) + ".o");
+        if (RunShell(cc + " -O1 -DFAKELUA_JIT_TYPE=1 -c " + Q(cfiles[i].string()) + " -o " + Q(obj.string())) != 0) return false;
+        objs.push_back(obj);
+    }
     const auto glue_o = work / "glue.o";
-    if (RunShell(cc + " -O1 -DFAKELUA_JIT_TYPE=1 -c " + Q(cfile.string()) + " -o " + Q(prog_o.string())) != 0) return false;
     {
         std::string cmd = cxx + " -O1 -std=c++23";
         for (const auto &d: deps.defines) cmd += " -D" + d;
@@ -517,7 +548,9 @@ bool BuildExe(const std::filesystem::path &cfile, const std::filesystem::path &g
         if (RunShell(cmd) != 0) return false;
     }
     {
-        std::string cmd = cxx + " -O1 -pthread " + Q(glue_o.string()) + " " + Q(prog_o.string()) + " -Wl,--start-group";
+        std::string cmd = cxx + " -O1 -pthread " + Q(glue_o.string());
+        for (const auto &o: objs) cmd += " " + Q(o.string());
+        cmd += " -Wl,--start-group";
         for (const auto &lib: deps.libraries) cmd += " " + Q(lib);
         cmd += " -Wl,--end-group";
         for (const auto &f: deps.libflags) cmd += " " + f;
@@ -533,7 +566,7 @@ bool BuildExe(const std::filesystem::path &cfile, const std::filesystem::path &g
 
 TEST(selfhost_lexer, tokenize_matches_flexer_on_corpus) {
     const std::filesystem::path root = SELFHOST_ROOT;
-    const std::filesystem::path lexer_lua = root / "selfhost" / "lexer.lua";
+    const std::filesystem::path lexer_lua = root / "selfhost" / "src" / "lexer.lua";
     const std::filesystem::path harness_lua = root / "selfhost" / "lexer_harness.lua";
     ASSERT_TRUE(std::filesystem::exists(lexer_lua)) << lexer_lua;
     ASSERT_TRUE(std::filesystem::exists(harness_lua)) << harness_lua;
@@ -555,7 +588,7 @@ TEST(selfhost_lexer, tokenize_matches_flexer_on_corpus) {
     files.push_back(root / "cmd" / "test.lua");
     files.push_back(lexer_lua);
     files.push_back(harness_lua);
-    // compiler.lua 约 450KB+，token dump 会超过 HeapAllocator 单块 1MB 上限；语料覆盖不依赖它。
+    // selfhost/src/embedded_runtime.lua 约 450KB，token dump 会超过 HeapAllocator 单块 1MB 上限；语料覆盖不依赖它。
     std::sort(files.begin(), files.end());
     ASSERT_FALSE(files.empty());
 
@@ -589,9 +622,9 @@ TEST(selfhost_lexer, tokenize_matches_flexer_on_corpus) {
 
 TEST(selfhost_compiler, byte_identical_fixed_point) {
     const std::filesystem::path root = SELFHOST_ROOT;
-    const std::filesystem::path compiler_lua = root / "selfhost" / "compiler.lua";
+    const std::filesystem::path compiler_dir = root / "selfhost" / "src";
     const std::filesystem::path runtime_hdr = root / "src" / "compile" / "c_runtime_cov.h";
-    ASSERT_TRUE(std::filesystem::exists(compiler_lua)) << compiler_lua;
+    ASSERT_TRUE(std::filesystem::is_directory(compiler_dir)) << compiler_dir;
     ASSERT_TRUE(std::filesystem::exists(runtime_hdr)) << runtime_hdr;
 
     const Deps deps = LoadDeps(ExeDir() / "fakelua_aot_deps.txt");
@@ -600,9 +633,9 @@ TEST(selfhost_compiler, byte_identical_fixed_point) {
     const auto work = std::filesystem::temp_directory_path() / "fakelua_selfhost_test";
     std::filesystem::remove_all(work);
     std::filesystem::create_directories(work);
-    const auto c1 = work / "c1.c";
+    const auto c1_dir = work / "c1_dir";
     const auto glue1 = work / "glue1.cpp";
-    const auto c2 = work / "c2.c";
+    const auto c2_dir = work / "c2_dir";
     const auto glue2 = work / "glue2.cpp";
 
     FakeluaStateGuard guard;
@@ -611,13 +644,13 @@ TEST(selfhost_compiler, byte_identical_fixed_point) {
     CompileConfig cfg;
     cfg.disable_jit[JIT_GCC] = true;
     cfg.disable_jit[JIT_INTERP] = true;
-    CompileFile(s, compiler_lua.string(), cfg);
+    CompileSelfhostDir(s, compiler_dir, cfg);
 
-    const auto run_compiler = [&](const std::string &exe_or_empty, const std::string & /*in_c*/, const std::string &out_c, const std::string &out_glue) -> int {
+    const auto run_compiler = [&](const std::string &exe_or_empty, const std::string &out_dir, const std::string &out_glue) -> int {
         if (exe_or_empty.empty()) {
             s->SetProgramArgs({
-                compiler_lua.string(),
-                out_c,
+                compiler_dir.string(),
+                out_dir,
                 out_glue,
                 runtime_hdr.string(),
             });
@@ -625,29 +658,45 @@ TEST(selfhost_compiler, byte_identical_fixed_point) {
             Call(s, JIT_TCC, "main.init", ret);
             return ret;
         }
-        // AOT compiler_v1：位置参数 <in> <out> [glue] [runtime-hdr]
-        return RunShell(Q(exe_or_empty) + " " + Q(compiler_lua.string()) + " " + Q(out_c) + " " + Q(out_glue) + " " +
+        return RunShell(Q(exe_or_empty) + " " + Q(compiler_dir.string()) + " " + Q(out_dir) + " " + Q(out_glue) + " " +
                         Q(runtime_hdr.string()));
     };
 
-    ASSERT_EQ(run_compiler("", "", c1.string(), glue1.string()), 0);
-    ASSERT_TRUE(std::filesystem::exists(c1)) << "C1 not generated";
+    ASSERT_EQ(run_compiler("", c1_dir.string(), glue1.string()), 0);
+    ASSERT_TRUE(std::filesystem::is_directory(c1_dir)) << "c1_dir not generated";
     ASSERT_TRUE(std::filesystem::exists(glue1)) << "glue1 not generated";
-    const std::string c1_text = ReadFile(c1);
 
     const auto exe1 = work / "compiler_v1";
-    ASSERT_TRUE(BuildExe(c1, glue1, exe1, deps, work)) << "linking compiler_v1 failed";
+    ASSERT_TRUE(BuildExe(c1_dir, glue1, exe1, deps, work)) << "linking compiler_v1 failed";
 
-    ASSERT_EQ(run_compiler(exe1.string(), "", c2.string(), glue2.string()), 0) << "compiler_v1 failed to compile itself";
-    ASSERT_TRUE(std::filesystem::exists(c2));
-    const std::string c2_text = ReadFile(c2);
+    ASSERT_EQ(run_compiler(exe1.string(), c2_dir.string(), glue2.string()), 0) << "compiler_v1 failed to compile itself";
+    ASSERT_TRUE(std::filesystem::is_directory(c2_dir));
 
-    ASSERT_EQ(c1_text.size(), c2_text.size()) << "fixed point size mismatch";
-    if (c1_text != c2_text) {
-        size_t i = 0;
-        while (i < c1_text.size() && c1_text[i] == c2_text[i]) ++i;
-        FAIL() << "generated C differs at byte " << i << "\nC1: ..." << c1_text.substr(i > 80 ? i - 80 : 0, 200)
-               << "\nC2: ..." << c2_text.substr(i > 80 ? i - 80 : 0, 200);
+    auto list_c_files = [](const std::filesystem::path &d) {
+        std::vector<std::string> names;
+        for (const auto &e: std::filesystem::directory_iterator(d)) {
+            if (e.is_regular_file() && e.path().extension() == ".c") {
+                names.push_back(e.path().filename().string());
+            }
+        }
+        std::sort(names.begin(), names.end());
+        return names;
+    };
+    const auto c1_names = list_c_files(c1_dir);
+    const auto c2_names = list_c_files(c2_dir);
+    ASSERT_FALSE(c1_names.empty());
+    ASSERT_EQ(c1_names, c2_names) << "fixed point unit file list mismatch";
+    for (const auto &name: c1_names) {
+        const std::string t1 = ReadFile(c1_dir / name);
+        const std::string t2 = ReadFile(c2_dir / name);
+        ASSERT_EQ(t1.size(), t2.size()) << "fixed point size mismatch in " << name;
+        if (t1 != t2) {
+            size_t i = 0;
+            while (i < t1.size() && t1[i] == t2[i]) ++i;
+            FAIL() << "generated C differs in " << name << " at byte " << i
+                   << "\nC1: ..." << t1.substr(i > 80 ? i - 80 : 0, 200)
+                   << "\nC2: ..." << t2.substr(i > 80 ? i - 80 : 0, 200);
+        }
     }
     EXPECT_EQ(ReadFile(glue1), ReadFile(glue2)) << "glue output differs";
 
@@ -698,14 +747,14 @@ TEST(selfhost_parity, corpus_matches_seed_frontend) {
     ASSERT_FALSE(version.empty());
     ASSERT_TRUE(std::filesystem::exists(header_path));
 
-    // Lua 编译器侧：编译一次 compiler.lua + parity harness 后反复调用 compile_check
+    // Lua 编译器侧：编译一次 selfhost/src/ 各模块 + parity harness 后反复调用 compile_check
     FakeluaStateGuard lua_guard;
     State *lua_state = lua_guard.GetState();
     {
         CompileConfig cfg;
         cfg.disable_jit[JIT_GCC] = true;
         cfg.disable_jit[JIT_INTERP] = true;
-        CompileFile(lua_state, (root / "selfhost" / "compiler.lua").string(), cfg);
+        CompileSelfhostDir(lua_state, root / "selfhost" / "src", cfg);
         CompileFile(lua_state, (root / "selfhost" / "parity_harness.lua").string(), cfg);
     }
 
@@ -1097,7 +1146,7 @@ std::string CorpusNormalize(const std::string &in) {
 
 TEST(selfhost_spec, math_param_clones_emit_and_run) {
     const std::filesystem::path root = SELFHOST_ROOT;
-    const std::filesystem::path compiler_lua = root / "selfhost" / "compiler.lua";
+    const std::filesystem::path compiler_dir = root / "selfhost" / "src";
     const std::filesystem::path runtime_hdr = root / "src" / "compile" / "c_runtime_cov.h";
     const Deps deps = LoadDeps(ExeDir() / "fakelua_aot_deps.txt");
     ASSERT_FALSE(deps.libraries.empty());
@@ -1135,10 +1184,10 @@ function fini() return 0 end
     CompileConfig cfg;
     cfg.disable_jit[JIT_GCC] = true;
     cfg.disable_jit[JIT_INTERP] = true;
-    CompileFile(s, compiler_lua.string(), cfg);
-    const auto c_compiler = work / "compiler.c";
+    CompileSelfhostDir(s, compiler_dir, cfg);
+    const auto c_compiler = work / "compiler_c";
     const auto glue_compiler = work / "compiler_glue.cpp";
-    s->SetProgramArgs({compiler_lua.string(), c_compiler.string(), glue_compiler.string(), runtime_hdr.string()});
+    s->SetProgramArgs({compiler_dir.string(), c_compiler.string(), glue_compiler.string(), runtime_hdr.string()});
     int ret = 0;
     Call(s, JIT_TCC, "main.init", ret);
     ASSERT_EQ(ret, 0);
@@ -1180,7 +1229,7 @@ function fini() return 0 end
 
 TEST(selfhost_spec, table_struct_spec_emit_and_run) {
     const std::filesystem::path root = SELFHOST_ROOT;
-    const std::filesystem::path compiler_lua = root / "selfhost" / "compiler.lua";
+    const std::filesystem::path compiler_dir = root / "selfhost" / "src";
     const std::filesystem::path runtime_hdr = root / "src" / "compile" / "c_runtime_cov.h";
     const Deps deps = LoadDeps(ExeDir() / "fakelua_aot_deps.txt");
     ASSERT_FALSE(deps.libraries.empty());
@@ -1212,10 +1261,10 @@ function fini() return 0 end
     CompileConfig cfg;
     cfg.disable_jit[JIT_GCC] = true;
     cfg.disable_jit[JIT_INTERP] = true;
-    CompileFile(s, compiler_lua.string(), cfg);
-    const auto c_compiler = work / "compiler.c";
+    CompileSelfhostDir(s, compiler_dir, cfg);
+    const auto c_compiler = work / "compiler_c";
     const auto glue_compiler = work / "compiler_glue.cpp";
-    s->SetProgramArgs({compiler_lua.string(), c_compiler.string(), glue_compiler.string(), runtime_hdr.string()});
+    s->SetProgramArgs({compiler_dir.string(), c_compiler.string(), glue_compiler.string(), runtime_hdr.string()});
     int ret = 0;
     Call(s, JIT_TCC, "main.init", ret);
     ASSERT_EQ(ret, 0);
@@ -1248,7 +1297,7 @@ function fini() return 0 end
 TEST(selfhost_parity, corpus_runtime_seed_vs_selfhost) {
     const std::filesystem::path root = SELFHOST_ROOT;
     const std::filesystem::path lua_root = root / "test" / "lua";
-    const std::filesystem::path compiler_lua = root / "selfhost" / "compiler.lua";
+    const std::filesystem::path compiler_dir = root / "selfhost" / "src";
     const std::filesystem::path runtime_hdr = root / "src" / "compile" / "c_runtime_cov.h";
     const Deps deps = LoadDeps(ExeDir() / "fakelua_aot_deps.txt");
     ASSERT_FALSE(deps.libraries.empty());
@@ -1264,8 +1313,8 @@ TEST(selfhost_parity, corpus_runtime_seed_vs_selfhost) {
     std::filesystem::remove_all(work);
     std::filesystem::create_directories(work);
 
-    // 种子 TCC 编译 compiler.lua 并运行，产出 compiler_v1 的 C，再链接成 AOT 自举编译器。
-    const auto c_compiler = work / "compiler.c";
+    // 种子 TCC 编译 selfhost/src/ 各模块并运行，产出 compiler_v1 的各单元 C，再链接成 AOT 自举编译器。
+    const auto c_compiler = work / "compiler_c";
     const auto glue_compiler = work / "compiler_glue.cpp";
     {
         FakeluaStateGuard guard;
@@ -1274,8 +1323,8 @@ TEST(selfhost_parity, corpus_runtime_seed_vs_selfhost) {
         CompileConfig cfg;
         cfg.disable_jit[JIT_GCC] = true;
         cfg.disable_jit[JIT_INTERP] = true;
-        CompileFile(s, compiler_lua.string(), cfg);
-        s->SetProgramArgs({compiler_lua.string(), c_compiler.string(), glue_compiler.string(), runtime_hdr.string()});
+        CompileSelfhostDir(s, compiler_dir, cfg);
+        s->SetProgramArgs({compiler_dir.string(), c_compiler.string(), glue_compiler.string(), runtime_hdr.string()});
         int ret = 0;
         Call(s, JIT_TCC, "main.init", ret);
         ASSERT_EQ(ret, 0) << "failed to emit selfhost compiler C";
@@ -1341,6 +1390,121 @@ TEST(selfhost_parity, corpus_runtime_seed_vs_selfhost) {
         FAIL() << out.str();
     }
     EXPECT_EQ(both_reject + matched, total);
+}
+
+
+TEST(selfhost_compiler, multifile_directory_aot_and_cross_package) {
+    const std::filesystem::path root = SELFHOST_ROOT;
+    const std::filesystem::path compiler_dir = root / "selfhost" / "src";
+    const std::filesystem::path runtime_hdr = root / "src" / "compile" / "c_runtime_cov.h";
+    const Deps deps = LoadDeps(ExeDir() / "fakelua_aot_deps.txt");
+    ASSERT_FALSE(deps.libraries.empty());
+
+    const auto work = std::filesystem::temp_directory_path() / "fakelua_selfhost_multifile_aot";
+    std::filesystem::remove_all(work);
+    std::filesystem::create_directories(work);
+    const auto proj = work / "proj";
+    std::filesystem::create_directories(proj);
+
+    // 三个 package 文件：pkga 与 pkgb 故意定义同名的 helper() 与文件级 local，
+    // 验证多文件 AOT 符号隔离（static + unit prefix）以及跨包调用与 init 顺序。
+    const auto f_a = proj / "a_pkga.lua";
+    const auto f_b = proj / "b_pkgb.lua";
+    const auto f_m = proj / "c_main.lua";
+    ASSERT_TRUE(WriteFile(f_a, R"(package "pkga"
+local base = 100
+function helper()
+    return base + 7
+end
+function add(x, y)
+    return x + y
+end
+)"));
+    ASSERT_TRUE(WriteFile(f_b, R"(package "pkgb"
+local base = 200
+function helper()
+    return base + pkga.helper()
+end
+function compute(v)
+    return pkga.add(helper(), v)
+end
+)"));
+    ASSERT_TRUE(WriteFile(f_m, R"(package "main"
+local function helper()
+    return 10
+end
+function init()
+    local ans = pkgb.compute(helper())
+    print("MULTI_AOT", pkga.helper(), pkgb.helper(), ans)
+    flua.set_exit(5)
+    return 0
+end
+function fini()
+    print("MULTI_FINI")
+    return 0
+end
+)"));
+
+    auto check_run = [&](const std::filesystem::path &exe, const std::string &tag) {
+        const auto out_file = work / (tag + "_out.txt");
+        const int rc = RunShell(Q(exe.string()) + " > " + Q(out_file.string()) + " 2>&1");
+        EXPECT_EQ(rc, 5) << tag << "\n" << ReadFile(out_file);
+        const std::string out = ReadFile(out_file);
+        EXPECT_NE(out.find("MULTI_AOT\t107\t307\t317"), std::string::npos) << tag << "\n" << out;
+        EXPECT_NE(out.find("MULTI_FINI"), std::string::npos) << tag << "\n" << out;
+    };
+
+    // 1. 种子 flua --aot_out 目录模式
+    const auto seed_dir_exe = work / "seed_dir_exe";
+    ASSERT_EQ(RunShell(Q((ExeDir() / "flua").string()) + " --aot_out=" + Q(seed_dir_exe.string()) + " " + Q(proj.string())), 0);
+    check_run(seed_dir_exe, "seed_dir");
+
+    // 2. 种子 flua --aot_out 显式多文件参数模式
+    const auto seed_files_exe = work / "seed_files_exe";
+    ASSERT_EQ(RunShell(Q((ExeDir() / "flua").string()) + " --aot_out=" + Q(seed_files_exe.string()) + " " +
+                       Q(f_a.string()) + " " + Q(f_b.string()) + " " + Q(f_m.string())),
+              0);
+    check_run(seed_files_exe, "seed_files");
+
+    // 构建自举 compiler_v1
+    const auto c_compiler = work / "compiler_c";
+    const auto glue_compiler = work / "compiler_glue.cpp";
+    {
+        FakeluaStateGuard guard;
+        State *s = guard.GetState();
+        RegisterNativeFunction(s, "flua.set_exit", 0, true, [](State *st, CVar *, int) -> CVar { return NativeNil(st); });
+        CompileConfig cfg;
+        cfg.disable_jit[JIT_GCC] = true;
+        cfg.disable_jit[JIT_INTERP] = true;
+        CompileSelfhostDir(s, compiler_dir, cfg);
+        s->SetProgramArgs({compiler_dir.string(), c_compiler.string(), glue_compiler.string(), runtime_hdr.string()});
+        int ret = 0;
+        Call(s, JIT_TCC, "main.init", ret);
+        ASSERT_EQ(ret, 0);
+    }
+    const auto compiler_exe = work / "compiler_v1";
+    ASSERT_TRUE(BuildExe(c_compiler, glue_compiler, compiler_exe, deps, work));
+
+    // 3. 自举 compiler_v1 目录模式
+    const auto self_c_dir = work / "self_c_dir";
+    const auto self_glue = work / "self_glue.cpp";
+    ASSERT_EQ(RunShell(Q(compiler_exe.string()) + " " + Q(proj.string()) + " " + Q(self_c_dir.string()) + " " +
+                       Q(self_glue.string()) + " " + Q(runtime_hdr.string())),
+              0);
+    const auto self_dir_exe = work / "self_dir_exe";
+    ASSERT_TRUE(BuildExe(self_c_dir, self_glue, self_dir_exe, deps, work));
+    check_run(self_dir_exe, "self_dir");
+
+    // 4. 自举 compiler_v1 多 --in 参数模式
+    const auto self_c_files = work / "self_c_files";
+    const auto self_glue2 = work / "self_glue2.cpp";
+    ASSERT_EQ(RunShell(Q(compiler_exe.string()) + " --in " + Q(f_a.string()) + " --in " + Q(f_b.string()) + " --in " +
+                       Q(f_m.string()) + " --out " + Q(self_c_files.string()) + " --glue-out " + Q(self_glue2.string()) +
+                       " --runtime-hdr " + Q(runtime_hdr.string())),
+              0);
+    const auto self_files_exe = work / "self_files_exe";
+    ASSERT_TRUE(BuildExe(self_c_files, self_glue2, self_files_exe, deps, work));
+    check_run(self_files_exe, "self_files");
 }
 
 #endif // !WIN32 && !SHARED

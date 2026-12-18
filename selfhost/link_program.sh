@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# link_program.sh <prog.c> <glue.cpp> <output-exe>
+# link_program.sh <prog.c | prog-dir> <glue.cpp> <output-exe>
 #
-# 把编译器生成的 C 翻译单元 + AOT 胶水链接成独立可执行文件，依赖全部来自
+# 把编译器生成的单个 C 翻译单元或 C 目录 + AOT 胶水链接成独立可执行文件，依赖全部来自
 # 包内的 fakelua_aot_deps.txt（相对路径以包根目录为基准，可整包搬迁）。
 # 仓库内 selfhost/link_program.sh 是模板源，package.sh 将其拷为包内 bin/link-program。
 set -eo pipefail
 
 if [ "$#" -ne 3 ]; then
-    echo "usage: link-program <prog.c> <glue.cpp> <output-exe>" >&2
+    echo "usage: link-program <prog.c | prog-dir> <glue.cpp> <output-exe>" >&2
     exit 2
 fi
 PROG=$1
@@ -73,7 +73,23 @@ mkdir -p "$(dirname "$OUTEXE")"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-"$CC" -O1 -DFAKELUA_JIT_TYPE=1 -c "$PROG" -o "$WORK/prog.o"
+OBJS=()
+if [ -d "$PROG" ]; then
+    idx=0
+    while IFS= read -r cfile; do
+        obj="$WORK/u${idx}.o"
+        "$CC" -O1 -DFAKELUA_JIT_TYPE=1 -c "$cfile" -o "$obj"
+        OBJS+=("$obj")
+        idx=$((idx + 1))
+    done < <(find "$PROG" -maxdepth 1 -type f -name '*.c' | LC_ALL=C sort)
+    if [ "${#OBJS[@]}" -eq 0 ]; then
+        echo "link-program: no .c files found in $PROG" >&2
+        exit 1
+    fi
+else
+    "$CC" -O1 -DFAKELUA_JIT_TYPE=1 -c "$PROG" -o "$WORK/prog.o"
+    OBJS+=("$WORK/prog.o")
+fi
 
 GLUE_CMD=("$CXX" -O1 -std=c++23)
 for d in ${DEFS[@]+"${DEFS[@]}"}; do GLUE_CMD+=("$d"); done
@@ -81,7 +97,7 @@ for d in ${INCLUDES[@]+"${INCLUDES[@]}"}; do GLUE_CMD+=("-I$d"); done
 GLUE_CMD+=(-c "$GLUE" -o "$WORK/glue.o")
 "${GLUE_CMD[@]}"
 
-LINK_CMD=("$CXX" -O1 -pthread "$WORK/glue.o" "$WORK/prog.o")
+LINK_CMD=("$CXX" -O1 -pthread "$WORK/glue.o" "${OBJS[@]}")
 if [ "$(uname -s)" != "Darwin" ]; then
     # 归档之间可能有循环引用（如 libevent ↔ OpenSSL），整组重扫一遍。
     LINK_CMD+=(-Wl,--start-group)

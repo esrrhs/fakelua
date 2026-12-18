@@ -69,7 +69,7 @@ DEFINE_bool(debug, false, "enable debug mode");
 DEFINE_bool(once, false, "run init + fini only, without the update loop (one-shot script)");
 DEFINE_int32(jit_type, 0, "jit type: 0=tcc, 1=gcc, 2=interp");
 DEFINE_string(mode, "default", "language profile: default, or kernel (reject float literals and '/')");
-DEFINE_string(aot_out, "", "AOT: compile the single script file to a standalone executable at this path (requires a static build; link deps are read from fakelua_aot_deps.txt next to flua)");
+DEFINE_string(aot_out, "", "AOT: compile one or more script files (or a directory) to a standalone executable at this path (requires a static build; link deps are read from fakelua_aot_deps.txt next to flua)");
 // 常驻服务会把 stdout 当日志用，编译期的 INFO 噪音盖掉真实错误，所以宿主默认只到 Warn。
 DEFINE_int32(log_level, static_cast<int>(LogLevel::Warn), "min log level: 0=Trace 1=Debug 2=Info 3=Warn 4=Error 5=Critical 6=Off");
 
@@ -396,11 +396,35 @@ void AotResolveDepsPaths(AotDeps &deps, const std::filesystem::path &root) {
     for (auto &l : deps.libraries) resolve(l);
 }
 
-// AOT 胶水：生成的程序翻译单元之外的主函数。它经手清单注册函数、跑
-// __fakelua_init，再按 package "main" 的 init/update/fini 生命周期执行。
-// update/fini 缺席时跳过（一次性编译器类程序在 init 里返回即可）。
-constexpr const char *kAotGlueMain = R"GLUEEOF(
-#include "fakelua.h"
+// AOT 胶水：支持单文件与多文件/目录 AOT。
+// 各翻译单元经由 <prefix>__fakelua_bind / <prefix>__fakelua_aot_manifest 暴露给胶水：
+// 先对全部单元完成 bind 与函数注册（保证跨 package 调用可见），再依次执行各单元的
+// __fakelua_init，最后按 package "main" 的 init/update/fini 生命周期运行。
+struct AotUnitSpec {
+    std::string source_path;
+    std::string display_name;
+    std::string symbol_prefix;
+    std::filesystem::path c_path;
+    std::filesystem::path o_path;
+};
+
+std::string EscapeCString(const std::string &s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        if (c == '\\') out += "\\\\";
+        else if (c == '"') out += "\\\"";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
+std::string BuildAotGlueMain(const std::vector<AotUnitSpec> &units) {
+    std::ostringstream oss;
+    oss << R"GLUEHEAD(#include "fakelua.h"
 #include "jit/code_binding.h"
 #include "jit/vm_function.h"
 #include "native/table/native_table.h"
@@ -422,12 +446,23 @@ typedef struct FlAotFunction {
     int params_count;
     int is_vararg;
 } FlAotFunction;
-extern const FlAotFunction __fakelua_aot_manifest[];
-extern const unsigned int __fakelua_aot_manifest_count;
-extern void *__fakelua_bind(void *, void *, void *, const char *, int64_t (*)(void *, const char *, size_t), void *, const void *, void *, int *, const bool *);
-}
+typedef void *(*FlAotBindFn)(void *, void *, void *, const char *, int64_t (*)(void *, const char *, size_t), void *, const void *, void *, int *, const bool *);
+)GLUEHEAD";
+    for (const auto &u : units) {
+        oss << "extern const FlAotFunction " << u.symbol_prefix << "__fakelua_aot_manifest[];\n";
+        oss << "extern const unsigned int " << u.symbol_prefix << "__fakelua_aot_manifest_count;\n";
+        oss << "extern void *" << u.symbol_prefix
+            << "__fakelua_bind(void *, void *, void *, const char *, int64_t (*)(void *, const char *, size_t), void *, const void *, void *, int *, const bool *);\n";
+    }
+    oss << R"GLUEMID(}
 
 namespace {
+struct FlAotUnit {
+    const char *name;
+    FlAotBindFn bind;
+    const FlAotFunction *manifest;
+    unsigned int manifest_count;
+};
 std::atomic<bool> g_aot_exit_requested{false};
 std::atomic<int> g_aot_exit_code{0};
 int ReadAotEntryCode(State *s, const char *name) {
@@ -452,7 +487,7 @@ int main(int argc, char **argv) {
             return NativeNil(state);
         });
         // flua.args()：兼容旧样例；新代码优先用 os.argc()/os.argv(i)/os.args()。
-        // 与 selfhost/compiler.lua 的胶水模板同一语义，改一处须改另一处。
+        // 与 selfhost/src/driver.lua 的胶水模板同一语义，改一处须改另一处。
         RegisterNativeFunction(s, "flua.args", 0, false, [](State *state, CVar *, int) -> CVar {
             const auto &pargs = state->GetProgramArgs();
             CVar tbl = table::TableHelper::CreateTable(state);
@@ -461,21 +496,33 @@ int main(int argc, char **argv) {
             }
             return tbl;
         });
-        (void) BindGeneratedCode(reinterpret_cast<void *>(&__fakelua_bind), s, JIT_GCC, "<aot>");
-        const uint64_t anon_seq = s->NextAnonFnSeq();
-        const void *init_addr = nullptr;
-        for (unsigned i = 0; i < __fakelua_aot_manifest_count; ++i) {
-            const auto &e = __fakelua_aot_manifest[i];
-            const std::string vm_name = std::string_view(e.lua_name).starts_with("__fl_func_")
-                                              ? std::format("{}#{}", e.lua_name, anon_seq)
-                                              : std::string(e.lua_name);
-            s->GetVM().RegisterFunction(VmFunction(vm_name, e.params_count, JIT_GCC,
-                                                    const_cast<void *>(e.addr), JITHandlePtr{}, e.is_vararg != 0));
-            if (std::strcmp(e.lua_name, "__fakelua_init") == 0) init_addr = e.addr;
+        const FlAotUnit kUnits[] = {
+)GLUEMID";
+    for (const auto &u : units) {
+        oss << "            {\"" << EscapeCString(u.display_name) << "\", &" << u.symbol_prefix << "__fakelua_bind, "
+            << u.symbol_prefix << "__fakelua_aot_manifest, " << u.symbol_prefix << "__fakelua_aot_manifest_count},\n";
+    }
+    oss << R"GLUETAIL(        };
+        std::vector<const void *> init_addrs;
+        init_addrs.reserve(sizeof(kUnits) / sizeof(kUnits[0]));
+        for (const auto &unit : kUnits) {
+            (void) BindGeneratedCode(reinterpret_cast<void *>(unit.bind), s, JIT_GCC, unit.name);
+            const uint64_t anon_seq = s->NextAnonFnSeq();
+            for (unsigned i = 0; i < unit.manifest_count; ++i) {
+                const auto &e = unit.manifest[i];
+                const std::string vm_name = std::string_view(e.lua_name).starts_with("__fl_func_")
+                                                  ? std::format("{}#{}", e.lua_name, anon_seq)
+                                                  : std::string(e.lua_name);
+                s->GetVM().RegisterFunction(VmFunction(vm_name, e.params_count, JIT_GCC,
+                                                        const_cast<void *>(e.addr), JITHandlePtr{}, e.is_vararg != 0));
+                if (std::strcmp(e.lua_name, "__fakelua_init") == 0) init_addrs.push_back(e.addr);
+            }
         }
-        if (init_addr) {
+        if (!init_addrs.empty()) {
             State::ConstAllocScope const_alloc(s);
-            inter::DispatchCall(s, const_cast<void *>(init_addr), nullptr, 0, JIT_GCC);
+            for (const void *init_addr : init_addrs) {
+                inter::DispatchCall(s, const_cast<void *>(init_addr), nullptr, 0, JIT_GCC);
+            }
         }
         if (!HasEntryFunction(s, JIT_GCC, "main.init")) {
             std::fprintf(stderr, "aot: entry 'main.init' not found (script must define package \"main\" with function init)\n");
@@ -506,11 +553,13 @@ int main(int argc, char **argv) {
         return 1;
     }
 }
-)GLUEEOF";
+)GLUETAIL";
+    return oss.str();
+}
 
 int RunAot(State *s, const std::string &out_path, const std::vector<std::string> &files, const CompileConfig &cfg_base) {
-    if (files.size() != 1) {
-        std::fprintf(stderr, "flua --aot: v1 supports exactly one script file, got %zu (multi-file linking needs per-file symbol prefixing)\n", files.size());
+    if (files.empty()) {
+        std::fprintf(stderr, "flua --aot: no input script files provided\n");
         return 1;
     }
     const auto exe_dir = AotExeDir();
@@ -542,16 +591,6 @@ int RunAot(State *s, const std::string &out_path, const std::vector<std::string>
         }
         AotResolveDepsPaths(deps, deps_root);
     }
-    CompileConfig cfg = cfg_base;
-    cfg.record_c_code = true;
-    cfg.aot_mode = true;
-    DisableAllJit(cfg);
-    CompileFile(s, files.front(), cfg);
-    const std::string code = GetLastGeneratedCCode(s);
-    if (code.empty()) {
-        std::fprintf(stderr, "flua --aot: no C code generated for %s\n", files.front().c_str());
-        return 1;
-    }
 
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto work = std::filesystem::temp_directory_path() / ("fakelua_aot_" + std::to_string(stamp));
@@ -561,21 +600,43 @@ int RunAot(State *s, const std::string &out_path, const std::vector<std::string>
         std::fprintf(stderr, "flua --aot: cannot create work dir %s: %s\n", work.string().c_str(), ec.message().c_str());
         return 1;
     }
-    const auto prog_c = work / "prog.c";
-    const auto glue_cpp = work / "glue.cpp";
-    const auto prog_o = work / "prog.o";
-    const auto glue_o = work / "glue.o";
-    {
-        std::ofstream ofs(prog_c, std::ios::binary);
-        ofs << code;
-        if (!ofs) {
-            std::fprintf(stderr, "flua --aot: cannot write %s\n", prog_c.string().c_str());
+
+    const bool multi = files.size() > 1;
+    std::vector<AotUnitSpec> units;
+    units.reserve(files.size());
+    for (size_t i = 0; i < files.size(); ++i) {
+        AotUnitSpec u;
+        u.source_path = files[i];
+        u.display_name = multi ? std::filesystem::path(files[i]).filename().string() : "<aot>";
+        u.symbol_prefix = multi ? ("u" + std::to_string(i) + "_") : "";
+        u.c_path = work / (multi ? ("prog_" + std::to_string(i) + ".c") : "prog.c");
+        u.o_path = work / (multi ? ("prog_" + std::to_string(i) + ".o") : "prog.o");
+
+        CompileConfig cfg = cfg_base;
+        cfg.record_c_code = true;
+        cfg.aot_mode = true;
+        cfg.aot_symbol_prefix = u.symbol_prefix;
+        DisableAllJit(cfg);
+        CompileFile(s, u.source_path, cfg);
+        const std::string code = GetLastGeneratedCCode(s);
+        if (code.empty()) {
+            std::fprintf(stderr, "flua --aot: no C code generated for %s\n", u.source_path.c_str());
             return 1;
         }
+        std::ofstream ofs(u.c_path, std::ios::binary);
+        ofs << code;
+        if (!ofs) {
+            std::fprintf(stderr, "flua --aot: cannot write %s\n", u.c_path.string().c_str());
+            return 1;
+        }
+        units.push_back(std::move(u));
     }
+
+    const auto glue_cpp = work / "glue.cpp";
+    const auto glue_o = work / "glue.o";
     {
         std::ofstream ofs(glue_cpp, std::ios::binary);
-        ofs << kAotGlueMain;
+        ofs << BuildAotGlueMain(units);
         if (!ofs) {
             std::fprintf(stderr, "flua --aot: cannot write %s\n", glue_cpp.string().c_str());
             return 1;
@@ -597,8 +658,10 @@ int RunAot(State *s, const std::string &out_path, const std::vector<std::string>
         std::fprintf(stderr, "flua --aot: work dir kept at %s\n", work.string().c_str());
         return 1;
     };
-    if (!AotRunCmd(cc + " " + opt + " " + jit_def + " -c " + AotQuote(prog_c.string()) + " -o " + AotQuote(prog_o.string()))) {
-        return fail_keep();
+    for (const auto &u : units) {
+        if (!AotRunCmd(cc + " " + opt + " " + jit_def + " -c " + AotQuote(u.c_path.string()) + " -o " + AotQuote(u.o_path.string()))) {
+            return fail_keep();
+        }
     }
     {
         std::string cmd = cxx + " " + opt + " -std=c++23";
@@ -608,7 +671,8 @@ int RunAot(State *s, const std::string &out_path, const std::vector<std::string>
         if (!AotRunCmd(cmd)) return fail_keep();
     }
     {
-        std::string cmd = cxx + " " + opt + " -pthread " + AotQuote(glue_o.string()) + " " + AotQuote(prog_o.string());
+        std::string cmd = cxx + " " + opt + " -pthread " + AotQuote(glue_o.string());
+        for (const auto &u : units) cmd += " " + AotQuote(u.o_path.string());
 #if !defined(__APPLE__)
         // 归档之间可能有循环引用（如 libevent ↔ OpenSSL），整组重扫一遍。
         cmd += " -Wl,--start-group";
@@ -695,7 +759,11 @@ int main(int argc, char **argv) {
                 std::fprintf(stderr, "flua: invalid --mode=%s (expected default or kernel)\n", FLAGS_mode.c_str());
                 return 1;
             }
-            const std::vector<std::string> files = (argc >= 2) ? CollectLuaFiles(argv[1]) : std::vector<std::string>{};
+            std::vector<std::string> files;
+            for (int i = 1; i < argc; ++i) {
+                auto part = CollectLuaFiles(argv[i]);
+                files.insert(files.end(), part.begin(), part.end());
+            }
             return RunAot(s, FLAGS_aot_out, files, cfg);
         }
         RegisterExitApi(s);
