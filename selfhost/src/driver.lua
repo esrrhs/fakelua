@@ -531,7 +531,8 @@ function build_executable(prog_paths, glue_path, exe_path, deps_path, workdir, d
     local n_objs = 0
     for i = 1, #prog_paths do
         local obj = workdir .. "/u" .. tostring(i - 1) .. ".o"
-        if not run_cmd(cc .. " -O1 -DFAKELUA_JIT_TYPE=1 -c " .. shell_quote(prog_paths[i]) .. " -o " .. shell_quote(obj)) then
+        local opt = (drv.debug_mode == true) and "-O0" or "-O1"
+        if not run_cmd(cc .. " " .. opt .. " -DFAKELUA_JIT_TYPE=1 -c " .. shell_quote(prog_paths[i]) .. " -o " .. shell_quote(obj)) then
             print("selfhost driver: C compile failed on " .. prog_paths[i] .. " (workdir kept: " .. workdir .. ")")
             return false
         end
@@ -539,7 +540,8 @@ function build_executable(prog_paths, glue_path, exe_path, deps_path, workdir, d
         obj_paths[n_objs] = obj
     end
     local glue_o = workdir .. "/glue.o"
-    local glue_cmd = cxx .. " -O1 -std=c++23"
+    local opt = (drv.debug_mode == true) and "-O0" or "-O1"
+    local glue_cmd = cxx .. " " .. opt .. " -std=c++23"
     for i = 1, n_defines do
         glue_cmd = glue_cmd .. " -D" .. defines[i]
     end
@@ -551,7 +553,7 @@ function build_executable(prog_paths, glue_path, exe_path, deps_path, workdir, d
         print("selfhost driver: glue compile failed (workdir kept: " .. workdir .. ")")
         return false
     end
-    local link_cmd = cxx .. " -O1 -pthread " .. shell_quote(glue_o)
+    local link_cmd = cxx .. " " .. opt .. " -pthread " .. shell_quote(glue_o)
     for i = 1, n_objs do
         link_cmd = link_cmd .. " " .. shell_quote(obj_paths[i])
     end
@@ -579,15 +581,40 @@ function build_executable(prog_paths, glue_path, exe_path, deps_path, workdir, d
     return true
 end
 
--- CLI：命名选项与位置参数。程序启动参数经 os.argc()/os.argv(i) 读取（State::SetProgramArgs）。
+-- CLI：兼容原有自举编译参数与完整 flua 宿主参数。程序启动参数经 os.argc()/os.argv(i) 读取。
 -- 用法：
+--   flua <file.lua | dir/> [script-args...] [--once] [--jit_type=0|1|2] [--mode=default|kernel] [--debug] [--log_level=n]
+--   flua <file.lua | dir/>... --aot_out=<exe> [--mode=default|kernel] [--debug] [--toolchain=gcc|tcc]
 --   compiler [options] <in.lua | in-dir> <out.c | out-dir> [glue-out] [runtime-hdr] [exe] [deps]
---   compiler --in a.lua --in b.lua --out out-dir --glue-out glue.cpp --exe prog
--- 选项：--in（可重复，支持文件或目录） --out --runtime-hdr --glue-out --exe --deps
---       --mode --version --symbols --toolchain --cc --cxx --workdir --keep-work --no-start-group
--- 空串位置参数视为未传（例如 "" 跳过 runtime-hdr）。
+function print_usage()
+    print("usage: flua <file.lua | dir/> [options]")
+    print("")
+    print("Fixed entry points, always package \"main\":")
+    print("  package \"main\"")
+    print("  function init() ... end      called once at startup")
+    print("  function update() ... end    called every frame")
+    print("  function fini() ... end      called once before exit")
+    print("")
+    print("Options:")
+    print("  --once                       run init + fini only, without the update loop")
+    print("  --jit_type=0|1|2             0=tcc (default), 1=gcc, 2=interp")
+    print("  --aot_out=<exe>              compile script(s)/dir to standalone executable")
+    print("  --mode=default|kernel        language profile (kernel rejects floats and '/')")
+    print("  --debug                      enable debug mode (-O0)")
+    print("  --log_level=0..6             min log level (default 3=Warn)")
+    print("  --version                    print version and exit")
+    print("  --help                       print this usage message")
+end
+
+local function has_suffix(s, suf)
+    return #s >= #suf and string.sub(s, #s - #suf + 1) == suf
+end
+
 function parse_cli()
     local n = os.argc()
+    if n == 0 then
+        return { action = "help" }
+    end
     local inputs = {}
     local n_inputs = 0
     local outp = nil
@@ -595,6 +622,7 @@ function parse_cli()
     local gluep = nil
     local exep = nil
     local depsp = nil
+    local bc_out = nil
     local mode = nil
     local version = nil
     local symbols = nil
@@ -604,6 +632,15 @@ function parse_cli()
     local workdir = nil
     local keep_work = false
     local no_start_group = false
+    local once = false
+    local debug_mode = false
+    local jit_type = 0
+    local log_level = 3
+    local has_run_flag = false
+    local has_compiler_flag = false
+    local has_aot_out = false
+    local show_version = false
+    local show_help = false
     local positional = {}
     local npos = 0
     local i = 1
@@ -612,12 +649,44 @@ function parse_cli()
         if a == nil then
             break
         end
-        if a == "--keep-work" then
+        if a == "--help" or a == "-h" then
+            show_help = true
+            i = i + 1
+        elseif a == "--once" then
+            once = true
+            has_run_flag = true
+            i = i + 1
+        elseif a == "--noonce" then
+            once = false
+            has_run_flag = true
+            i = i + 1
+        elseif a == "--debug" then
+            debug_mode = true
+            i = i + 1
+        elseif a == "--nodebug" then
+            debug_mode = false
+            i = i + 1
+        elseif a == "--run" then
+            has_run_flag = true
+            i = i + 1
+        elseif a == "--keep-work" then
             keep_work = true
+            has_compiler_flag = true
             i = i + 1
         elseif a == "--no-start-group" then
             no_start_group = true
+            has_compiler_flag = true
             i = i + 1
+        elseif a == "--version" then
+            local nxt = os.argv(i + 1)
+            if nxt == nil or string.sub(nxt, 1, 1) == "-" or (not has_compiler_flag and npos == 0) then
+                show_version = true
+                i = i + 1
+            else
+                version = nxt
+                has_compiler_flag = true
+                i = i + 2
+            end
         elseif string.sub(a, 1, 2) == "--" then
             local eq = string.find(a, "=", 1, true)
             local key = a
@@ -634,24 +703,37 @@ function parse_cli()
                 end
             end
             if key == "--in" then
+                has_compiler_flag = true
                 if val ~= "" then
                     n_inputs = n_inputs + 1
                     inputs[n_inputs] = val
                 end
             elseif key == "--out" then
+                has_compiler_flag = true
                 outp = val
             elseif key == "--runtime-hdr" then
+                has_compiler_flag = true
                 hdrp = val
             elseif key == "--glue-out" then
+                has_compiler_flag = true
                 gluep = val
             elseif key == "--exe" then
+                has_compiler_flag = true
                 exep = val
+            elseif key == "--aot_out" or key == "--aot-out" then
+                has_aot_out = true
+                exep = val
+            elseif key == "--bc-out" or key == "--bc_out" then
+                has_compiler_flag = true
+                bc_out = val
             elseif key == "--deps" then
+                has_compiler_flag = true
                 depsp = val
             elseif key == "--mode" then
                 mode = val
             elseif key == "--version" then
                 version = val
+                has_compiler_flag = true
             elseif key == "--symbols" then
                 symbols = val
             elseif key == "--toolchain" then
@@ -661,7 +743,28 @@ function parse_cli()
             elseif key == "--cxx" then
                 cxx = val
             elseif key == "--workdir" then
+                has_compiler_flag = true
                 workdir = val
+            elseif key == "--jit_type" or key == "--jit-type" then
+                local jt = tonumber(val)
+                if jt == nil or math.type(jt) ~= "integer" or jt < 0 or jt > 2 then
+                    print("flua: invalid --jit_type=" .. tostring(val) .. " (expected 0=TCC, 1=GCC, 2=INTERP)")
+                    return nil
+                end
+                jit_type = jt
+                has_run_flag = true
+            elseif key == "--log_level" or key == "--log-level" then
+                local lv = tonumber(val)
+                if lv == nil or math.type(lv) ~= "integer" or lv < 0 or lv > 6 then
+                    print("flua: invalid --log_level=" .. tostring(val) .. " (expected 0..6)")
+                    return nil
+                end
+                log_level = lv
+            elseif key == "--once" then
+                once = (val == "true" or val == "1")
+                has_run_flag = true
+            elseif key == "--debug" then
+                debug_mode = (val == "true" or val == "1")
             else
                 print("selfhost compiler: unknown option " .. key)
                 return nil
@@ -673,55 +776,138 @@ function parse_cli()
             i = i + 1
         end
     end
-    if n_inputs == 0 and npos >= 1 and positional[1] ~= "" then
-        n_inputs = 1
+
+    if show_help then
+        return { action = "help" }
+    end
+    if show_version then
+        return { action = "version" }
+    end
+    if mode ~= nil and mode ~= "" and mode ~= "default" and mode ~= "kernel" then
+        print("flua: invalid --mode=" .. tostring(mode) .. " (expected default or kernel)")
+        return nil
+    end
+
+    -- 1. --bc-out 模式（单文件字节码导出）
+    if bc_out ~= nil and bc_out ~= "" then
+        if n_inputs == 0 and npos >= 1 and positional[1] ~= "" then
+            n_inputs = 1
+            inputs[1] = positional[1]
+        end
+        return {
+            action = "bc",
+            inputs = inputs,
+            bc_out = bc_out,
+            mode = mode,
+            version = version,
+            symbols = symbols,
+        }
+    end
+
+    -- 2. --aot_out 模式（与种子 flua --aot_out 一致：全部位置参数都是输入脚本/目录）
+    if has_aot_out then
+        for j = 1, npos do
+            if positional[j] ~= "" then
+                n_inputs = n_inputs + 1
+                inputs[n_inputs] = positional[j]
+            end
+        end
+        return {
+            action = "aot",
+            inputs = inputs,
+            outp = outp,
+            hdrp = hdrp,
+            gluep = gluep,
+            exep = exep,
+            depsp = depsp,
+            mode = mode,
+            version = version,
+            symbols = symbols,
+            toolchain = toolchain,
+            cc = cc,
+            cxx = cxx,
+            workdir = workdir,
+            keep_work = keep_work,
+            no_start_group = no_start_group,
+            debug_mode = debug_mode,
+        }
+    end
+
+    -- 3. 判定传统自举编译器位置参数模式 vs flua 直接运行脚本模式
+    local is_legacy_compiler = has_compiler_flag
+    if not is_legacy_compiler and not has_run_flag and npos >= 2 then
+        if has_suffix(positional[2], ".c") then
+            is_legacy_compiler = true
+        elseif npos >= 3 and has_suffix(positional[3], ".cpp") then
+            is_legacy_compiler = true
+        end
+    end
+
+    if is_legacy_compiler then
+        if n_inputs == 0 and npos >= 1 and positional[1] ~= "" then
+            n_inputs = 1
+            inputs[1] = positional[1]
+        end
+        if outp == nil and npos >= 2 then
+            outp = positional[2]
+        end
+        if gluep == nil and npos >= 3 then
+            gluep = positional[3]
+        end
+        if hdrp == nil and npos >= 4 then
+            hdrp = positional[4]
+        end
+        if exep == nil and npos >= 5 then
+            exep = positional[5]
+        end
+        if depsp == nil and npos >= 6 then
+            depsp = positional[6]
+        end
+        if outp == "" then outp = nil end
+        if hdrp == "" then hdrp = nil end
+        if gluep == "" then gluep = nil end
+        if exep == "" then exep = nil end
+        if depsp == "" then depsp = nil end
+        return {
+            action = "aot",
+            inputs = inputs,
+            outp = outp,
+            hdrp = hdrp,
+            gluep = gluep,
+            exep = exep,
+            depsp = depsp,
+            mode = mode,
+            version = version,
+            symbols = symbols,
+            toolchain = toolchain,
+            cc = cc,
+            cxx = cxx,
+            workdir = workdir,
+            keep_work = keep_work,
+            no_start_group = no_start_group,
+            debug_mode = debug_mode,
+        }
+    end
+
+    -- 4. flua 直接运行脚本模式：positional[1] 为脚本/目录，positional[2..N] 透传给脚本 os.argv/flua.args
+    local prog_args = {}
+    if npos >= 1 and positional[1] ~= "" then
         inputs[1] = positional[1]
-    end
-    if outp == nil and npos >= 2 then
-        outp = positional[2]
-    end
-    if gluep == nil and npos >= 3 then
-        gluep = positional[3]
-    end
-    if hdrp == nil and npos >= 4 then
-        hdrp = positional[4]
-    end
-    if exep == nil and npos >= 5 then
-        exep = positional[5]
-    end
-    if depsp == nil and npos >= 6 then
-        depsp = positional[6]
-    end
-    if outp == "" then
-        outp = nil
-    end
-    if hdrp == "" then
-        hdrp = nil
-    end
-    if gluep == "" then
-        gluep = nil
-    end
-    if exep == "" then
-        exep = nil
-    end
-    if depsp == "" then
-        depsp = nil
+        for j = 2, npos do
+            prog_args[#prog_args + 1] = positional[j]
+        end
     end
     return {
+        action = "run",
         inputs = inputs,
-        outp = outp,
-        hdrp = hdrp,
-        gluep = gluep,
-        exep = exep,
-        depsp = depsp,
+        program_args = prog_args,
+        jit_type = jit_type,
+        once = once,
+        debug_mode = debug_mode,
+        log_level = log_level,
         mode = mode,
         version = version,
         symbols = symbols,
-        toolchain = toolchain,
-        cc = cc,
-        cxx = cxx,
-        workdir = workdir,
-        keep_work = keep_work,
-        no_start_group = no_start_group,
+        hdrp = hdrp,
     }
 end

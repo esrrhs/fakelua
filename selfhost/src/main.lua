@@ -1,5 +1,8 @@
--- 纯 Lua 自举编译器主入口：串接 lexer -> parser -> semantic -> type_infer -> codegen，
--- 支持单文件、多文件与目录 AOT 编译（GCC/TCC 编链与单 exe FLSDK001 传递）。
+-- 纯 Lua 自举编译器与 flua 宿主主入口：
+-- 串接 lexer -> parser -> semantic -> type_infer -> codegen / bc_gen，
+-- 同时支持：
+--   1. 直接运行单文件/多文件/目录脚本（--jit_type=0 TCC 内存 JIT / 1 GCC 内存 JIT / 2 纯 Lua 字节码解释器，--once 与 init/update/fini 生命周期）；
+--   2. 单文件、多文件与目录 AOT 编译（--aot_out 及传统自举位置参数，GCC/TCC 编链与单 exe FLSDK001 传递）。
 
 package "main"
 
@@ -17,8 +20,21 @@ local function compile_source(source, runtime_header, source_name, opts)
     return table.concat(compile_parts(source, runtime_header, source_name, opts), "\n")
 end
 
+local function compile_bc_source(source, source_name, opts)
+    if source_name == nil then
+        source_name = "<selfhost>"
+    end
+    local chunk = parser.parse(lexer.tokenize(source))
+    local resolved = semantic.resolve(chunk, opts)
+    return bc_gen.generate(chunk, resolved, opts)
+end
+
 function compile_main(source, runtime_header, source_name, opts)
     return compile_source(source, runtime_header, source_name, opts)
+end
+
+function compile_bc(source, source_name, opts)
+    return compile_bc_source(source, source_name, opts)
 end
 
 -- 差分测试入口：成功返回 "OK"，失败返回携带错误短语的单字符串（不抛异常），
@@ -87,11 +103,148 @@ local function compile_one_unit(in_path, out_c, hdr, base_opts, sym_prefix)
     return true
 end
 
-function init()
-    local cli = driver.parse_cli()
-    if cli == nil then
+local function load_base_opts(cli, hdr_for_version)
+    local ver = cli.version
+    if ver == nil or ver == "" then
+        ver = driver.detect_version(hdr_for_version, nil)
+    end
+    if ver == nil or ver == "" then
+        ver = flua_rt.version()
+    end
+    local syms = nil
+    if cli.symbols ~= nil then
+        syms = driver.read_symbols(cli.symbols)
+        if syms == nil then
+            print("selfhost compiler: cannot read symbols " .. cli.symbols)
+            return nil
+        end
+    end
+    return {
+        mode = cli.mode,
+        version = ver,
+        symbols = syms,
+    }
+end
+
+local function run_bc_export(cli)
+    local files = driver.collect_lua_files(cli.inputs)
+    if files == nil then
         return 1
     end
+    local base_opts = load_base_opts(cli, "<embedded>")
+    if base_opts == nil then
+        return 1
+    end
+    local source = driver.read_all(files[1])
+    if source == nil then
+        print("selfhost compiler: cannot read " .. files[1])
+        return 1
+    end
+    local ok, blob = pcall(compile_bc_source, source, files[1], base_opts)
+    if not ok then
+        print("compile error (" .. files[1] .. "): " .. tostring(blob))
+        return 1
+    end
+    if not driver.write_all(cli.bc_out, blob) then
+        print("selfhost compiler: cannot write " .. cli.bc_out)
+        return 1
+    end
+    flua.set_exit(0)
+    return 0
+end
+
+local function run_scripts(cli)
+    if cli.inputs == nil or #cli.inputs == 0 then
+        driver.print_usage()
+        flua.set_exit(0)
+        return 0
+    end
+    local files = driver.collect_lua_files(cli.inputs)
+    if files == nil then
+        flua.set_exit(1)
+        return 0
+    end
+    local hdr = nil
+    local hdr_for_version = "<embedded>"
+    if cli.jit_type == 0 or cli.jit_type == 1 then
+        if cli.hdrp ~= nil then
+            hdr = driver.read_all(cli.hdrp)
+            if hdr == nil then
+                print("flua: cannot read runtime header " .. cli.hdrp)
+                flua.set_exit(1)
+                return 0
+            end
+            hdr_for_version = cli.hdrp
+        else
+            hdr = embedded_runtime.header()
+        end
+    end
+    local base_opts = load_base_opts(cli, hdr_for_version)
+    if base_opts == nil then
+        flua.set_exit(1)
+        return 0
+    end
+
+    local vm_id = flua_rt.create_vm(cli.log_level, cli.program_args)
+    local load_failed = false
+    for i = 1, #files do
+        local fpath = files[i]
+        local source = driver.read_all(fpath)
+        if source == nil then
+            print("flua: cannot read " .. fpath)
+            load_failed = true
+            break
+        end
+        if cli.jit_type == 2 then
+            local ok, blob = pcall(compile_bc_source, source, fpath, base_opts)
+            if not ok then
+                print("flua: " .. tostring(blob))
+                load_failed = true
+                break
+            end
+            local lok, lerr = flua_rt.load_bc(vm_id, blob, fpath)
+            if not lok then
+                print("flua: " .. tostring(lerr))
+                load_failed = true
+                break
+            end
+        else
+            local opts = {
+                mode = base_opts.mode,
+                version = base_opts.version,
+                symbols = base_opts.symbols,
+                symbol_prefix = "",
+            }
+            local ok, c_code = pcall(compile_source, source, hdr, fpath, opts)
+            if not ok then
+                print("flua: " .. tostring(c_code))
+                load_failed = true
+                break
+            end
+            local lok, lerr
+            if cli.jit_type == 0 then
+                lok, lerr = flua_rt.load_tcc(vm_id, c_code, fpath, cli.debug_mode)
+            else
+                lok, lerr = flua_rt.load_gcc(vm_id, c_code, fpath, cli.debug_mode)
+            end
+            if not lok then
+                print("flua: " .. tostring(lerr))
+                load_failed = true
+                break
+            end
+        end
+    end
+
+    local exit_code = 1
+    if not load_failed then
+        exit_code = flua_rt.run_lifecycle(vm_id, cli.jit_type, cli.once)
+    end
+    flua_rt.destroy_vm(vm_id)
+    flua.set_exit(exit_code)
+    return 0
+end
+
+local function run_aot_compile(cli)
     local inputs = cli.inputs
     local outp = cli.outp
     local hdrp = cli.hdrp
@@ -135,18 +288,9 @@ function init()
         -- 不指向仓库相对路径，避免空目录下 detect_version 去试读不存在的文件
         hdr_for_version = "<embedded>"
     end
-    local base_opts = {
-        mode = cli.mode,
-        version = driver.detect_version(hdr_for_version, cli.version),
-        symbols = nil,
-    }
-    local sym_path = cli.symbols
-    if sym_path ~= nil then
-        base_opts.symbols = driver.read_symbols(sym_path)
-        if base_opts.symbols == nil then
-            print("selfhost compiler: cannot read symbols " .. sym_path)
-            return 1
-        end
+    local base_opts = load_base_opts(cli, hdr_for_version)
+    if base_opts == nil then
+        return 1
     end
 
     local multi = (#files > 1) or os.isdir(outp)
@@ -184,6 +328,7 @@ function init()
         cxx = cli.cxx,
         keep_work = cli.keep_work,
         no_start_group = cli.no_start_group,
+        debug_mode = cli.debug_mode,
     }
     if exep ~= nil then
         if workdir == nil then
@@ -233,6 +378,27 @@ function init()
     end
     flua.set_exit(0)
     return 0
+end
+
+function init()
+    local cli = driver.parse_cli()
+    if cli == nil then
+        return 1
+    end
+    if cli.action == "help" then
+        driver.print_usage()
+        flua.set_exit(0)
+        return 0
+    elseif cli.action == "version" then
+        print("flua " .. flua_rt.version())
+        flua.set_exit(0)
+        return 0
+    elseif cli.action == "bc" then
+        return run_bc_export(cli)
+    elseif cli.action == "run" then
+        return run_scripts(cli)
+    end
+    return run_aot_compile(cli)
 end
 
 function update()

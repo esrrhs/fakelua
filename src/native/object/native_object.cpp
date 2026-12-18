@@ -5,6 +5,7 @@
 #include "native/io/native_io.h"
 #include "native/native_common.h"
 #include "native/os/native_os.h"
+#include "native/runtime/native_runtime.h"
 #include "native/utf8/native_utf8.h"
 #include "var/var_multi.h"
 
@@ -1072,6 +1073,7 @@ void RegisterNativeObjectApi(State *s) {
     os::RegisterOsLibraryApi(s);
     utf8::RegisterUtf8LibraryApi(s);
     io::RegisterIoLibraryApi(s);
+    runtime::RegisterSelfhostRuntimeApi(s);
 }
 
 // ---- 对象级变更版本号实现 ----

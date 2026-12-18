@@ -133,10 +133,10 @@ FL_SPEC(Table_Spec_1, point, x) = NativeAdd(FL_SPEC(Table_Spec_1, point, x), (CV
 FakeLua 内置完整的纯 Lua 自举编译前端与编译驱动（`selfhost/src/`，按 `package` 拆分为词法、语法、语义、类型推导、特化发射、C 代码生成、内嵌运行时头、驱动与入口等模块）：
 
 - **前端与特化能力完备**：完整覆盖词法、语法、语义校验（`<const>`、`goto`/label、`--mode=kernel`、常量折叠、参数与寄存器上限模拟等）、类型推导、按函数参数数学特化克隆、表结构特化（`flua_spec_*`）、表达式级守卫快路径、内嵌运行时头、流式 C 代码生成，以及纯 Lua 驱动调用 GCC 或内置 TCC 工具链编译链接。
-- **多文件 / 目录 AOT**：种子 `flua --aot_out=<exe>` 与自举编译器均支持单个 `.lua` 文件、多个文件或目录输入。多文件程序中每个翻译单元以单元前缀导出 AOT 符号，生成函数以 `static` 发射；胶水先注册全部单元的函数，再执行各单元初始化，跨 `package` 调用可跨单元生效。
+- **完整 `flua` 宿主与三后端对齐**：自举单 exe 同时支持直接运行单文件/多文件/目录脚本（`--once`、默认 `init`/`update`/`fini` 生命周期与 `flua.set_exit`、`--jit_type=0` 内存 TCC JIT、`--jit_type=1` 内存 GCC JIT、`--jit_type=2` 纯 Lua 字节码后端 `bc_gen.lua`、`--mode=kernel`、`--debug`、`--log_level`、`--version` 及参数透传）与单文件/多文件/目录 AOT（`--aot_out=<exe>` 及编译驱动选项），全程由纯 Lua 前端编译，不回退调用 C++ 编译前端。
 - **种子与共享运行时边界**：C++ 前端（`flua`）作为引导种子与默认宿主前端保留；种子 `flua`、自举编译器（`v1`/`v2`）及 AOT 产出的用户程序统一链接 C++ 核心运行时（`libfakelua.a`）；Boost、libevent、OpenSSL 等可选第三方模块以外部 `.so` 插件（`lib/libfakelua_*.so`）形式按需动态加载。
 - **单可执行文件与洁净室自举**：`flua`、`compiler_v1`、`compiler_v2` 均为单可执行文件，核心运行时归档与 TCC/GCC 编链所需头文件已内嵌（`FLSDK001`），可在脱离仓库构建树的洁净室环境中独立运行并完成自举重建。
-- **验证与 CI 门禁**：`test/test_selfhost.cpp` 提供 7 项单元测试（逐 token 词法差分、前端静态差分、`test/lua` 全语料 1,084 文件零排除运行期差分、数学/表结构特化专项、多文件编译器多代固定点逐字节一致，以及多文件 / 目录 AOT 与跨 `package` 调用），并配合 `selfhost/e2e_check.sh` / `selfhost/clean_room_check.sh` 与 [`.github/workflows/selfhost.yml`](.github/workflows/selfhost.yml) 完成打包与洁净室验证。
+- **验证与 CI 门禁**：`test/test_selfhost.cpp` 含 9 项单测（词法逐 token 差分、前端静态差分、`test/lua` 全语料 1,084 文件零排除的 C/TCC 与纯 Lua 字节码/INTERP 双后端运行期差分、数学/表特化生成与运行、多文件自举三代字节一致固定点、多文件目录跨 `package` AOT，以及 `--jit_type=0/1/2` / `--once` / 生命周期 / `--aot_out` / `--mode=kernel` 全套 CLI 验收），并由 `selfhost/e2e_check.sh` / `selfhost/clean_room_check.sh` 与 [`.github/workflows/selfhost.yml`](.github/workflows/selfhost.yml) CI 流水线保障。
 
 命令行用法、打包目录结构与洁净室验证详见 [selfhost/README.zh.md](selfhost/README.zh.md)。
 

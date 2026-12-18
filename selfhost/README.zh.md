@@ -10,7 +10,7 @@
 ## 架构与边界
 
 - **纯 Lua 编译前端与驱动（`selfhost/src/`）**：
-  - 按职责拆分为多个 `package` 模块：`lexer`（词法）、`parser`（字符串转义解码与 AST）、`semantic`（作用域、`<const>`、`goto`/label、kernel 模式、常量折叠与上限检查）、`type_infer`（类型推导与特化分析）、`spec_emit`（表结构特化发射）、`codegen`（C 代码生成）、`embedded_runtime`（内嵌 `c_runtime_cov.h`）、`driver`（CLI 解析、输入收集、胶水模板、GCC/TCC 链接与 `FLSDK001` SDK 处理）、`main`（编译入口与 `init`/`update`/`fini`）。跨模块调用通过 `package "Name"` 声明并以 `Name.fn(...)` 调用。
+  - 按职责拆分为多个 `package` 模块：`lexer`（词法）、`parser`（字符串转义解码与 AST）、`semantic`（作用域、`<const>`、`goto`/label、kernel 模式、常量折叠与上限检查）、`type_infer`（类型推导与特化分析）、`spec_emit`（表结构特化发射）、`codegen`（C 代码生成）、`bc_gen`（`JIT_INTERP` 字节码生成）、`embedded_runtime`（内嵌 `c_runtime_cov.h`）、`driver`（CLI 解析、输入收集、胶水模板、GCC/TCC 链接与 `FLSDK001` SDK 处理）、`main`（编译入口与 `init`/`update`/`fini`）。跨模块调用通过 `package "Name"` 声明并以 `Name.fn(...)` 调用。
   - 完整实现词法、语法、语义校验（`<const>`、`goto`/label、`--mode=kernel`、文件级常量求值、参数/寄存器上限模拟、`_VERSION` 与 `math`/`string`/`utf8` 静态常量折叠、宿主符号裁剪等）。
   - 完整实现类型推导与优化代码生成：按函数参数数学特化克隆分发、表结构特化（`flua_spec_*`）、表达式级数值/表访问守卫快路径、`math`/`string` 原生调用内联、流式 C 代码生成，以及内嵌运行时头（缺省免外部头文件）。
   - 内置纯 Lua 编译驱动：负责读入源码、生成 C 与胶水代码，并调用 GCC 或内置 TCC 工具链编译链接为可执行文件。
@@ -99,7 +99,19 @@ flua --aot_out=prog src_dir
 flua --aot_out=prog a.lua b.lua
 ```
 
-支持命名选项：`--in`（可重复）、`--out`、`--runtime-hdr`、`--glue-out`、`--exe`、`--deps`、`--mode`、`--version`、`--symbols`、`--toolchain`、`--cc`、`--cxx`、`--workdir`、`--keep-work`、`--no-start-group`。
+直接运行脚本宿主与 `--aot_out` 用法：
+
+```bash
+# 直接运行单个脚本或目录（兼容种子 flua 命令行）
+compiler_v1 script.lua [script-args...] [--once] [--jit_type=0|1|2] [--mode=default|kernel] [--debug] [--log_level=0..6]
+compiler_v1 app_dir/ --jit_type=2 --once
+
+# AOT 编译出独立可执行文件（兼容 flua --aot_out）
+compiler_v1 --aot_out=prog app_dir/
+compiler_v1 --version
+```
+
+支持命名选项：`--once`、`--jit_type`、`--aot_out`、`--mode`、`--debug`、`--log_level`、`--version`、`--help`、`--bc-out`、`--in`（可重复）、`--out`、`--runtime-hdr`、`--glue-out`、`--exe`、`--deps`、`--symbols`、`--toolchain`、`--cc`、`--cxx`、`--workdir`、`--keep-work`、`--no-start-group`。
 
 - **通过 AOT 产物（`compiler_v1` / `bin/compiler`）调用**：无 gflags 拦截，命名选项与位置参数均可使用。
 - **通过种子 `flua` 直接解释/JIT 运行 `selfhost/src`**：宿主会加载 `selfhost/src` 目录下的全部 `.lua` 文件。请使用位置参数（`flua --once selfhost/src in.lua out.c ...`），避免宿主 gflags 拦截未知 `--xxx` 选项。

@@ -16,7 +16,7 @@ local known_native_roots = {
     ["redis"] = true, ["http"] = true, ["net"] = true, ["timer"] = true, ["event"] = true,
     ["runtime"] = true, ["protobuf"] = true, ["serialize"] = true,
     ["sqlite"] = true, ["compress"] = true, ["crypto"] = true,
-    ["container"] = true, ["process"] = true, ["url"] = true, ["flua"] = true,
+    ["container"] = true, ["process"] = true, ["url"] = true, ["flua"] = true, ["flua_rt"] = true,
 }
 
 local known_native_funcs = {
