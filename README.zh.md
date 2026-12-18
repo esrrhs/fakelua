@@ -4,11 +4,13 @@
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build.yml?branch=master&label=Linux">](https://github.com/esrrhs/fakelua/actions/workflows/build.yml)
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build_with_macos.yml?branch=master&label=macOS">](https://github.com/esrrhs/fakelua/actions/workflows/build_with_macos.yml)
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build_with_windows.yml?branch=master&label=Windows">](https://github.com/esrrhs/fakelua/actions/workflows/build_with_windows.yml)
+[<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/selfhost.yml?branch=master&label=Selfhost">](https://github.com/esrrhs/fakelua/actions/workflows/selfhost.yml)
+[<img src="https://img.shields.io/badge/self--hosted-Lua%20compiler-blue">](selfhost/README.zh.md)
 [![codecov](https://codecov.io/gh/esrrhs/fakelua/graph/badge.svg?token=9ZCUH1Q632)](https://codecov.io/gh/esrrhs/fakelua)
 
 中文 | [English](README.md)
 
-FakeLua 是面向高性能宿主的可嵌入 Lua 子集运行时：脚本可编译为字节码由内置虚拟机执行，也可经 GCC/TCC JIT 生成原生机器码；并内置大量 C++ native 标准库（网络/HTTP/数据库/加密等），采用 Arena 内存池 + 帧重置，无 GC 停顿。
+FakeLua 是面向高性能宿主的可嵌入 Lua 子集运行时与自举编译器：脚本可编译为字节码由内置虚拟机执行，也可经 GCC/TCC JIT 与 AOT 生成原生机器码；内置纯 Lua 自举编译前端（`selfhost/compiler.lua`），支持产出独立单文件可执行程序；同时提供丰富的 C++ native 标准库（网络/HTTP/数据库/加密等），采用 Arena 内存池 + 帧重置，无 GC 停顿。
 
 ## 设计初衷与内存设计哲学
 
@@ -125,6 +127,17 @@ FL_SET_SPEC(Table_Spec_1, point, y, 1, (CVar){.type_ = VAR_INT, .data_.i = 20});
 // 3. 字段读写转换为极速指针成员偏移（彻底免除哈希表查找开销）
 FL_SPEC(Table_Spec_1, point, x) = NativeAdd(FL_SPEC(Table_Spec_1, point, x), (CVar){.type_ = VAR_INT, .data_.i = 5});
 ```
+
+### 自举编译器（Self-Hosting）
+
+FakeLua 内置完整的纯 Lua 自举编译前端与编译驱动（`selfhost/compiler.lua`，约 9,500 行，另有独立词法模块 `selfhost/lexer.lua`）：
+
+- **前端与特化能力完备**：完整覆盖词法、语法、语义校验（`<const>`、`goto`/label、`--mode=kernel`、常量折叠、参数与寄存器上限模拟等）、类型推导、按函数参数数学特化克隆、表结构特化（`flua_spec_*`）、表达式级守卫快路径、内嵌运行时头、流式 C 代码生成，以及纯 Lua 驱动调用 GCC 或内置 TCC 工具链编译链接。
+- **种子与共享运行时边界**：C++ 前端（`flua`）作为引导种子与默认宿主前端保留；种子 `flua`、自举编译器（`v1`/`v2`）及 AOT 产出的用户程序统一链接 C++ 核心运行时（`libfakelua.a`）；Boost、libevent、OpenSSL 等可选第三方模块以外部 `.so` 插件（`lib/libfakelua_*.so`）形式按需动态加载。
+- **单可执行文件与洁净室自举**：`flua`、`compiler_v1`、`compiler_v2` 均为单可执行文件，核心运行时归档与 TCC/GCC 编链所需头文件已内嵌（`FLSDK001`），可在脱离仓库构建树的洁净室环境中独立运行并完成自举重建。
+- **验证与 CI 门禁**：`test/test_selfhost.cpp` 提供 6 项单元测试（逐 token 词法差分、前端静态差分、`test/lua` 全语料 1,084 文件零排除运行期差分、数学/表结构特化专项与多代固定点逐字节一致），并配合 `selfhost/e2e_check.sh` / `selfhost/clean_room_check.sh` 与 [`.github/workflows/selfhost.yml`](.github/workflows/selfhost.yml) 完成打包与洁净室验证。
+
+命令行用法、打包目录结构与洁净室验证详见 [selfhost/README.zh.md](selfhost/README.zh.md)。
 
 ## 语言特性
 
@@ -552,6 +565,7 @@ Lua 源码
 | `native/*` | 内置标准库（net、http、db、crypto 等） |
 | `state` | FakeLua 运行时状态管理 |
 | `var` | 动态值 CVar 和转换工具 |
+| `selfhost/*` | 纯 Lua 自举编译器（`compiler.lua`、`lexer.lua`）、单 exe 打包与洁净室验证脚本 |
 
 ## 常见问题
 
