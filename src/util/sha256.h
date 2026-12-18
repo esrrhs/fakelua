@@ -2,7 +2,7 @@
 
 // 自包含的 SHA-256 一次性摘要（FIPS 180-4）。
 // 唯一宿主侧使用者是 JIT 磁盘缓存的键计算；不想为一个哈希链 OpenSSL
-// （FAKELUA_MINIMAL 构建里没有 OpenSSL）。输出与 OpenSSL SHA256() 逐字节
+// （可选模块全部关掉的构建里没有 OpenSSL）。输出与 OpenSSL SHA256() 逐字节
 // 相同，存量缓存的键不受影响。crypto 模块的 Lua API 仍走 OpenSSL，不用这里。
 
 #include <array>

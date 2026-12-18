@@ -14,7 +14,7 @@ CPMAddPackage(
 )
 
 file(GLOB TEST_SRC_LIST "*.cpp")
-# 模块关掉（FAKELUA_WITH_<X>=OFF 或 FAKELUA_MINIMAL=ON）时对应测试源不编译：
+# 模块关掉（-DFAKELUA_WITH_<X>=OFF）时对应测试源不编译：
 # 它依赖的注册函数、Lua 模块、第三方头都不在，留着编不过、编过也跑不过。
 set(_fl_test_module_map
     COMPRESS:test_compress.cpp
@@ -123,6 +123,11 @@ endforeach ()
 target_compile_definitions(unit_tests PRIVATE FAKELUA_BUILD_SHARED=$<BOOL:${FAKELUA_BUILD_SHARED}>)
 # selfhost 差分测试定位仓库根目录（selfhost/*.lua 与 test/lua 语料）。
 target_compile_definitions(unit_tests PRIVATE SELFHOST_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+# test_selfhost.cpp 直接 #include <libtcc.h>，使用内嵌 tinycc 导出的头目录，不依赖系统 libtcc-dev。
+target_include_directories(unit_tests PRIVATE ${CMAKE_BINARY_DIR}/third_party/tinycc_include)
+if (TARGET tinycc_external)
+    add_dependencies(unit_tests tinycc_external)
+endif ()
 # Direct MySQL connection/pool unit tests use their internal dependency headers.
 foreach (_fl_test_dependency event_core mariadbclient libmariadb)
     if (TARGET ${_fl_test_dependency})

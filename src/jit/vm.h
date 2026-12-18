@@ -62,6 +62,32 @@ public:
         return &version_;
     }
 
+    [[nodiscard]] uint64_t Version() const {
+        return version_;
+    }
+
+    // 导出当前已注册的原生函数名与模块根名（供自举编译器 --symbols / --worker 语义检查）
+    [[nodiscard]] std::string ExportNativeSymbolsText() const {
+        std::string out;
+        out.reserve(native_functions_.size() * 24);
+        std::unordered_map<std::string_view, bool> roots;
+        for (const auto &[name, entry]: native_functions_) {
+            (void) entry;
+            out += "func ";
+            out += name;
+            out.push_back('\n');
+            if (const size_t dot = name.find('.'); dot != std::string::npos && dot > 0) {
+                const std::string_view root(name.data(), dot);
+                if (roots.emplace(root, true).second) {
+                    out += "root ";
+                    out.append(root.data(), root.size());
+                    out.push_back('\n');
+                }
+            }
+        }
+        return out;
+    }
+
     // 查找原生函数条目（供 FakeluaCallByName 分发用）
     [[nodiscard]] const NativeFuncEntry *FindNativeFunction(std::string_view name) const {
         const auto it = native_functions_.find(name);

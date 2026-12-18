@@ -51,7 +51,18 @@
   - 内嵌运行时头与外部头文件两条路径输出逐字节一致；
   - 包内编译器编译并运行样例程序输出与退出码正确，且依赖清单不含绝对 `LIBRARY` 路径。
 - **一键端到端验证（`selfhost/e2e_check.sh <static-build-dir> [work-dir]`）**：串联 `package.sh` 与 `clean_room_check.sh`，对应 CTest 用例 `selfhost_package_cleanroom`（静态非 Windows 构建启用）。
-- **CI 门禁（`.github/workflows/selfhost.yml`）**：静态构建种子 `flua` → 运行 `selfhost/e2e_check.sh` → 打包并上传 `fakelua-selfhost-dist.tar.gz` 产物。
+- **CI 门禁（`.github/workflows/selfhost.yml`）**：静态构建种子 `flua` 与 `unit_tests` → 运行 `selfhost/e2e_check.sh` → 运行 `selfhost_*` 单测 → 以洁净室 `compiler_v2` 驱动运行完整 `unit_tests` → 打包并上传 `fakelua-selfhost-dist.tar.gz` 产物。
+
+### 自举编译器驱动完整 `unit_tests`
+
+- 设置 `FAKELUA_SELFHOST_COMPILER=<path/to/compiler_v2>` 后，`Compiler::CompileFile` / `CompileString` 把每次编译发送给常驻的 `compiler_v2 --worker` 进程（POSIX）。TCC/GCC JIT 通过 AOT 清单加载自举编译器生成的 C 代码；`JIT_INTERP` 加载 `bc_gen.lua` 生成的 `FLBC0001` 字节码。宿主注册的 native 函数与模块根以符号表形式传入。编译过程不会回退到 C++ 种子前端。`skip_jit` 请求只解析源码并返回语法树，因此仍走种子前端。该模式不支持 Windows。
+- CI 运行排除 `selfhost_*` 测试（它们会自行构建并运行自举编译器，已用种子前端单独运行），以及 191 个 `infer.*` 用例和 `exception.spec_assign_nonnumeric_int_throws`。这 192 个用例断言 C++ 种子 `CGen` 经类型推导后生成的 C 代码形态（原生类型局部变量与原生数学特化克隆体）；自举 codegen 的特化克隆体委托通用 `__dyn` CVar 路径，不生成这种 C 代码形态。其余 41 个 `infer.*` 用例照常运行。
+- 本地运行（在 `test/lua` 的副本中）：
+  ```bash
+  bash selfhost/e2e_check.sh build /tmp/selfhost-e2e
+  cp -R test/lua /tmp/selfhost-test-lua && cd /tmp/selfhost-test-lua
+  FAKELUA_HOME=<repo> FAKELUA_SELFHOST_COMPILER=/tmp/selfhost-e2e/clean/compiler_v2 <repo>/build/bin/unit_tests
+  ```
 
 ## 打包产物布局
 
@@ -118,6 +129,6 @@ compiler_v1 --version
 
 ### 实现约束
 
-- **核心子集自包含**：`selfhost/src/` 下各模块仅使用 FakeLua 语言子集与核心原生模块（`string`/`table`/基础函数），不依赖任何可选外部模块，在 `FAKELUA_MINIMAL=ON` 构建下同样可直接运行。
+- **核心子集自包含**：`selfhost/src/` 下各模块仅使用 FakeLua 语言子集与核心原生模块（`string`/`table`/基础函数），不依赖任何可选外部模块。
 - **运行时头内嵌**：`src/compile/c_runtime_cov.h` 经 `gen_embedded_runtime.lua` 以 16KB/块分块嵌入 `selfhost/src/embedded_runtime.lua`（避开 arena 单块上限），`c_escape` 与种子 `EscapeCStringLiteral` 逐字节一致；缺省使用内嵌副本，显式传入 `--runtime-hdr` 或第 4 位置参数时以文件为准。
 - **入口参数传递**：AOT 胶水（`cmd/main.cpp` 的 `BuildAotGlueMain` 与 `selfhost/src/driver.lua` 的 `driver.glue_main` 按单元列表生成并保持同步）通过宿主 `State::SetProgramArgs` 注入 `os.argc()` / `os.argv(i)`。

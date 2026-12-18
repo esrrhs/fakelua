@@ -41,7 +41,18 @@ A standalone compiler frontend and compilation driver implemented in FakeLua's o
   8. `selfhost_runtime.direct_run_jit_modes_lifecycle_and_cli`: direct execution of multi-file directories under `--jit_type=0/1/2`, `--once`, `init/update/fini` + `flua.set_exit`, `--aot_out`, `--mode=kernel`, `--debug`, `--log_level`, and `--version`.
   9. `selfhost_parity.corpus_interp_bytecode_seed_vs_selfhost`: zero-exclusion runtime differential testing of the pure-Lua bytecode backend (`bc_gen.lua`) across all 1,084 files in `test/lua` against seed `JIT_INTERP` (953 runtime-matched + 131 mutually rejected, 0 mismatches).
 - **Clean-room bootstrap (`selfhost/e2e_check.sh` / `selfhost/clean_room_check.sh`)**: packages `flua` and `compiler_v1` with embedded `FLSDK001` SDK, copies `compiler_v1` alone into an empty directory, builds `compiler_v2` and `compiler_v3` from `selfhost/src/`, verifies byte-identical fixed-point C and glue output across all units, and builds and runs a standalone sample executable.
-- **CI gate (`.github/workflows/selfhost.yml`)**: statically builds seed `flua`, runs `selfhost/e2e_check.sh`, and uploads the packaged `fakelua-selfhost-dist.tar.gz` artifact.
+- **CI gate (`.github/workflows/selfhost.yml`)**: statically builds seed `flua` and `unit_tests`, runs `selfhost/e2e_check.sh`, runs the `selfhost_*` unit tests, runs the full `unit_tests` suite driven by the clean-room `compiler_v2`, and uploads the packaged `fakelua-selfhost-dist.tar.gz` artifact.
+
+### Full `unit_tests` driven by the self-hosted compiler
+
+- With `FAKELUA_SELFHOST_COMPILER=<path/to/compiler_v2>` set, `Compiler::CompileFile` / `CompileString` send each compilation to a resident `compiler_v2 --worker` process (POSIX). TCC/GCC JIT load the C code produced by the self-hosted compiler through its AOT manifest; `JIT_INTERP` loads the `FLBC0001` bytecode produced by `bc_gen.lua`. Host-registered native functions and module roots are passed as a symbol table. Compilation never falls back to the C++ seed frontend. `skip_jit` requests only parse the source and return the syntax tree, so they stay on the seed frontend. Windows is not supported for this mode.
+- The CI run excludes the `selfhost_*` tests (they build and run the self-hosted compiler themselves and are executed separately with the seed frontend), plus 191 `infer.*` tests and `exception.spec_assign_nonnumeric_int_throws`. These 192 tests assert the shape of C code that the C++ seed `CGen` emits after type inference (native-typed local variables and native math-specialization clone bodies); the self-hosted codegen delegates specialization clone bodies to the generic `__dyn` CVar path and does not emit that C shape. The other 41 `infer.*` tests run normally.
+- Local run (from a copy of `test/lua`):
+  ```bash
+  bash selfhost/e2e_check.sh build /tmp/selfhost-e2e
+  cp -R test/lua /tmp/selfhost-test-lua && cd /tmp/selfhost-test-lua
+  FAKELUA_HOME=<repo> FAKELUA_SELFHOST_COMPILER=/tmp/selfhost-e2e/clean/compiler_v2 <repo>/build/bin/unit_tests
+  ```
 
 ## Package Layout
 
@@ -96,6 +107,6 @@ Supported named options: `--in` (repeatable), `--out`, `--runtime-hdr`, `--glue-
 
 ### Implementation Constraints
 
-- **Self-contained core subset**: The modules in `selfhost/src/` use only FakeLua's Lua subset and core native modules (`string`/`table`/basic functions) with no optional external dependencies, so they run directly under `FAKELUA_MINIMAL=ON` builds.
+- **Self-contained core subset**: The modules in `selfhost/src/` use only FakeLua's Lua subset and core native modules (`string`/`table`/basic functions) with no optional external dependencies.
 - **Embedded runtime header**: `src/compile/c_runtime_cov.h` is embedded in `selfhost/src/embedded_runtime.lua` in 16KB chunks via `gen_embedded_runtime.lua` (staying under the arena single-chunk limit), with `c_escape` byte-identical to the seed's `EscapeCStringLiteral`. The embedded copy is used by default; passing `--runtime-hdr` or the 4th positional argument overrides it with a file.
 - **Program arguments**: AOT glue (generated per unit list by `BuildAotGlueMain` in `cmd/main.cpp` and by `driver.glue_main` in `selfhost/src/driver.lua`) injects `os.argc()` / `os.argv(i)` through `State::SetProgramArgs`.

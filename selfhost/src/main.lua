@@ -380,12 +380,121 @@ local function run_aot_compile(cli)
     return 0
 end
 
+local function worker_read_exact(n)
+    if n <= 0 then
+        return ""
+    end
+    local data = io.read(n)
+    if data == nil or #data < n then
+        return nil
+    end
+    return data
+end
+
+local function worker_compile_request(flags, mode, source_name, source, sym_text)
+    local opts = {
+        mode = mode,
+        version = flua_rt.version(),
+        symbols = driver.parse_symbols_text(sym_text),
+        symbol_prefix = "",
+    }
+    local chunk = parser.parse(lexer.tokenize(source))
+    local resolved = semantic.resolve(chunk, opts)
+    local want_c = string.find(flags, "C", 1, true) ~= nil
+    local want_r = string.find(flags, "R", 1, true) ~= nil
+    local want_b = string.find(flags, "B", 1, true) ~= nil
+    local c_parts = nil
+    if want_c or want_r then
+        local hdr = want_c and embedded_runtime.header() or ""
+        local ir = type_infer.infer_specializations(chunk, resolved)
+        c_parts = codegen.generate(chunk, resolved, hdr, source_name, opts, ir)
+    end
+    local bc_blob = ""
+    if want_b then
+        bc_blob = bc_gen.generate(chunk, resolved, opts)
+    end
+    return c_parts, bc_blob
+end
+
+local function worker_step()
+    local line = io.read("*l")
+    if line == nil or line == "QUIT" then
+        flua.set_exit(0)
+        return 0
+    end
+    local flags, mode, name_len_s, src_len_s, sym_len_s =
+        string.match(line, "^COMPILE%s+(%S+)%s+(%S+)%s+(%d+)%s+(%d+)%s+(%d+)%s*$")
+    if flags == nil then
+        local msg = "selfhost worker: invalid header: " .. tostring(line)
+        io.write("__FLW_ERR__ " .. tostring(#msg) .. "\n")
+        io.write(msg)
+        io.flush()
+        return 0
+    end
+    local name_len = tonumber(name_len_s)
+    local src_len = tonumber(src_len_s)
+    local sym_len = tonumber(sym_len_s)
+    local source_name = worker_read_exact(name_len)
+    local source = worker_read_exact(src_len)
+    local sym_text = worker_read_exact(sym_len)
+    if source_name == nil or source == nil or sym_text == nil then
+        flua.set_exit(0)
+        return 0
+    end
+    if mode == "default" then
+        mode = nil
+    end
+    local ok, c_parts, bc_blob = pcall(worker_compile_request, flags, mode, source_name, source, sym_text)
+    if not ok then
+        local msg = tostring(c_parts)
+        if source_name ~= nil and source_name ~= "" and string.find(msg, source_name, 1, true) == nil then
+            local replaced, nrep = string.gsub(msg, " at (%d+:%d+)", " at " .. source_name .. ":%1", 1)
+            if nrep > 0 then
+                msg = replaced
+            else
+                msg = source_name .. ": " .. msg
+            end
+        end
+        io.write("__FLW_ERR__ " .. tostring(#msg) .. "\n")
+        io.write(msg)
+        io.flush()
+        return 0
+    end
+    local c_len = 0
+    if c_parts ~= nil then
+        local nparts = #c_parts
+        for i = 1, nparts do
+            c_len = c_len + #c_parts[i]
+        end
+        if nparts > 1 then
+            c_len = c_len + (nparts - 1)
+        end
+    end
+    local bc_len = bc_blob ~= nil and #bc_blob or 0
+    io.write("__FLW_OK__ " .. tostring(c_len) .. " " .. tostring(bc_len) .. "\n")
+    if c_parts ~= nil then
+        for i = 1, #c_parts do
+            if i > 1 then
+                io.write("\n")
+            end
+            io.write(c_parts[i])
+        end
+    end
+    if bc_len > 0 then
+        io.write(bc_blob)
+    end
+    io.flush()
+    return 0
+end
+
 function init()
     local cli = driver.parse_cli()
     if cli == nil then
         return 1
     end
-    if cli.action == "help" then
+    if cli.action == "worker" then
+        return 0
+    elseif cli.action == "help" then
         driver.print_usage()
         flua.set_exit(0)
         return 0
@@ -402,7 +511,7 @@ function init()
 end
 
 function update()
-    return 0
+    return worker_step()
 end
 
 function fini()

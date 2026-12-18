@@ -378,6 +378,7 @@ TEST(jitter, multi_return_expr_assign) {
     });
 }
 
+#if FAKELUA_WITH_TIMER
 // Extra expressions in local declarations are evaluated (side effects)
 TEST(jitter, local_extra_expr_side_effect) {
     JitterRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -410,6 +411,7 @@ TEST(jitter, local_func_call_side_effect) {
     });
 }
 
+#endif
 // Extra expression values are discarded correctly
 TEST(jitter, local_values_discarded) {
     JitterRunHelper([](State *s, JITType type, bool debug_mode) {

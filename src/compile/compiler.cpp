@@ -2,13 +2,18 @@
 #include "bison/parser.h"
 #include "compile/c_gen.h"
 #include "compile/preprocessor.h"
+#include "compile/selfhost_client.h"
 #include "compile/semantic_analysis.h"
 #include "compile/type_inferencer.h"
 #include "interp/codegen.h"
 #include "jit/gcc_jit.h"
 #include "jit/tcc_jit.h"
+#include "native/runtime/native_runtime.h"
 #include "state/state.h"
+#include "util/file_util.h"
 #include "util/logging.h"
+#include <fstream>
+#include <sstream>
 
 namespace fakelua {
 
@@ -19,6 +24,17 @@ Compiler::Compiler(State *s) : s_(s) {
 // 编译文件接口
 ParseResult Compiler::CompileFile(const std::string &file, const CompileConfig &cfg) {
     LOG_INFO(s_, "engine", "start CompileFile {}", file);
+    if (!cfg.skip_jit) {
+        if (const char *sh = SelfhostCompilerClient::ConfiguredCompilerPath()) {
+            std::ifstream ifs(file, std::ios::binary);
+            if (!ifs.is_open()) {
+                ThrowFakeluaException("Read file failed, failed to open file " + file);
+            }
+            std::ostringstream oss;
+            oss << ifs.rdbuf();
+            return CompileViaSelfhost(sh, file, false, oss.str(), cfg);
+        }
+    }
     MyFlexer f;
     f.SetState(s_);
     f.InputFile(file);
@@ -28,10 +44,74 @@ ParseResult Compiler::CompileFile(const std::string &file, const CompileConfig &
 // 编译字符串接口
 ParseResult Compiler::CompileString(const std::string &str, const CompileConfig &cfg) {
     LOG_INFO(s_, "engine", "start CompileString");
+    if (!cfg.skip_jit) {
+        if (const char *sh = SelfhostCompilerClient::ConfiguredCompilerPath()) {
+            return CompileViaSelfhost(sh, GenerateTmpFilename("fakelua_str_", ".lua"), true, str, cfg);
+        }
+    }
     MyFlexer f;
     f.SetState(s_);
     f.InputString(str);
     return Compile(f, cfg);
+}
+
+ParseResult Compiler::CompileViaSelfhost(const std::string &compiler_path, const std::string &file_name, bool from_string, const std::string &source, const CompileConfig &cfg) {
+    LOG_DEBUG(s_, "engine", "selfhost compile {} via {}", file_name, compiler_path);
+    ParseResult pr;
+    pr.file_name = file_name;
+    pr.from_string = from_string;
+
+    const std::string symbols_text = s_->GetVM().ExportNativeSymbolsText();
+    auto out = SelfhostCompilerClient::Instance().Compile(compiler_path, file_name, source, symbols_text, cfg);
+
+    const bool need_c_jit = !cfg.disable_jit[JIT_TCC] || !cfg.disable_jit[JIT_GCC];
+    const bool want_interp = !cfg.disable_jit[JIT_INTERP];
+
+    if (from_string) {
+        // 与种子 CGen 一致：字符串输入的 C #line 标签固定为 "<fakelua-string>"，
+        // 使相同字符串生成相同 C（GCC 缓存可复用）；运行期诊断仍绑定各自的临时文件名。
+        const std::string from = "\"" + file_name + "\"";
+        const std::string to = "\"<fakelua-string>\"";
+        size_t pos = 0;
+        while ((pos = out.c_code.find(from, pos)) != std::string::npos) {
+            const size_t line_start = out.c_code.rfind('\n', pos);
+            const size_t ls = line_start == std::string::npos ? 0 : line_start + 1;
+            if (out.c_code.compare(ls, 6, "#line ") == 0) {
+                out.c_code.replace(pos, from.size(), to);
+                pos += to.size();
+            } else {
+                pos += from.size();
+            }
+        }
+    }
+
+    GenResult gr;
+    gr.c_code = std::move(out.c_code);
+    gr.use_aot_manifest = true;
+
+    if (need_c_jit && !cfg.disable_jit[JIT_TCC]) {
+        TccJitter jitter(s_);
+        jitter.Compile(pr, gr, cfg);
+    }
+    if (need_c_jit && !cfg.disable_jit[JIT_GCC]) {
+        GccJitter jitter(s_);
+        jitter.Compile(pr, gr, cfg);
+    }
+    if (want_interp) {
+        runtime::LoadBytecodeIntoState(s_, out.bc_blob, pr.file_name);
+    }
+
+    if (cfg.record_c_code) {
+        constexpr std::string_view kGenMarker = "#line 1 \"<fakelua-generated>\"\n";
+        const size_t pos = gr.c_code.find(kGenMarker);
+        last_recorded_c_code_ = (pos != std::string::npos) ? gr.c_code.substr(pos + kGenMarker.size()) : gr.c_code;
+    }
+    if (cfg.aot_mode) {
+        last_generated_c_code_ = gr.c_code;
+    }
+
+    LOG_INFO(s_, "engine", "selfhost compile finished: {}", pr.file_name);
+    return pr;
 }
 
 // 核心编译逻辑
