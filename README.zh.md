@@ -5,7 +5,7 @@
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build_with_macos.yml?branch=master&label=macOS">](https://github.com/esrrhs/fakelua/actions/workflows/build_with_macos.yml)
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build_with_windows.yml?branch=master&label=Windows">](https://github.com/esrrhs/fakelua/actions/workflows/build_with_windows.yml)
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/selfhost.yml?branch=master&label=Selfhost">](https://github.com/esrrhs/fakelua/actions/workflows/selfhost.yml)
-[<img src="https://img.shields.io/badge/self--hosted-Lua%20compiler-blue">](selfhost/README.md)
+[<img src="https://img.shields.io/badge/self--hosted-Lua%20compiler-blue">](selfhost/README.zh.md)
 [![codecov](https://codecov.io/gh/esrrhs/fakelua/graph/badge.svg?token=9ZCUH1Q632)](https://codecov.io/gh/esrrhs/fakelua)
 
 中文 | [English](README.md)
@@ -137,7 +137,7 @@ FakeLua 内置完整的纯 Lua 自举编译前端与编译驱动（`selfhost/com
 - **单可执行文件与洁净室自举**：`flua`、`compiler_v1`、`compiler_v2` 均为单可执行文件，核心运行时归档与 TCC/GCC 编链所需头文件已内嵌（`FLSDK001`），可在脱离仓库构建树的洁净室环境中独立运行并完成自举重建。
 - **验证与 CI 门禁**：`test/test_selfhost.cpp` 提供 6 项单元测试（逐 token 词法差分、前端静态差分、`test/lua` 全语料 1,084 文件零排除运行期差分、数学/表结构特化专项与多代固定点逐字节一致），并配合 `selfhost/e2e_check.sh` / `selfhost/clean_room_check.sh` 与 [`.github/workflows/selfhost.yml`](.github/workflows/selfhost.yml) 完成打包与洁净室验证。
 
-命令行用法、打包目录结构与洁净室验证详见 [selfhost/README.md](selfhost/README.md)。
+命令行用法、打包目录结构与洁净室验证详见 [selfhost/README.zh.md](selfhost/README.zh.md)。
 
 ## 语言特性
 
