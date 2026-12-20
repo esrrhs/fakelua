@@ -15,6 +15,7 @@ target_link_libraries(fakelua_web PRIVATE fakelua)
 # formatting, mirroring what src/native/basic does for the built-in print.
 target_include_directories(fakelua_web PRIVATE
     "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/src/platform"
     "${CMAKE_SOURCE_DIR}/include")
 
 set_target_properties(fakelua_web PROPERTIES SUFFIX ".html")
@@ -30,12 +31,52 @@ target_compile_options(fakelua_web PRIVATE
     "$<$<CONFIG:Release>:-O2;-g0>"
     "$<$<CONFIG:Debug>:-O0;-g>")
 
+# Host-side ABI symbols the browser-compiled guest C may call. This mirrors
+# the tcc_add_symbol table in src/jit/tcc_handle.cpp. They must be exported as
+# wasm functions so the JS JIT bridge can inject them as guest imports.
+set(FAKELUA_WEB_EXPORTED_FUNCTIONS
+    "_main"
+    "_malloc"
+    "_free"
+    "_flweb_eval"
+    "_flweb_reset"
+    "_flweb_generate_c"
+    "_flweb_attach_jit"
+    "_flweb_call_jit_i64"
+    "_FakeluaAlloc"
+    "_FakeluaThrowError"
+    "_FakeluaThrowSpec"
+    "_FakeluaCallByName"
+    "_FakeluaCallByNameCached"
+    "_FakeluaCallNativeCached"
+    "_FlEvalLoadClosure"
+    "_FakeluaInterpCall"
+    "_FakeluaAllocMultiCVar"
+    "_FakeluaSetMultiCVarElement"
+    "_FakeluaJitContextPush"
+    "_FakeluaJitContextPop"
+    "_FakeluaLogLua"
+    "_GetLogLevel"
+    "_FlEnsureNativeSpecSnapshot"
+    "_FakeluaRegisterLuaLoc"
+    "_FakeluaRegisterFnMap"
+    "_FakeluaPromoteConstBoxValue"
+    "_FlHostStringLower"
+    "_FlHostStringUpper"
+    "_FlHostStringReverse")
+list(JOIN FAKELUA_WEB_EXPORTED_FUNCTIONS "," FAKELUA_WEB_EXPORTED_FUNCTIONS_ARG)
+
 target_link_options(fakelua_web PRIVATE
     "-fwasm-exceptions"
     "-sALLOW_MEMORY_GROWTH=1"
     "-sSTACK_SIZE=1048576"
-    # The page calls flweb_eval/flweb_reset through ccall.
-    "-sEXPORTED_RUNTIME_METHODS=ccall"
+    # Guest wasm images share the host memory/table and append their
+    # functions to the indirect table.
+    "-sALLOW_TABLE_GROWTH=1"
+    "-sEXPORTED_FUNCTIONS=${FAKELUA_WEB_EXPORTED_FUNCTIONS_ARG}"
+    # The page calls flweb_eval/flweb_reset through ccall; the JIT bridge
+    # reaches the shared memory/table through wasmMemory/wasmTable.
+    "-sEXPORTED_RUNTIME_METHODS=ccall,wasmMemory,wasmTable"
     # html-minifier-terser's JS pass mis-parses the inline runner script when
     # the demo <textarea> contains Lua comparisons like `n < 2`; the HTML is
     # tiny anyway, so skip post-link minification (the wasm is optimized and

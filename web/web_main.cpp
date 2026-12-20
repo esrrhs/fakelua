@@ -21,17 +21,37 @@
 
 #include "fakelua.h"
 #include "var/var.h"
+#include "state/state.h"
+#include "jit/code_binding.h"
+#include "jit/jit_common.h"
+#include "jit/vm_function.h"
 
 #include <emscripten.h>
 
 #include <cctype>
+#include <cstdint>
 #include <exception>
+#include <memory>
 #include <string>
+#include <string_view>
+
+// Defined in src/jit/vm.cpp; same entry the generated C calls by name.
+// Declared at file scope because linkage specifications cannot nest in a body.
+extern "C" fakelua::CVar FakeluaCallByName(fakelua::State *, int, const char *, int, ...);
 
 namespace {
 
 fakelua::State *g_state = nullptr;
 std::string g_output;
+// Return buffer for flweb_generate_c ("OK\n<tu>" / "ERROR\n<msg>").
+std::string g_c_result;
+
+// The actual guest code lives in a JS-owned WebAssembly.Instance that shares
+// this module's linear memory and indirect function table. There is no
+// native code page for C++ to own; this handle only participates in the
+// VmFunction lifetime contract (the JS side keeps the instance alive for the
+// lifetime of the page/state).
+class WasmJitHandle final : public fakelua::JITHandle {};
 
 // Mirror the spacing behaviour of the built-in print (tab-separated args,
 // newline at the end), but buffer the result for the page instead of writing
@@ -82,6 +102,39 @@ bool TryCompile(fakelua::State *s, const std::string &code, std::string &error_o
         error_out = "unknown C++ exception";
         return false;
     }
+}
+
+// Compile in AOT record-only mode and fetch the complete generated C
+// translation unit. No synthesized init function is executed in AOT mode;
+// the caller (browser-side C->wasm JIT) is responsible for loading it.
+bool TryGenerateC(fakelua::State *s, const std::string &code, std::string &c_out,
+                  std::string &error_out) {
+    fakelua::CompileConfig cfg;
+    cfg.debug_mode = false;
+    cfg.record_c_code = true;
+    cfg.aot_mode = true;
+    // All native JIT backends off; we only want the generated source.
+    cfg.disable_jit[fakelua::JIT_TCC] = true;
+    cfg.disable_jit[fakelua::JIT_GCC] = true;
+    cfg.disable_jit[fakelua::JIT_INTERP] = true;
+    try {
+        fakelua::CompileString(s, code, cfg);
+    } catch (const std::exception &e) {
+        error_out = e.what();
+        return false;
+    } catch (...) {
+        error_out = "unknown C++ exception";
+        return false;
+    }
+    c_out = fakelua::GetLastGeneratedCCode(s);
+    if (c_out.empty()) {
+        c_out = fakelua::GetLastRecordedCCode(s);
+    }
+    if (c_out.empty()) {
+        error_out = "compiler returned empty C code";
+        return false;
+    }
+    return true;
 }
 
 // Rewrite line-leading named function declarations:
@@ -189,6 +242,152 @@ const char *flweb_eval(const char *source) {
     g_output += error;
     g_output.push_back('\n');
     return g_output.c_str();
+}
+
+// JIT front-end: compile Lua to the complete generated C translation unit
+// (AOT record mode) without executing it. Returns a pointer to a process-
+// local buffer using the line protocol "OK\n<c source>" or "ERROR\n<msg>".
+// The pointer is valid until the next call to this function.
+EMSCRIPTEN_KEEPALIVE
+const char *flweb_generate_c(const char *source) {
+    g_c_result.clear();
+    if (source == nullptr) {
+        g_c_result = "ERROR\nnull source\n";
+        return g_c_result.c_str();
+    }
+
+    fakelua::State *s = EnsureState();
+
+    // Same dialect normalization ladder as flweb_eval, but record-only.
+    const std::string attempts[3] = {
+        source,
+        WrapInIife(RewriteLineLeadingNamedFunctions(source)),
+        WrapInIife(source),
+    };
+
+    std::string last_error;
+    for (const std::string &attempt : attempts) {
+        std::string c_code;
+        if (TryGenerateC(s, attempt, c_code, last_error)) {
+            g_c_result.reserve(c_code.size() + 4);
+            g_c_result = "OK\n";
+            g_c_result += c_code;
+            return g_c_result.c_str();
+        }
+    }
+
+    g_c_result = "ERROR\n";
+    g_c_result += last_error;
+    g_c_result.push_back('\n');
+    return g_c_result.c_str();
+}
+
+// JIT back-end: attach a browser-compiled wasm image produced from the C
+// returned by flweb_generate_c.
+//
+// The guest instance shares this module's linear memory and indirect
+// function table, so every guest function pointer is already a table index
+// valid for host call_indirect. JS therefore passes:
+//   bind_table_idx : table slot holding the guest __fakelua_bind export
+//   manifest_addr  : linear-memory address of __fakelua_aot_manifest
+//   count          : value of __fakelua_aot_manifest_count
+// The call mirrors src/jit/tcc_jit.cpp's manifest loading path. Returns the
+// captured print output, prefixed "[error] " on failure.
+EMSCRIPTEN_KEEPALIVE
+const char *flweb_attach_jit(int bind_table_idx, int manifest_addr, unsigned int count) {
+    g_output.clear();
+    if (g_state == nullptr) {
+        g_output = "[error] no Lua state; compile something first\n";
+        return g_output.c_str();
+    }
+    if (bind_table_idx <= 0 || manifest_addr == 0 || count == 0) {
+        g_output = "[error] flweb_attach_jit: invalid arguments\n";
+        return g_output.c_str();
+    }
+
+    // Must match FlAotFunction emitted by src/compile/c_gen.cpp.
+    struct FlAotFunction {
+        const char *lua_name;
+        const void *addr;
+        int params_count;
+        int is_vararg;
+    };
+
+    try {
+        fakelua::State *s = g_state;
+        const auto *manifest =
+            reinterpret_cast<const FlAotFunction *>(static_cast<uintptr_t>(manifest_addr));
+
+        // Resolve the guest binding entry through the shared indirect table.
+        fakelua::BindGeneratedCode(reinterpret_cast<void *>(static_cast<intptr_t>(bind_table_idx)),
+                                   s, fakelua::JIT_TCC, "=web_jit");
+
+        const auto handle = std::make_shared<WasmJitHandle>();
+        const uint64_t anon_seq = s->NextAnonFnSeq();
+        void *init_ptr = nullptr;
+
+        for (unsigned int i = 0; i < count; ++i) {
+            const FlAotFunction &e = manifest[i];
+            if (e.lua_name == nullptr || e.addr == nullptr) {
+                continue;
+            }
+            const std::string_view lua_name(e.lua_name);
+            const std::string vm_name =
+                lua_name.starts_with("__fl_func_")
+                    ? std::format("{}#{}", lua_name, anon_seq)
+                    : std::string(lua_name);
+            s->GetVM().RegisterFunction(fakelua::VmFunction(
+                vm_name, e.params_count, fakelua::JIT_TCC, const_cast<void *>(e.addr), handle,
+                e.is_vararg != 0));
+            if (lua_name == "__fakelua_init") {
+                init_ptr = const_cast<void *>(e.addr);
+            }
+        }
+
+        if (init_ptr != nullptr) {
+            fakelua::State::ConstAllocScope const_alloc(s);
+            fakelua::inter::DispatchCall(s, init_ptr, nullptr, 0, fakelua::JIT_TCC);
+        }
+        return g_output.c_str();
+    } catch (const std::exception &e) {
+        g_output += "[error] ";
+        g_output += e.what();
+        g_output.push_back('\n');
+        return g_output.c_str();
+    } catch (...) {
+        g_output += "[error] unknown C++ exception during JIT attach\n";
+        return g_output.c_str();
+    }
+}
+
+// Test/demo helper: call a registered global through the JIT_TCC dispatch
+// slot with two int64 arguments and return its stringified result. The
+// browser JIT bridge only fills the TCC slot, so INTERP flweb_eval cannot
+// call guest functions (the interpreter slot treats addresses as bytecode).
+EMSCRIPTEN_KEEPALIVE
+const char *flweb_call_jit_i64(const char *name, long long a, long long b) {
+    g_output.clear();
+    if (g_state == nullptr || name == nullptr) {
+        g_output = "[error] flweb_call_jit_i64: null state/name\n";
+        return g_output.c_str();
+    }
+    try {
+        fakelua::CVar r = FakeluaCallByName(
+            g_state, static_cast<int>(fakelua::JIT_TCC), name, 2,
+            fakelua::inter::NativeToFakeluaLonglong(g_state, a),
+            fakelua::inter::NativeToFakeluaLonglong(g_state, b));
+        g_output = fakelua::AsVar(r).ToString(false, false);
+        g_output.push_back('\n');
+        return g_output.c_str();
+    } catch (const std::exception &e) {
+        g_output += "[error] ";
+        g_output += e.what();
+        g_output.push_back('\n');
+        return g_output.c_str();
+    } catch (...) {
+        g_output += "[error] unknown C++ exception during JIT call\n";
+        return g_output.c_str();
+    }
 }
 
 // Drop the whole Lua state (clear all globals) and recreate it lazily.
