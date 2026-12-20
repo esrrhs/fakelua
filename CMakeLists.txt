@@ -98,9 +98,12 @@ if (EMSCRIPTEN)
     set(FAKELUA_BUILD_BENCHMARKS OFF CACHE BOOL "Build benchmarks" FORCE)
     set(FAKELUA_BUILD_SHARED OFF CACHE BOOL "Build libfakelua as a shared library (OFF = static .a)" FORCE)
     set(FAKELUA_DYNAMIC_EXTERNAL_MODULES OFF CACHE BOOL "外部原生模块动态库" FORCE)
+    # 仅解锁无宿主依赖的纯 C++/单文件数据格式模块（JSON/CSV/INI/TOML/YAML/XML）；
+    # 网络/数据库/加密/压缩/进程等仍依赖 OpenSSL/libevent/Boost 进程库或宿主能力，保持关闭。
+    # JSON 仍会引入 Boost 超级构建的 json/charconv/system 目标，但这些库本身可交叉到 wasm。
     foreach (_fl_web_mod IN ITEMS
-            NET HTTP URL TIMER EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE
-            PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
+            NET HTTP URL TIMER EVENT MYSQL REDIS CRYPTO COMPRESS SERIALIZE
+            PROTOBUF CONTAINER SQLITE PROCESS LOG RANDOM)
         set(FAKELUA_WITH_${_fl_web_mod} OFF CACHE BOOL "native ${_fl_web_mod} 模块" FORCE)
     endforeach ()
 endif ()
