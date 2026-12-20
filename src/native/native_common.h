@@ -156,7 +156,7 @@ inline CVar MakeIteratorClosure(State *state, void *func_ptr, void *iter_state) 
 }
 
 // 按 Lua 调用语义（缺参补 nil、多余实参丢弃、vararg 打包为 Multi）分发具名回调，
-// 优先采用登记时或当前活跃的执行后端，未编译该后端时依次回退 TCC / GCC / INTERP，支持原生函数回退。
+// 优先采用登记时或当前活跃的执行后端，未编译该后端时依次回退 WASM / TCC / GCC / INTERP，支持原生函数回退。
 inline CVar DispatchNamedLuaCallback(State *state, std::string_view func_name, const CVar *args, int arg_count, JITType preferred_jit) {
     if (!state || func_name.empty()) {
         return CVar{static_cast<int>(VarType::Nil)};
@@ -173,7 +173,10 @@ inline CVar DispatchNamedLuaCallback(State *state, std::string_view func_name, c
         const int expected = jit_func->GetArgCount();
         JITType target_jit = preferred_jit;
         void *addr = nullptr;
-        const JITType candidates[5] = {preferred_jit, state->CurrentJit(), JIT_TCC, JIT_GCC, JIT_INTERP};
+        // JIT_WASM 放在 TCC/GCC/INTERP 之前：浏览器里同名函数可能同时留有 AOT 编译期的
+        // INTERP 槽与后挂载的 WASM 槽，回调必须回到当前活跃的 guest 镜像；原生构建的
+        // WASM 槽恒为空，多出的候选只是一次无效查找。
+        const JITType candidates[6] = {preferred_jit, state->CurrentJit(), JIT_WASM, JIT_TCC, JIT_GCC, JIT_INTERP};
         for (JITType cand: candidates) {
             if (static_cast<unsigned>(cand) < static_cast<unsigned>(JIT_MAX)) {
                 if (void *p = jit_func->GetAddr(cand)) {

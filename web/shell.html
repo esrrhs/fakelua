@@ -143,7 +143,9 @@ self.onmessage = async (ev) => {
       obj: tag + '.pic.o',
       language: 'C',
       opt: '2',
-      compileArgs: ['-mrelocation-model', 'pic', '-pic-level', '2']
+      // -DFAKELUA_JIT_TYPE=3 == JIT_WASM：guest C 内的回调/上下文标记全部走独立的
+      // WASM 槽（编号必须与 include/fakelua.h 的枚举一致，只能末尾追加）。
+      compileArgs: ['-mrelocation-model', 'pic', '-pic-level', '2', '-DFAKELUA_JIT_TYPE=3']
     }));
     const obj = rt.memfs.getFileContents(tag + '.pic.o');
     if (cap.error || !obj || !obj.length) {

@@ -1,6 +1,8 @@
-// fakelua_web: run Lua snippets in the browser through the FakeLua
-// bytecode interpreter (JIT_INTERP). The native TCC/GCC JIT backends are not
-// compiled for Emscripten; see the __EMSCRIPTEN__ guards in the core.
+// fakelua_web: run Lua snippets in the browser through either the bytecode
+// interpreter (JIT_INTERP) or the browser-side clang.wasm JIT (JIT_WASM):
+// generated C is compiled to a guest wasm image in the page and attached via
+// flweb_attach_jit. The native TCC/GCC JIT backends are not compiled for
+// Emscripten; see the __EMSCRIPTEN__ guards in the core.
 //
 // JS side calls flweb_eval(source) via Module.ccall and receives the captured
 // stdout (print) plus any compile/runtime error as a UTF-8 C string.
@@ -83,9 +85,11 @@ fakelua::State *EnsureState() {
 fakelua::CompileConfig MakeCompileConfig() {
     fakelua::CompileConfig cfg;
     cfg.debug_mode = false;
-    // Interpreter stays enabled; the two native-code JITs are unavailable.
+    // Interpreter stays enabled; the native-code JITs are unavailable and the
+    // WASM backend has no in-host compiler (its image is attached separately).
     cfg.disable_jit[fakelua::JIT_TCC] = true;
     cfg.disable_jit[fakelua::JIT_GCC] = true;
+    cfg.disable_jit[fakelua::JIT_WASM] = true;
     return cfg;
 }
 
@@ -113,10 +117,12 @@ bool TryGenerateC(fakelua::State *s, const std::string &code, std::string &c_out
     cfg.debug_mode = false;
     cfg.record_c_code = true;
     cfg.aot_mode = true;
-    // All native JIT backends off; we only want the generated source.
+    // All in-host JIT backends off; we only want the generated source. The
+    // browser compiles it as the JIT_WASM backend out of process.
     cfg.disable_jit[fakelua::JIT_TCC] = true;
     cfg.disable_jit[fakelua::JIT_GCC] = true;
     cfg.disable_jit[fakelua::JIT_INTERP] = true;
+    cfg.disable_jit[fakelua::JIT_WASM] = true;
     try {
         fakelua::CompileString(s, code, cfg);
     } catch (const std::exception &e) {
@@ -320,7 +326,7 @@ const char *flweb_attach_jit(int bind_table_idx, int manifest_addr, unsigned int
 
         // Resolve the guest binding entry through the shared indirect table.
         fakelua::BindGeneratedCode(reinterpret_cast<void *>(static_cast<intptr_t>(bind_table_idx)),
-                                   s, fakelua::JIT_TCC, "=web_jit");
+                                   s, fakelua::JIT_WASM, "=web_jit");
 
         const auto handle = std::make_shared<WasmJitHandle>();
         const uint64_t anon_seq = s->NextAnonFnSeq();
@@ -337,7 +343,7 @@ const char *flweb_attach_jit(int bind_table_idx, int manifest_addr, unsigned int
                     ? std::format("{}#{}", lua_name, anon_seq)
                     : std::string(lua_name);
             s->GetVM().RegisterFunction(fakelua::VmFunction(
-                vm_name, e.params_count, fakelua::JIT_TCC, const_cast<void *>(e.addr), handle,
+                vm_name, e.params_count, fakelua::JIT_WASM, const_cast<void *>(e.addr), handle,
                 e.is_vararg != 0));
             if (lua_name == "__fakelua_init") {
                 init_ptr = const_cast<void *>(e.addr);
@@ -346,7 +352,7 @@ const char *flweb_attach_jit(int bind_table_idx, int manifest_addr, unsigned int
 
         if (init_ptr != nullptr) {
             fakelua::State::ConstAllocScope const_alloc(s);
-            fakelua::inter::DispatchCall(s, init_ptr, nullptr, 0, fakelua::JIT_TCC);
+            fakelua::inter::DispatchCall(s, init_ptr, nullptr, 0, fakelua::JIT_WASM);
         }
         return g_output.c_str();
     } catch (const std::exception &e) {
@@ -360,10 +366,11 @@ const char *flweb_attach_jit(int bind_table_idx, int manifest_addr, unsigned int
     }
 }
 
-// Test/demo helper: call a registered global through the JIT_TCC dispatch
-// slot with two int64 arguments and return its stringified result. The
-// browser JIT bridge only fills the TCC slot, so INTERP flweb_eval cannot
-// call guest functions (the interpreter slot treats addresses as bytecode).
+// Test/demo helper: call a registered global through the JIT_WASM dispatch
+// slot with two int64 arguments and return its stringified result. The browser
+// JIT bridge only fills the WASM slot, so an INTERP flweb_eval call cannot
+// reach guest functions through this helper (the interpreter slot treats
+// addresses as bytecode).
 EMSCRIPTEN_KEEPALIVE
 const char *flweb_call_jit_i64(const char *name, long long a, long long b) {
     g_output.clear();
@@ -373,7 +380,7 @@ const char *flweb_call_jit_i64(const char *name, long long a, long long b) {
     }
     try {
         fakelua::CVar r = FakeluaCallByName(
-            g_state, static_cast<int>(fakelua::JIT_TCC), name, 2,
+            g_state, static_cast<int>(fakelua::JIT_WASM), name, 2,
             fakelua::inter::NativeToFakeluaLonglong(g_state, a),
             fakelua::inter::NativeToFakeluaLonglong(g_state, b));
         g_output = fakelua::AsVar(r).ToString(false, false);
