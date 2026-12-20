@@ -437,8 +437,10 @@ extern void FlHostStringLower(char *dst, const char *src, int len);
 extern void FlHostStringUpper(char *dst, const char *src, int len);
 extern void FlHostStringReverse(char *dst, const char *src, int len);
 #endif
-/* JIT_TCC == 0。TCC 代码页没有 .eh_frame，调用时写 Lua 帧。GCC 不写，抛错分支带上函数名。 */
-#if FAKELUA_JIT_TYPE == 0
+/* JIT_TCC == 0。TCC 代码页没有 .eh_frame，调用时写 Lua 帧。GCC 不写，抛错分支带上函数名。
+   浏览器 clang.wasm guest（FAKELUA_JIT_TYPE == 3）与 TCC 同形：纯 C 帧经 wasm 原生 EH 穿透，
+   同样走写 Lua 帧 + FakeluaThrowError 的路径，避免引入 FakeluaThrowSpec 等额外宿主 ABI。 */
+#if FAKELUA_JIT_TYPE == 0 || FAKELUA_JIT_TYPE == 3
 #define FL_SPEC_TRACK_FRAME 1
 #else
 #define FL_SPEC_TRACK_FRAME 0
@@ -638,15 +640,15 @@ static inline CVar FlMakeClosure0(State *state, void *func_ptr, int expected_arg
 static inline CVar FlMakeClosure1(State *state, void *func_ptr, int expected_arg_count, int is_vararg, CVar *up0) {
     VarClosure *cl = (VarClosure *) FlFastAlloc(state, sizeof(VarClosure) + sizeof(CVar *), FL_IN_CONST_INIT);
     cl->func_ptr = func_ptr;
-    cl->upvalue_count = 1;
+    cl->upvalue_]=]
+local embedded_chunk_3 = [=[count = 1;
     cl->expected_arg_count = expected_arg_count;
     cl->is_vararg = is_vararg;
     cl->code_str = (FAKELUA_JIT_TYPE == 1) ? (const char *) 2 : NULL;
     cl->upvalues[0] = up0;
     CVar res;
     res.type_ = VAR_CLOSURE;
-    res.flag_ ]=]
-local embedded_chunk_3 = [=[= 0;
+    res.flag_ = 0;
     res.data_.cl = cl;
     return res;
 }
@@ -820,7 +822,7 @@ static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var
 #define FCCASE(N)                                                                                                                                                                                      \
     case N: {                                                                                                                                                                                          \
         FlLuaLoc __fl_saved_loc = *fl_active_loc;                                                                                                                                                      \
-        int __fl_prev_jit = FakeluaJitContextPush(state, (cl->code_str == (const char *) 2 ? 1 : 0));                                                                                                  \
+        int __fl_prev_jit = FakeluaJitContextPush(state, (cl->code_str == (const char *) 2 ? 1 : (FAKELUA_JIT_TYPE == 3 ? 3 : 0)));                                                                                                  \
         CVar __fl_ret = ((CVar (*)(VarClosure * FCCVAR_##N))(addr))(cl FCARG_##N);                                                                                                                     \
         FakeluaJitContextPop(state, __fl_prev_jit);                                                                                                                                                    \
         *fl_active_loc = __fl_saved_loc;                                                                                                                                                               \
@@ -1017,10 +1019,10 @@ static inline CVar FlCallNamed0(State *state, const char *name, FlCallCache *cac
             }                                                                                                                                                                                          \
             if (cache->kind == 1 && !cache->is_vararg && cache->expected_args == (N)) {                                                                                                                \
                 FlLuaLoc __fl_saved_loc = *fl_active_loc;                                                                                                                                              \
-                CVar __fl_ret = ((CVar (*)(VarClosure *, CTYPES))(cache->target))(NULL, ARGS);                                                                                                         \
+                CVar __fl_ret = ((CVar (*)(VarClosure *, CTYPES))(cache->target))(NULL, ARGS);                                                                                            ]=]
+local embedded_chunk_4 = [=[             \
                 *fl_active_loc = __fl_saved_loc;                                                                                                                                                       \
-                return __fl_ret;                           ]=]
-local embedded_chunk_4 = [=[                                                                                                                                            \
+                return __fl_ret;                                                                                                                                                                       \
             }                                                                                                                                                                                          \
         }                                                                                                                                                                                              \
         return FakeluaCallByNameCached(state, FAKELUA_JIT_TYPE, name, cache, N, ARGS);                                                                                                                 \
@@ -1221,11 +1223,11 @@ static inline uint32_t FlHashString(const char *str, int len) {
         CVar __flsv = (val);                                                                                                                                                                           \
         FL_CHECK_CONST_TABLE(v);                                                                                                                                                                       \
         FL_SPEC(SpecType, (v), field) = __flsv;                                                                                                                                                        \
-        (v).data_.t->spec_vals[(index)] = __flsv;                                                                                                                                                      \
+        (v).data_.t->spec_vals[(index)] = __flsv;                                           ]=]
+local embedded_chunk_5 = [=[                                                                                                           \
     } while (0)
 
-#define IsTrue(v, result)                                                                                                                            ]=]
-local embedded_chunk_5 = [=[                                                  \
+#define IsTrue(v, result)                                                                                                                                                                              \
     do {                                                                                                                                                                                               \
         CVar __tv = (v);                                                                                                                                                                               \
         (result) = (LIKELY(__tv.type_ != VAR_NIL) && (__tv.type_ != VAR_BOOL || __tv.data_.b));                                                                                                        \
@@ -1321,10 +1323,10 @@ static inline int FlCompareIntDouble(int64_t integer, double floating) {
                 break;                                                                                                                                                                                 \
             case VAR_FLOAT: {                                                                                                                                                                          \
                 union {                                                                                                                                                                                \
-                    double __d;                                                                                                                                                                        \
+                    double __d;                                                                                                                          ]=]
+local embedded_chunk_6 = [=[                                              \
                     uint64_t __u;                                                                                                                                                                      \
-                } __fu;   ]=]
-local embedded_chunk_6 = [=[                                                                                                                                                                             \
+                } __fu;                                                                                                                                                                                \
                 __fu.__d = __v.data_.f;                                                                                                                                                                \
                 (hash) = (uint32_t) (__fu.__u ^ (__fu.__u >> 32));                                                                                                                                     \
                 break;                                                                                                                                                                                 \
@@ -1643,15 +1645,15 @@ static inline void FlHashSet(VarTable *tbl, CVar k, CVar v) {
                 VarEqual(tbl->quick_data_[2].key, k, __eq);
                 if (__eq) {
                     if (tbl->count_ > 3) {
-                        tbl->quick_data_[2] = tbl->quick_data_[tbl->count_ - 1];
+                      ]=]
+local embedded_chunk_7 = [=[  tbl->quick_data_[2] = tbl->quick_data_[tbl->count_ - 1];
                     }
                     tbl->count_--;
                     return;
                 }
             }
             if (tbl->count_ > 3 && tbl->quick_data_[3].hash == h) {
-                VarEqual(tbl->q]=]
-local embedded_chunk_7 = [=[uick_data_[3].key, k, __eq);
+                VarEqual(tbl->quick_data_[3].key, k, __eq);
                 if (__eq) {
                     if (tbl->count_ > 4) {
                         tbl->quick_data_[3] = tbl->quick_data_[tbl->count_ - 1];
@@ -2064,15 +2066,15 @@ static inline void FlSetTableFn(CVar t, CVar k, CVar v FL_HINT_PARAMS) {
     }
 }
 
-#define FlSetTable(...) FlSetTableFn(__VA_ARGS__ FL_HINT_ARGS)
+#define FlSetTable(...) FlSetTableFn(__VA_ARGS__ FL_HINT_ARGS]=]
+local embedded_chunk_8 = [=[)
 
 static inline CVar FlGetTableIntFn(CVar t, int64_t k FL_HINT_PARAMS) {
     if (UNLIKELY(t.type_ != VAR_TABLE)) {
         FL_RAISE_HINT(_S, "attempt to index a non-table value");
     }
     VarTable *tbl = t.data_.t;
-    if (LIKELY((uint64_t) k - 1 < (uint64_t) tbl->arr_siz]=]
-local embedded_chunk_8 = [=[e_)) {
+    if (LIKELY((uint64_t) k - 1 < (uint64_t) tbl->arr_size_)) {
         return tbl->arr_[k - 1];
     }
     if (UNLIKELY(tbl->spec_get)) {
@@ -2417,9 +2419,9 @@ static inline void FlTableExpandMultiFn(CVar t, int64_t start_idx, CVar v FL_HIN
 #define FL_INT_SUB(a, b) ((int64_t) ((uint64_t) (int64_t) (a) - (uint64_t) (int64_t) (b)))
 #define FL_INT_MUL(a, b) ((int64_t) ((uint64_t) (int64_t) (a) * (uint64_t) (int64_t) (b)))
 
-#define OP_ARITH_IMPL(a, b, res, op)                                                                                                                                                                   \
-    do {                                                                                                                                                       ]=]
-local embedded_chunk_9 = [=[                                        \
+#define OP_ARITH_IMPL(a, b, res, op)                                                 ]=]
+local embedded_chunk_9 = [=[                                                                                                                  \
+    do {                                                                                                                                                                                               \
         CVar _ra = (a);                                                                                                                                                                                \
         CVar _rb = (b);                                                                                                                                                                                \
         if (LIKELY(_ra.type_ == VAR_INT && _rb.type_ == VAR_INT)) {                                                                                                                                    \
@@ -2511,9 +2513,9 @@ local embedded_chunk_9 = [=[                                        \
             SET_INT(res, _r);                                                                                                                                                                          \
         } else {                                                                                                                                                                                       \
             CheckNum(_ra);                                                                                                                                                                             \
-            CheckNum(_rb);                                                                                                                                                                             \
-            double _fa = CVAR_TO_DOUBLE(_ra);                                                                                                    ]=]
-local embedded_chunk_10 = [=[                                                      \
+            CheckNum(_rb);                                             ]=]
+local embedded_chunk_10 = [=[                                                                                                                                \
+            double _fa = CVAR_TO_DOUBLE(_ra);                                                                                                                                                          \
             double _fb = CVAR_TO_DOUBLE(_rb);                                                                                                                                                          \
             SET_FLOAT(res, _fa - _fb * floor(_fa / _fb));                                                                                                                                              \
         }                                                                                                                                                                                              \
@@ -2736,7 +2738,8 @@ static inline int FlVarToStr(CVar v, char *buf, int buf_size FL_HINT_PARAMS) {
             int fi = 0;
             if (flen > 0 && flen < buf_size) {
                 if (buf[fi] == '-') fi++;
-                for (; fi < flen; fi++) {
+                for (; fi < flen;]=]
+local embedded_chunk_11 = [=[ fi++) {
                     if (buf[fi] < '0' || buf[fi] > '9') break;
                 }
                 if (fi == flen && flen + 2 < buf_size) {
@@ -2744,8 +2747,7 @@ static inline int FlVarToStr(CVar v, char *buf, int buf_size FL_HINT_PARAMS) {
                     buf[flen + 1] = '0';
                     flen += 2;
                 }
- ]=]
-local embedded_chunk_11 = [=[           }
+            }
             return flen;
         }
         case VAR_STRING:
@@ -3189,7 +3191,8 @@ static inline CVar FlTonumber(CVar v) {
 static inline void FlEnsureTableBuckets(VarTable *tbl, uint32_t need) {
     if (need < 1) need = 1;
     uint32_t target = need - 1;
-    target |= target >> 1;
+    tar]=]
+local embedded_chunk_12 = [=[get |= target >> 1;
     target |= target >> 2;
     target |= target >> 4;
     target |= target >> 8;
@@ -3198,9 +3201,7 @@ static inline void FlEnsureTableBuckets(VarTable *tbl, uint32_t need) {
     while (tbl->bucket_count_ < target) {
         FlTableRehash(tbl);
         if (UNLIKELY(tbl->bucket_count_ == 0)) break;
-    }]=]
-local embedded_chunk_12 = [=[
-
+    }
 }
 
 // 空表预扩容的节点数组必须能一次分配出来（与 native_table.cpp 的 MovePresizeFits 一致）。
@@ -3349,9 +3350,9 @@ static inline CVar FlTableUnpackFn(CVar tbl, int64_t start_i, int64_t end_j FL_H
         (result) = __fm_r;                                                                                                                                                                             \
     } while (0)
 
-#define FlModFloat(a, b, result)                                                                                                                                                                       \
-    do {                                                                                                ]=]
-local embedded_chunk_13 = [=[                                                                                               \
+#define FlModFloat(a, b, resul]=]
+local embedded_chunk_13 = [=[t)                                                                                                                                                                       \
+    do {                                                                                                                                                                                               \
         double __fmf_a = (a);                                                                                                                                                                          \
         double __fmf_b = (b);                                                                                                                                                                          \
         (result) = __fmf_a - __fmf_b * floor(__fmf_a / __fmf_b);                                                                                                                                       \
