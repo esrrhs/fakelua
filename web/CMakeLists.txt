@@ -63,7 +63,15 @@ set(FAKELUA_WEB_EXPORTED_FUNCTIONS
     "_FakeluaPromoteConstBoxValue"
     "_FlHostStringLower"
     "_FlHostStringUpper"
-    "_FlHostStringReverse")
+    "_FlHostStringReverse"
+    # libc entry points the generated C TU may lower directly to (e.g. the C
+    # emitter turns math.random into rand/srand and formatting/scan helpers
+    # call snprintf/memchr). The host is an Emscripten/musl image, so export
+    # its implementations instead of re-implementing varargs in JS.
+    "_snprintf"
+    "_memchr"
+    "_rand"
+    "_srand")
 list(JOIN FAKELUA_WEB_EXPORTED_FUNCTIONS "," FAKELUA_WEB_EXPORTED_FUNCTIONS_ARG)
 
 target_link_options(fakelua_web PRIVATE
