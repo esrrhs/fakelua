@@ -38,6 +38,7 @@ build_*
 !selfhost/build_program.sh
 !.github/workflows/build_with_windows.yml
 !.github/workflows/build_with_macos.yml
+!.github/workflows/build_with_wasm.yml
 cmake-build-debug
 cmake_install.cmake
 CMakeCache.txt
