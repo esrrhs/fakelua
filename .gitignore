@@ -75,3 +75,6 @@ build*/
 deliverables/
 ITERATION_PLAN.md
 .deps/
+
+# node 测试依赖（web/tests 的 clang.wasm 工具链）
+web/tests/node_modules/
