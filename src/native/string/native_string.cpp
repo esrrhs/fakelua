@@ -2678,6 +2678,22 @@ extern "C" CVar FlEvalLoadClosure(State *state, VarClosure *cl, int arg_num, con
     try {
         CompileConfig config;
         config.debug_mode = false;
+        const int safe_n = (args && arg_num > 0) ? arg_num : 0;
+#if defined(__EMSCRIPTEN__)
+        // 浏览器 JIT 的 guest 是离线 clang 编译出的静态 wasm TU，运行时通过
+        // load()/loadstring() 新生成的 chunk 不可能在同步调用栈里再走一遍
+        // clang.wasm 编译；若按 CurrentJit()==JIT_TCC 只启用原生 JIT，动态函数
+        // 不会以可用地址注册，CallByNameArgs 抛 "__flua_eval_ld_N not found"
+        // 后还会在 guest 侧引发越界 trap。web 镜像始终包含解释器，因此动态
+        // chunk 统一编译成 INTERP 字节码并在宿主解释器里执行；参数/返回值
+        // 都是 CVar，与 wasm guest 天然互操作。
+        constexpr JITType eval_jit = JIT_INTERP;
+        config.disable_jit[JIT_INTERP] = false;
+        config.disable_jit[JIT_TCC] = true;
+        config.disable_jit[JIT_GCC] = true;
+        CompileString(state, full_code, config);
+        return CallByNameArgs(state, static_cast<int>(eval_jit), eval_fn_name, safe_n, safe_n > 0 ? args : nullptr);
+#else
         const JITType active_jit = state->CurrentJit();
         for (int j = 0; j < JIT_MAX; ++j) {
             config.disable_jit[j] = (j != static_cast<int>(active_jit));
@@ -2685,11 +2701,11 @@ extern "C" CVar FlEvalLoadClosure(State *state, VarClosure *cl, int arg_num, con
         CompileString(state, full_code, config);
         // 边界不能省：本函数要靠下面的 catch 把错误吞成 nil，若让错误直接跳到更外层的
         // 边界，这里的 std::string 就不会析构，语义也从"返回 nil"变成了向上抛。
-        const int safe_n = (args && arg_num > 0) ? arg_num : 0;
         if (active_jit == JIT_TCC) {
             return RunWithJitErrorBoundary(state, [&] { return CallByNameArgs(state, static_cast<int>(active_jit), eval_fn_name, safe_n, safe_n > 0 ? args : nullptr); });
         }
         return CallByNameArgs(state, static_cast<int>(active_jit), eval_fn_name, safe_n, safe_n > 0 ? args : nullptr);
+#endif
     } catch (...) {
         return inter::NativeToFakeluaNil(state);
     }
