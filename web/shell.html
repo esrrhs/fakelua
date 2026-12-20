@@ -61,7 +61,7 @@
 
 <header>
   <h1>FakeLua engine</h1>
-  <span class="tag">WebAssembly · JIT_INTERP 字节码解释器</span>
+  <span class="tag">WebAssembly JIT · Lua → C → clang.wasm → WASM</span>
   <span class="spacer"></span>
   <span id="status">正在加载 wasm…</span>
 </header>
@@ -72,7 +72,8 @@
       <span class="name">Lua 源码</span>
       <span class="hint"><code>Ctrl/⌘ + Enter</code> 运行</span>
     </div>
-    <textarea id="code" spellcheck="false" autocomplete="off">-- FakeLua 在浏览器里运行（纯字节码解释器后端）
+    <textarea id="code" spellcheck="false" autocomplete="off">-- FakeLua 浏览器 JIT：Lua 编译成 C，再由浏览器内 clang.wasm + wasm-ld
+-- 现场编译成 wasm，与引擎共享 memory/table 后以 JIT 方式执行。
 local function fib(n)
   if n < 2 then return n end
   return fib(n - 1) + fib(n - 2)
@@ -106,9 +107,74 @@ print("table:", t.x, t.y, t.x + t.y)
 </main>
 
 <footer>
-  <span>所有执行均在浏览器本地 wasm 中完成，<code>print</code> 输出捕获到右侧。变量需先 <code>local</code> 声明（无隐式全局）；顶层 <code>function f()</code> 注册为持久全局函数，其余命令式语句会自动包入执行函数。</span>
-  <span id="build-info">fakelua · 无 TCC/GCC JIT、无外部原生模块</span>
+  <span>整条链路都在浏览器本地完成：引擎与 Lua 状态在 fakelua.wasm，生成的 C 由懒加载的 clang 22/wasm-ld（约 28MB gz 资产，CDN 固定版本）在 Web Worker 中编译为 guest wasm，共享同一块 memory 与 indirect table 后 JIT 执行；<code>print</code> 输出捕获到右侧。</span>
+  <span id="build-info">fakelua web · clang.wasm JIT + wasm 原生异常 · 无外部原生模块</span>
 </footer>
+
+<script id="jit-worker-src" type="javascript/worker">
+// 该脚本不会直接在页面执行，而是由主线程取出文本包成 Blob Worker。
+// Worker 内 importScripts 固定版本的 clang-wasm IIFE，长驻工具链并串行处理
+// 编译请求；只把最终 guest wasm 字节 transfer 回主线程做共享实例化/attach。
+let tcPromise = null;
+
+async function bootToolchain(toolchainUrl, baseUrl, post) {
+  post({ type: 'log', message: '加载 clang.wasm 工具链脚本与资产（首次约 28MB gz）…' });
+  importScripts(toolchainUrl);
+  if (!self.clangWasmToolchain) throw new Error('clang-wasm IIFE 未注册全局 clangWasmToolchain');
+  const t0 = Date.now();
+  const tc = await self.clangWasmToolchain.createToolchain({ baseUrl });
+  post({ type: 'log', message: '工具链就绪（' + ((Date.now() - t0) / 1000).toFixed(1) + 's）' });
+  return tc;
+}
+
+self.onmessage = async (ev) => {
+  const d = ev.data;
+  const post = (patch) => self.postMessage(Object.assign({ id: d.id }, patch));
+  try {
+    if (!tcPromise) tcPromise = bootToolchain(d.toolchainUrl, d.baseUrl, post);
+    const tc = await tcPromise;
+    const rt = tc.runtime;
+    const tag = 'jit_' + d.id;
+
+    let t = Date.now();
+    const cap = await tc.captureCompilerOutput(() => rt.compile({
+      input: tag + '.c',
+      code: d.cText,
+      obj: tag + '.pic.o',
+      language: 'C',
+      opt: '2',
+      // -DFAKELUA_JIT_TYPE=3 == JIT_WASM：guest C 内的回调/上下文标记全部走独立的
+      // WASM 槽（编号必须与 include/fakelua.h 的枚举一致，只能末尾追加）。
+      compileArgs: ['-mrelocation-model', 'pic', '-pic-level', '2', '-DFAKELUA_JIT_TYPE=3']
+    }));
+    const obj = rt.memfs.getFileContents(tag + '.pic.o');
+    if (cap.error || !obj || !obj.length) {
+      throw new Error('clang 编译失败：\n' + String(cap.raw || '').slice(-4000));
+    }
+    post({ type: 'log', message: 'clang -cc1 编译完成 ' + (Date.now() - t) +
+      'ms，obj=' + obj.length + 'B' });
+
+    const lld = await rt.getModule(rt.assetUrls.lld);
+    t = Date.now();
+    const linkCap = await tc.captureCompilerOutput(() => rt.run(
+      lld, true, 'wasm-ld',
+      '--shared', '--no-entry', '--allow-undefined', '--export-dynamic',
+      tag + '.pic.o', '-o', tag + '.dl.wasm'
+    ));
+    const bytes = rt.memfs.getFileContents(tag + '.dl.wasm');
+    if (linkCap.error || !bytes || !bytes.length) {
+      throw new Error('wasm-ld 链接失败：\n' + String(linkCap.raw || '').slice(-4000));
+    }
+    post({ type: 'log', message: 'wasm-ld --shared 链接完成 ' + (Date.now() - t) +
+      'ms，wasm=' + bytes.length + 'B' });
+
+    const copy = bytes.slice();
+    post({ type: 'done', bytes: copy }, [copy.buffer]);
+  } catch (e) {
+    post({ type: 'error', message: (e && e.stack) ? e.stack : String(e) });
+  }
+};
+</script>
 
 <script>
   // 必须是 var：Emscripten glue 首行是 `var Module = typeof Module !== ...`，
@@ -133,30 +199,264 @@ print("table:", t.x, t.y, t.x + t.y)
     }
   };
 
-  function appendOutput(text, isError) {
+  // clang.wasm 固定版本的 CDN 资产（IIFE 启动脚本 + baseUrl 下的
+  // bin/{clang,lld,memfs,sysroot} 约 28MB gz）。可用 URL 参数覆盖为自托管：
+  //   fakelua_web.html?clangBase=/clang/[&clangScript=/clang/toolchain.js]
+  var CLANG_WASM_VERSION = '0.3.0';
+  var CLANG_TOOLCHAIN_URL_DEFAULT =
+    'https://cdn.jsdelivr.net/npm/@live-codes/clang-wasm@' + CLANG_WASM_VERSION +
+    '/dist/clang-wasm-toolchain.global.js';
+  var CLANG_BASE_URL_DEFAULT =
+    'https://cdn.jsdelivr.net/npm/@live-codes/clang-wasm@' + CLANG_WASM_VERSION + '/assets/';
+  var pageQuery = new URLSearchParams(location.search);
+  // Worker 是 blob: URL，其内部相对地址会按 blob 解析，因此两个地址都必须
+  // 在主线程先用页面 location 转成绝对 URL（默认 CDN 本身已是绝对地址）。
+  var CLANG_TOOLCHAIN_URL = new URL(
+    pageQuery.get('clangScript') || CLANG_TOOLCHAIN_URL_DEFAULT, location.href).href;
+  var CLANG_BASE_URL = new URL(pageQuery.get('clangBase') || CLANG_BASE_URL_DEFAULT, location.href).href;
+
+  var jitWorker = null;
+  var jitSeq = 0;
+  var jitPending = new Map();
+  var jitRunning = false;
+
+  function appendOutput(text, cls) {
     const out = document.getElementById('output');
     const span = document.createElement('span');
-    if (isError) span.className = 'err';
+    if (cls) span.className = cls;
     span.textContent = text;
     out.appendChild(span);
     out.scrollTop = out.scrollHeight;
   }
 
-  function runCode() {
+  function getJitWorker() {
+    if (jitWorker) return jitWorker;
+    const src = document.getElementById('jit-worker-src').textContent;
+    const workerUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+    jitWorker = new Worker(workerUrl);
+    jitWorker.onmessage = (ev) => {
+      const d = ev.data;
+      const p = jitPending.get(d.id);
+      if (!p) return;
+      if (d.type === 'log') p.onLog(d.message);
+      else if (d.type === 'done') { jitPending.delete(d.id); p.resolve(d.bytes); }
+      else { jitPending.delete(d.id); p.reject(new Error(d.message || 'clang worker 错误')); }
+    };
+    jitWorker.onerror = (e) => {
+      const err = new Error((e.message || 'worker error') +
+        (e.filename ? '\n' + e.filename + ':' + e.lineno + ':' + e.colno : ''));
+      jitPending.forEach((p) => p.reject(err));
+      jitPending.clear();
+    };
+    return jitWorker;
+  }
+
+  // 在 Worker 中懒加载 clang.wasm 工具链（长驻、串行复用），把生成的 C TU
+  // 编译+链接为 dylink 形态的 guest wasm 字节。
+  function compileInWorker(cText, onLog) {
+    const id = ++jitSeq;
+    return new Promise((resolve, reject) => {
+      jitPending.set(id, { resolve, reject, onLog });
+      getJitWorker().postMessage({
+        id, cText,
+        toolchainUrl: CLANG_TOOLCHAIN_URL,
+        baseUrl: CLANG_BASE_URL
+      });
+    });
+  }
+
+  // 从宿主返回的完整 C TU 中解析 __fakelua_aot_manifest 描述符。
+  function parseAotManifest(cText) {
+    const start = cText.indexOf('__fakelua_aot_manifest[]');
+    if (start < 0) throw new Error('生成的 C 中缺少 __fakelua_aot_manifest');
+    const end = cText.indexOf('};', start);
+    const block = cText.slice(start, end < 0 ? undefined : end);
+    const re = /\{\s*"((?:[^"\\]|\\.)*)"\s*,\s*\(const void \*\)\s*([A-Za-z_]\w*)\s*,\s*(-?\d+)\s*,\s*(\d+)\s*\}/g;
+    const entries = [];
+    let m;
+    while ((m = re.exec(block))) {
+      entries.push({ name: m[1], sym: m[2], params: +m[3], vararg: +m[4] });
+    }
+    const cm = /__fakelua_aot_manifest_count\s*=\s*(\d+)/.exec(cText);
+    const count = cm ? +cm[1] : entries.length;
+    if (!entries.length || count !== entries.length) {
+      throw new Error('manifest 解析失败：entries=' + entries.length + ' count=' + count);
+    }
+    return { entries, count };
+  }
+
+  // 与 e2e 桥等价的浏览器实现：guest 与宿主共享 wasmMemory/wasmTable，
+  // 用独立 malloc 区放置 __memory_base 与递减栈，JS 自建 16 字节/项 manifest。
+  function instantiateAndAttach(bytes, manifest) {
+    const memory = Module.wasmMemory;
+    const table = Module.wasmTable;
+    if (!memory || !table || !Module._malloc) {
+      throw new Error('宿主 wasm 未导出 wasmMemory/wasmTable/_malloc');
+    }
+
+    const REGION = 8 * 1024 * 1024;
+    const memBase = Module._malloc(REGION);
+    const stackGlobal = new WebAssembly.Global(
+      { value: 'i32', mutable: true }, memBase + REGION - 16);
+    const tableBase = table.length;
+    table.grow(256);
+
+    const u8 = () => new Uint8Array(memory.buffer);
+    const dv = () => new DataView(memory.buffer);
+
+    // guest C TU 会引用少量 libc 符号；直接在共享内存上实现。
+    const libc = {
+      memcpy: (d, s, n) => { u8().copyWithin(d, s, s + n); return d; },
+      memmove: (d, s, n) => { u8().copyWithin(d, s, s + n); return d; },
+      memset: (d, c, n) => { u8().fill(c & 0xff, d, d + n); return d; },
+      memcmp: (a, b, n) => {
+        const x = u8();
+        for (let i = 0; i < n; i++) if (x[a + i] !== x[b + i]) return x[a + i] - x[b + i];
+        return 0;
+      },
+      __builtin_clzll: (x) => {
+        const s = BigInt.asUintN(64, BigInt(x)).toString(2).padStart(64, '0');
+        const i = s.indexOf('1');
+        return i < 0 ? 64 : i;
+      },
+      abort: () => { throw new Error('guest abort'); },
+      __assert_fail: () => { throw new Error('guest assertion failed'); },
+      modf: (x, p) => { const i = Math.trunc(x); dv().setFloat64(p, i, true); return x - i; }
+    };
+
+    const wmod = new WebAssembly.Module(bytes);
+    const env = { memory, __indirect_function_table: table };
+    const gotFunc = [];
+    WebAssembly.Module.imports(wmod).forEach((imp) => {
+      if (imp.module === 'env') {
+        if (imp.kind === 'global') {
+          if (imp.name === '__memory_base') {
+            env[imp.name] = new WebAssembly.Global({ value: 'i32' }, memBase);
+          } else if (imp.name === '__table_base') {
+            env[imp.name] = new WebAssembly.Global({ value: 'i32' }, tableBase);
+          } else if (imp.name === '__stack_pointer') {
+            env[imp.name] = stackGlobal;
+          } else {
+            throw new Error('未知 env global 导入：' + imp.name);
+          }
+        } else if (imp.kind === 'function') {
+          if (libc[imp.name]) env[imp.name] = libc[imp.name];
+          else if (typeof Module['_' + imp.name] === 'function') env[imp.name] = Module['_' + imp.name];
+          else throw new Error('缺少 guest 导入：env.' + imp.name);
+        }
+      } else if (imp.module === 'GOT.func' && imp.kind === 'global') {
+        const g = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+        gotFunc.push({ name: imp.name, global: g });
+      } else if (imp.kind !== 'memory' && imp.kind !== 'table') {
+        throw new Error('意外的 guest 导入：' + imp.module + '.' + imp.name);
+      }
+    });
+
+    const importObject = { env };
+    if (gotFunc.length) {
+      importObject['GOT.func'] = {};
+      gotFunc.forEach((g) => { importObject['GOT.func'][g.name] = g.global; });
+    }
+
+    const inst = new WebAssembly.Instance(wmod, importObject);
+
+    // PIC 产物的 GOT.func.<sym> 需要填对应导出函数在共享 table 中的槽位。
+    gotFunc.forEach((g) => {
+      const fn = inst.exports[g.name];
+      if (typeof fn !== 'function') throw new Error('GOT.func 目标缺失：' + g.name);
+      const idx = table.length;
+      table.grow(1);
+      table.set(idx, fn);
+      g.global.value = idx;
+    });
+    if (inst.exports.__wasm_apply_data_relocs) inst.exports.__wasm_apply_data_relocs();
+    if (inst.exports.__tinyc_dylink_init) inst.exports.__tinyc_dylink_init(0);
+
+    if (typeof inst.exports.__fakelua_bind !== 'function') {
+      throw new Error('guest 缺少 __fakelua_bind 导出');
+    }
+    const bindSlot = table.length;
+    table.grow(1);
+    table.set(bindSlot, inst.exports.__fakelua_bind);
+
+    const slotCache = new Map();
+    const slotFor = (sym) => {
+      if (slotCache.has(sym)) return slotCache.get(sym);
+      const fn = inst.exports[sym];
+      if (typeof fn !== 'function') throw new Error('manifest 符号未从 guest 导出：' + sym);
+      const idx = table.length;
+      table.grow(1);
+      table.set(idx, fn);
+      slotCache.set(sym, idx);
+      return idx;
+    };
+
+    // FlAotFunction 与 c_gen.cpp 侧结构一致：name ptr / code table idx / params / vararg。
+    const manifestPtr = Module._malloc(manifest.entries.length * 16);
+    manifest.entries.forEach((e, i) => {
+      const nameBytes = new TextEncoder().encode(e.name + '\0');
+      const namePtr = Module._malloc(nameBytes.length);
+      u8().set(nameBytes, namePtr);
+      const p = manifestPtr + i * 16;
+      dv().setUint32(p, namePtr, true);
+      dv().setUint32(p + 4, slotFor(e.sym), true);
+      dv().setInt32(p + 8, e.params, true);
+      dv().setInt32(p + 12, e.vararg, true);
+    });
+
+    return Module.ccall('flweb_attach_jit', 'string',
+      ['number', 'number', 'number'], [bindSlot, manifestPtr, manifest.count]);
+  }
+
+  async function runCode() {
+    if (jitRunning) return;
     const code = document.getElementById('code').value;
     const runBtn = document.getElementById('run');
+    const status = document.getElementById('status');
+    jitRunning = true;
     runBtn.disabled = true;
+    status.textContent = 'JIT 编译执行中…';
+    status.className = '';
+    const t0 = performance.now();
     try {
-      const result = Module.ccall('flweb_eval', 'string', ['string'], [code]);
-      // 每次调用返回本次捕获的 print 输出；空串表示脚本没有输出。
-      if (result && result.length) {
-        appendOutput(result, result.indexOf('[error]') === 0);
-      } else {
-        appendOutput('(no output)\n', false);
+      appendOutput('\n── Lua → C → clang.wasm → WASM JIT · ' +
+        new Date().toLocaleTimeString() + ' ──\n', 'sys');
+
+      const gen = Module.ccall('flweb_generate_c', 'string', ['string'], [code]);
+      if (!gen || gen.indexOf('OK\n') !== 0) {
+        appendOutput((gen || '生成 C 失败') + '\n', 'err');
+        status.textContent = 'C 生成失败';
+        status.className = 'err';
+        return;
       }
+      const cText = gen.slice(3);
+      const manifest = parseAotManifest(cText);
+      appendOutput('[1/3] Lua→C：' + cText.length + ' 字节，manifest ' +
+        manifest.count + ' 项\n', 'sys');
+
+      const bytes = await compileInWorker(cText, (m) => appendOutput('      ' + m + '\n', 'sys'));
+      appendOutput('[2/3] guest wasm ' + bytes.length + ' 字节，接入共享 memory/table…\n', 'sys');
+
+      const out = instantiateAndAttach(bytes, manifest);
+      appendOutput('[3/3] attach 并执行 chunk：\n', 'sys');
+      if (out && out.length) {
+        appendOutput(out, out.indexOf('[error]') === 0 ? 'err' : null);
+      } else {
+        appendOutput('(no output)\n', 'sys');
+      }
+
+      appendOutput('完成，总耗时 ' + ((performance.now() - t0) / 1000).toFixed(1) +
+        's（首次含 clang 资产下载/解压，后续编译秒级）\n', 'sys');
+      status.textContent = '运行中 · JIT 就绪';
+      status.className = 'ok';
     } catch (e) {
-      appendOutput('[host] ' + (e && e.message ? e.message : e) + '\n', true);
+      appendOutput('[jit] ' + ((e && e.stack) ? e.stack : String(e)) + '\n', 'err');
+      appendOutput('若为 clang 资产加载失败，可自托管 @live-codes/clang-wasm 的 dist/assets，' +
+        '再用 ?clangBase=/clang/[&clangScript=...] 指向。\n', 'sys');
+      status.textContent = 'JIT 运行失败';
+      status.className = 'err';
     } finally {
+      jitRunning = false;
       runBtn.disabled = false;
     }
   }
@@ -166,7 +466,7 @@ print("table:", t.x, t.y, t.x + t.y)
     document.getElementById('reset').addEventListener('click', () => {
       Module.ccall('flweb_reset', null, [], []);
       document.getElementById('output').textContent = '';
-      appendOutput('-- Lua state 已重置（全局变量清空）\n', false);
+      appendOutput('-- Lua state 已重置（全局变量与已注册 guest 函数清空；clang 工具链保留缓存）\n', 'sys');
     });
     document.getElementById('code').addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {

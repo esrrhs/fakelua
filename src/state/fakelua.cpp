@@ -627,12 +627,23 @@ CVar DispatchCall(State *s, void *addr, const CVar *arg_arr, int arg_count, JITT
         void *proto = (cl && cl->func_ptr) ? cl->func_ptr : addr;
         return InterpreterExecute(s, AsInterpProto(proto), arg_arr, arg_count, cl);
     }
+#if defined(__EMSCRIPTEN__)
+    // 浏览器 JIT 的代码地址是共享 indirect table 里的 wasm 实例槽位，调用链上
+    // 全是合法 wasm 帧，C++ 异常可借助 wasm 原生 EH 直接穿透（guest 为纯 C，
+    // 没有需要执行的析构）。原生 TCC 那套「setjmp 边界 + longjmp」是为没有
+    // .eh_frame 的动态代码页准备的；在 wasm 上反而会让 wasm SjLj 与 C++ EH
+    // 混用，异常对象在 __cxa_end_catch 析构时踩到损坏的堆元数据。因此 wasm
+    // 目标一律直接派发，错误以普通 C++ 异常传播到最近的宿主 catch（如 pcall）。
+    (void)effective_type;
+    return DispatchCallRaw(addr, arg_arr, arg_count, cl);
+#else
     // GCC 后端产出的动态库带 .eh_frame，C++ 异常能正常穿过它的帧；
     // 若调用方显式传 JIT_TCC 请求边界，或闭包本身来自 TCC，则保留 setjmp 边界。
     if (effective_type == JIT_GCC && type == JIT_GCC && (!cl || IsGccClosure(cl))) {
         return DispatchCallRaw(addr, arg_arr, arg_count, cl);
     }
     return RunWithJitErrorBoundary(s, [&] { return DispatchCallRaw(addr, arg_arr, arg_count, cl); });
+#endif
 }
 
 CVar DispatchCallClosure(State *state, VarClosure *cl, const CVar *args, int arg_count, JITType type) {

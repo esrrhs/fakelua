@@ -296,6 +296,10 @@ enum JITType {
     JIT_GCC,
     // 字节码解释器：将 AST 编译为寄存器字节码后解释执行，无需 C 编译器
     JIT_INTERP,
+    // 浏览器 WebAssembly 后端：生成的 C 由页面侧 clang.wasm 编译为独立 guest wasm
+    // 镜像，经 flweb_attach_jit 注册到本槽位；宿主进程内没有对应的编译器后端。
+    // 只能追加在 JIT_INTERP 之后：已生成的 guest C 与旧产物依赖 0/1/2 的编号稳定。
+    JIT_WASM,
     JIT_MAX,
 };
 
@@ -321,6 +325,8 @@ inline const char *JitTypeName(JITType t) {
             return "GCC";
         case JIT_INTERP:
             return "INTERP";
+        case JIT_WASM:
+            return "WASM";
         default:
             return "UNKNOWN";
     }

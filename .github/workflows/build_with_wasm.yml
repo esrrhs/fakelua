@@ -1,0 +1,61 @@
+name: BuildWithWASM
+
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    # Cold CPM deps + emsdk install + the full JIT matrix (clang.wasm
+    # compiles ~83 guest C TUs in-node) can approach the one-hour mark.
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/tests/package-lock.json
+
+      - name: Cache CPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/CPM
+          key: cpm-${{ runner.os }}-wasm-${{ hashFiles('**/CMakeLists.txt', 'cmake/*.cmake') }}
+          restore-keys: |
+            cpm-${{ runner.os }}-wasm-
+            cpm-${{ runner.os }}-
+
+      - name: Setup emsdk
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.5
+
+      - name: Configure
+        run: |
+          export CPM_SOURCE_CACHE=$HOME/.cache/CPM
+          emcmake cmake -S . -B build-web -DFAKELUA_BUILD_WEB=ON \
+            -DFAKELUA_BUILD_TESTS=OFF -DFAKELUA_BUILD_BENCHMARKS=OFF \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build fakelua_web
+        run: cmake --build build-web --target fakelua_web -j$(nproc)
+
+      - name: Install web test dependencies
+        working-directory: web/tests
+        run: npm ci
+
+      - name: Run web tests
+        working-directory: web/tests
+        env:
+          FAKELUA_WEB_JS: ${{ github.workspace }}/build-web/web/fakelua_web.js
+        run: npm test

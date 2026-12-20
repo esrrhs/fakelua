@@ -239,7 +239,11 @@ else ()
     if (FAKELUA_WITH_LIBEVENT)
         target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_LIBEVENT=1)
     endif ()
-    if (FAKELUA_WITH_BOOST)
+    if (FAKELUA_WITH_BOOST AND NOT EMSCRIPTEN)
+        # wasm 下不定义全局 FAKELUA_WITH_BOOST：该宏在核心里只影响 exception.cpp 切到
+        # Boost.Stacktrace 的 addr2line 后端（_Unwind_Backtrace 在 wasm EH 链接下缺失）与
+        # charconv_wrap 的实现选择；web 核心保持已验证的 execinfo/std 路径。数据格式模块
+        # （如 json）的 FAKELUA_WITH_JSON 守卫、头路径与 boost_json 依赖由下方逻辑单独传播。
         target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_BOOST=1)
     endif ()
 endif ()
@@ -757,6 +761,14 @@ if (NOT boost_ADDED)
     message(FATAL_ERROR "Failed to fetch boost")
 endif()
 set(BOOST_SOURCE_DIR "${boost_SOURCE_DIR}")
+if (EMSCRIPTEN AND TARGET boost_container)
+    # 单线程 wasm 构建不启用 -pthread，Boost.Config 因而不定义 BOOST_HAS_PTHREADS，
+    # Boost.Container 的 thread_mutex.hpp 会回退到 Windows 临界区分支（__declspec(dllimport)
+    # 声明在 em++ 下直接编译失败）。emscripten libc 在非 pthread 模式提供可用的单线程
+    # pthread_mutex/pthread_key 实现，强制走 POSIX 分支即可。PUBLIC 让链接 container 的
+    # boost_json 等目标的头文件展开保持同一选择。
+    target_compile_definitions(boost_container PUBLIC BOOST_HAS_PTHREADS=1)
+endif ()
 
 # boost 是超级构建：每个库都是一个子模块，仓库对象在但工作区没铺开的子模块目录是空的。
 # superbuild 只给「目录存在」的库加子目录，所以缺谁就报缺谁的 target，补一个又冒出
@@ -911,9 +923,15 @@ else ()
         set(TARGET_LIB ${TARGET_LIB} Threads::Threads)
     endif ()
     if (FAKELUA_WITH_BOOST)
-        # charconv/system/stacktrace 给核心的 fallback 路径（无 Boost 时改走 std 实现）；
-        # filesystem/nowide 只剩 process 在用。
-        set(TARGET_LIB ${TARGET_LIB} boost_charconv boost_system Boost::stacktrace Boost::nowide)
+        if (EMSCRIPTEN)
+            # wasm 异常模型下 addr2line 后端的 _Unwind_Backtrace 无法链接，Nowide 又只有
+            # Windows 分支在用；只保留数据格式模块实际需要的 Boost 库。
+            set(TARGET_LIB ${TARGET_LIB} boost_charconv boost_system)
+        else ()
+            # charconv/system/stacktrace 给核心的 fallback 路径（无 Boost 时改走 std 实现）；
+            # filesystem/nowide 只剩 process 在用。
+            set(TARGET_LIB ${TARGET_LIB} boost_charconv boost_system Boost::stacktrace Boost::nowide)
+        endif ()
         if (FAKELUA_WITH_JSON)
             set(TARGET_LIB ${TARGET_LIB} boost_json)
         endif ()
