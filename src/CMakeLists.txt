@@ -123,11 +123,22 @@ include_directories(./)
 include_directories(../include)
 include_directories(./platform)
 include_directories(${CMAKE_SOURCE_DIR}/libs)
+
+if (EMSCRIPTEN)
+    # The browser build is interpreter-only: drop the TCC/GCC native-JIT
+    # translation units. They include <libtcc.h>/dlfcn and emit/load host
+    # machine code, none of which exists in the wasm sandbox. The bytecode
+    # interpreter (src/interp) and jit/vm.cpp stay in the list.
+    list(FILTER FAKELUA_SRC_LIST EXCLUDE REGEX
+        "(^|/)(tcc_jit|tcc_handle|tcc_va_arg|gcc_jit|gcc_handle|gcc_cache)\\.cpp$")
+endif ()
+
 ProcessorCount(FAKELUA_TINYCC_BUILD_JOBS)
 if (NOT FAKELUA_TINYCC_BUILD_JOBS GREATER 0)
     set(FAKELUA_TINYCC_BUILD_JOBS 1)
 endif ()
 
+if (NOT EMSCRIPTEN)
 set(FAKELUA_TINYCC_GIT_URL "https://github.com/TinyCC/tinycc.git" CACHE STRING "TinyCC git repository URL")
 # Pin the previously floating "mob" tip. A caller can still override the tag;
 # an old cache that still says "mob" is moved onto this commit.
@@ -153,6 +164,7 @@ set(TINYCC_BUILD_DIR "${CMAKE_BINARY_DIR}/third_party/tinycc_build")
 # system headers when added as SYSTEM include). So we copy libtcc.h to its own dir.
 set(TINYCC_LIBTCC_INCLUDE_DIR "${CMAKE_BINARY_DIR}/third_party/tinycc_include")
 include_directories(${TINYCC_LIBTCC_INCLUDE_DIR})
+endif () # NOT EMSCRIPTEN
 
 # SQLite3 amalgamation via CPM — compiled directly into fakelua (not a separate static lib)
 # to avoid CRT mismatch issues on Windows/MSYS2.
@@ -197,6 +209,22 @@ if (FAKELUA_BUILD_SHARED)
 else ()
     add_library(fakelua STATIC ${FAKELUA_SRC_LIST})
 endif ()
+if (EMSCRIPTEN)
+    # Use the native WebAssembly Exception Handling + SjLj proposal for the
+    # whole core. The JIT error boundary is built on setjmp/longjmp, and C++
+    # throws from CompileString/Call must be catchable by the web entry point.
+    # The legacy Emscripten JS exception ABI stubs __Unwind_RaiseException to
+    # abort() in optimized builds unless catching is re-enabled, so standard
+    # try/catch silently died with "Aborted(undefined)". -fwasm-exceptions
+    # gives both working C++ exceptions and wasm-native setjmp/longjmp in one
+    # consistent ABI (modern Chromium/Firefox/Safari support it).
+    target_compile_options(fakelua PUBLIC "-fwasm-exceptions")
+    target_link_options(fakelua PUBLIC "-fwasm-exceptions")
+    # The project default adds -g3 globally; DWARF inside the wasm produces
+    # 40MB+ bundles and disables full binaryen optimization. Strip it from
+    # release web builds (browser stack traces still show function names).
+    target_compile_options(fakelua PRIVATE "$<$<CONFIG:Release>:-g0>")
+endif ()
 target_include_directories(fakelua PRIVATE ${CMAKE_BINARY_DIR}/libs/generated_ext)
 # 模块开关同步为源码守卫：注册处用 #ifdef FAKELUA_WITH_<X>。
 # 动态模式下核心不定义外部模块宏（State 构造走加载器），插件目标各自定义。
@@ -239,6 +267,11 @@ if (FAKELUA_NATIVE_OBJECT_DEBUG_HASH)
     target_compile_definitions(fakelua PRIVATE FAKELUA_NATIVE_OBJECT_DEBUG_HASH=1)
 endif ()
 
+if (EMSCRIPTEN)
+    # No host Threads/dl/TinyCC linkage on wasm: the interpreter-only core
+    # uses neither dlopen nor the native JIT archives.
+    set(TARGET_LIB "")
+else ()
 find_package(Threads REQUIRED)
 
 if (WIN32)
@@ -316,6 +349,7 @@ set_target_properties(tinycc_embedded PROPERTIES IMPORTED_LOCATION ${TINYCC_STAT
 add_dependencies(tinycc_embedded tinycc_external)
 add_dependencies(fakelua tinycc_external)
 set(TARGET_LIB ${TARGET_LIB} tinycc_embedded)
+endif () # EMSCRIPTEN / native dependency block
 
 if (USE_COV)
     set(TARGET_LIB ${TARGET_LIB} gcov)
@@ -871,7 +905,11 @@ else ()
     if (FAKELUA_WITH_OPENSSL)
         set(TARGET_LIB ${TARGET_LIB} OpenSSL::SSL OpenSSL::Crypto)
     endif ()
-    set(TARGET_LIB ${TARGET_LIB} Threads::Threads)
+    if (NOT EMSCRIPTEN)
+        # Emscripten provides its own single-threaded runtime; the
+        # Threads::Threads imported target does not exist there.
+        set(TARGET_LIB ${TARGET_LIB} Threads::Threads)
+    endif ()
     if (FAKELUA_WITH_BOOST)
         # charconv/system/stacktrace 给核心的 fallback 路径（无 Boost 时改走 std 实现）；
         # filesystem/nowide 只剩 process 在用。
@@ -1089,6 +1127,7 @@ set_target_properties(fakelua PROPERTIES
     INSTALL_NAME_DIR "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}"
 )
 
+if (NOT EMSCRIPTEN)
 install(TARGETS fakelua
     EXPORT fakeluaTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -1096,5 +1135,6 @@ install(TARGETS fakelua
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
+endif ()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/JitCacheIdentity.cmake)

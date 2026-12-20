@@ -85,6 +85,26 @@ option(FAKELUA_BUILD_TESTS "Build unit tests" ON)
 option(FAKELUA_BUILD_BENCHMARKS "Build benchmarks" ON)
 option(FAKELUA_BUILD_SHARED "Build libfakelua as a shared library (OFF = static .a)" ON)
 
+# ── Emscripten / WebAssembly build ──────────────────────────────────────
+# The browser target runs the bytecode interpreter (JIT_INTERP) only. The
+# TCC/GCC JIT backends emit/load native machine code (.so/.dylib, dlopen,
+# fork+exec), which is impossible inside the wasm sandbox, and every optional
+# native module pulls host-only dependencies (OpenSSL/libevent/Boost/
+# MariaDB/...). Force a static, interpreter-only core before any option()
+# declaration so the cache defaults are overridden cleanly.
+option(FAKELUA_BUILD_WEB "Build the Emscripten/WebAssembly browser runner" OFF)
+if (EMSCRIPTEN)
+    set(FAKELUA_BUILD_TESTS OFF CACHE BOOL "Build unit tests" FORCE)
+    set(FAKELUA_BUILD_BENCHMARKS OFF CACHE BOOL "Build benchmarks" FORCE)
+    set(FAKELUA_BUILD_SHARED OFF CACHE BOOL "Build libfakelua as a shared library (OFF = static .a)" FORCE)
+    set(FAKELUA_DYNAMIC_EXTERNAL_MODULES OFF CACHE BOOL "外部原生模块动态库" FORCE)
+    foreach (_fl_web_mod IN ITEMS
+            NET HTTP URL TIMER EVENT MYSQL REDIS CRYPTO COMPRESS JSON SERIALIZE
+            PROTOBUF CONTAINER YAML XML TOML INI CSV SQLITE PROCESS LOG RANDOM)
+        set(FAKELUA_WITH_${_fl_web_mod} OFF CACHE BOOL "native ${_fl_web_mod} 模块" FORCE)
+    endforeach ()
+endif ()
+
 # 静态库被可执行文件链接时必须整包拉入：运行时 JIT 生成的 .so 会回调 libfakelua
 # 内部符号（FL_* 宏展开的 State 方法），这些符号宿主未必直接引用，普通归档链接
 # 会把对应目标文件丢弃，dlopen 时报 undefined symbol。共享库形态直接链即可。
@@ -102,7 +122,13 @@ endfunction ()
 
 add_subdirectory(src)
 add_subdirectory(libs)
-add_subdirectory(cmd)
+if (NOT EMSCRIPTEN)
+    add_subdirectory(cmd)
+endif ()
+
+if (EMSCRIPTEN AND FAKELUA_BUILD_WEB)
+    add_subdirectory(web)
+endif ()
 
 enable_testing()
 if (FAKELUA_BUILD_TESTS)
@@ -118,6 +144,8 @@ if (BUILD_FUZZ)
 endif ()
 
 # ── Installation & CMake Package Export ──
+# The Emscripten build produces a browser bundle, not a host package.
+if (NOT EMSCRIPTEN)
 # 库、头文件与包文件都留在默认 component；flua 单独是 cli component 且标了 OPTIONAL
 # （见 cmd/CMakeLists.txt），所以「只构建库」之后执行安装不会因为缺可执行文件而失败。
 install(FILES include/fakelua.h
@@ -163,4 +191,5 @@ configure_file(
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/fakelua.pc"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
 )
+endif ()
 

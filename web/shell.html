@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FakeLua · WebAssembly</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; padding: 22px 18px 30px;
+    background: radial-gradient(1100px 650px at 50% -10%, #1d2140 0, #0c0f1e 55%, #070812 100%);
+    color: #e7e9f7;
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+  }
+  header { width: 100%; max-width: 1080px; display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .5px; }
+  .tag { font-size: 12px; color: #c3a6ff; border: 1px solid rgba(195,166,255,.38); padding: 1px 9px; border-radius: 999px; }
+  .spacer { flex: 1; }
+  #status { font-size: 12px; color: #9aa3c7; min-height: 18px; }
+  #status.ok { color: #7ee0b0; }
+  #status.err { color: #ff9a9a; }
+  main { width: 100%; max-width: 1080px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .panel { background: rgba(15, 19, 38, .82); border: 1px solid rgba(150, 160, 220, .16); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; min-height: 420px; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+  .panel-bar { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid rgba(150,160,220,.13); background: rgba(255,255,255,.02); }
+  .panel-bar .name { font-size: 12px; color: #9aa3c7; letter-spacing: .4px; text-transform: uppercase; }
+  button {
+    font: inherit; font-size: 13px; color: #ecebff; cursor: pointer;
+    background: linear-gradient(180deg, #6d5df0, #5746d8); border: 1px solid rgba(255,255,255,.14);
+    padding: 6px 16px; border-radius: 9px; transition: filter .15s, transform .05s;
+  }
+  button:hover:not(:disabled) { filter: brightness(1.12); }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button.ghost { background: rgba(255,255,255,.06); }
+  button:disabled { opacity: .45; cursor: wait; }
+  .hint { font-size: 11px; color: #6f789c; margin-left: auto; }
+  textarea {
+    flex: 1; width: 100%; resize: vertical; min-height: 380px; border: 0; outline: 0;
+    background: transparent; color: #d9defc; padding: 14px;
+    font: 12.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    tab-size: 2;
+  }
+  #output {
+    flex: 1; margin: 0; padding: 14px; overflow: auto; min-height: 380px;
+    font: 12.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: #b9f0d6; white-space: pre-wrap; word-break: break-word;
+  }
+  #output .err { color: #ff9a9a; }
+  #output .sys { color: #8f98c4; }
+  footer { width: 100%; max-width: 1080px; margin-top: 12px; color: #6f789c; font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  code { color: #c3a6ff; }
+  #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 14px; background: #070812; color: #9aa3c7; font-size: 14px; z-index: 10; transition: opacity .3s; }
+  .spinner { width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(195,166,255,.18); border-top-color: #c3a6ff; animation: spin .9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div id="loading"><div class="spinner"></div><div id="loading-text">正在编译/加载 fakelua.wasm…</div></div>
+
+<header>
+  <h1>FakeLua engine</h1>
+  <span class="tag">WebAssembly · JIT_INTERP 字节码解释器</span>
+  <span class="spacer"></span>
+  <span id="status">正在加载 wasm…</span>
+</header>
+
+<main>
+  <section class="panel">
+    <div class="panel-bar">
+      <span class="name">Lua 源码</span>
+      <span class="hint"><code>Ctrl/⌘ + Enter</code> 运行</span>
+    </div>
+    <textarea id="code" spellcheck="false" autocomplete="off">-- FakeLua 在浏览器里运行（纯字节码解释器后端）
+local function fib(n)
+  if n < 2 then return n end
+  return fib(n - 1) + fib(n - 2)
+end
+
+print("hello from FakeLua wasm")
+print("fib(15) =", fib(15))
+
+local langs = { "lua", "c++", "wasm" }
+for i, v in ipairs(langs) do
+  print("lang", i, v)
+end
+
+local sum = 0
+for i = 1, 100 do sum = sum + i end
+print("sum 1..100 =", sum)
+
+local t = { x = 10, y = 20 }
+print("table:", t.x, t.y, t.x + t.y)
+</textarea>
+  </section>
+
+  <section class="panel">
+    <div class="panel-bar">
+      <span class="name">输出</span>
+      <button id="run" disabled>运行</button>
+      <button id="reset" class="ghost" disabled>重置状态</button>
+    </div>
+    <pre id="output"><span class="sys">-- 点击「运行」执行左侧 Lua…</span></pre>
+  </section>
+</main>
+
+<footer>
+  <span>所有执行均在浏览器本地 wasm 中完成，<code>print</code> 输出捕获到右侧。变量需先 <code>local</code> 声明（无隐式全局）；顶层 <code>function f()</code> 注册为持久全局函数，其余命令式语句会自动包入执行函数。</span>
+  <span id="build-info">fakelua · 无 TCC/GCC JIT、无外部原生模块</span>
+</footer>
+
+<script>
+  // 必须是 var：Emscripten glue 首行是 `var Module = typeof Module !== ...`，
+  // 顶层 const Module 会造成重复声明 SyntaxError。模板 script 标记在本文件
+  // 末尾由 Emscripten 注入，切勿在注释里书写该标记，否则会被模板替换。
+  var Module = {
+    // Lua 的 print 由原生回调直接捕获进右侧输出面板，并不走 stdio；
+    // 这里收到的只是引擎自身的诊断日志（探测性直编会产生预期内的语义
+    // 错误）。默认不污染控制台；需要排查时在 DevTools 执行
+    // window.FAKELUA_WEB_DEBUG = true 后刷新即可恢复日志。
+    print: (...a) => { if (window.FAKELUA_WEB_DEBUG) console.log('[fakelua]', ...a); },
+    printErr: (...a) => { if (window.FAKELUA_WEB_DEBUG) console.warn('[fakelua]', ...a); },
+    onRuntimeInitialized: () => {
+      const loading = document.getElementById('loading');
+      loading.style.opacity = '0';
+      setTimeout(() => { loading.style.display = 'none'; }, 320);
+      const status = document.getElementById('status');
+      status.textContent = '运行中 · wasm 已就绪';
+      status.className = 'ok';
+      document.getElementById('run').disabled = false;
+      document.getElementById('reset').disabled = false;
+    }
+  };
+
+  function appendOutput(text, isError) {
+    const out = document.getElementById('output');
+    const span = document.createElement('span');
+    if (isError) span.className = 'err';
+    span.textContent = text;
+    out.appendChild(span);
+    out.scrollTop = out.scrollHeight;
+  }
+
+  function runCode() {
+    const code = document.getElementById('code').value;
+    const runBtn = document.getElementById('run');
+    runBtn.disabled = true;
+    try {
+      const result = Module.ccall('flweb_eval', 'string', ['string'], [code]);
+      // 每次调用返回本次捕获的 print 输出；空串表示脚本没有输出。
+      if (result && result.length) {
+        appendOutput(result, result.indexOf('[error]') === 0);
+      } else {
+        appendOutput('(no output)\n', false);
+      }
+    } catch (e) {
+      appendOutput('[host] ' + (e && e.message ? e.message : e) + '\n', true);
+    } finally {
+      runBtn.disabled = false;
+    }
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('run').addEventListener('click', runCode);
+    document.getElementById('reset').addEventListener('click', () => {
+      Module.ccall('flweb_reset', null, [], []);
+      document.getElementById('output').textContent = '';
+      appendOutput('-- Lua state 已重置（全局变量清空）\n', false);
+    });
+    document.getElementById('code').addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        if (!document.getElementById('run').disabled) runCode();
+      }
+    });
+  });
+
+  window.addEventListener('error', (e) => {
+    const lt = document.getElementById('loading-text');
+    if (lt) lt.textContent = '运行出错：' + (e.message || e.type);
+    const status = document.getElementById('status');
+    status.textContent = '加载失败';
+    status.className = 'err';
+  });
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>

@@ -11,6 +11,13 @@
 #if defined(_WIN32)
 #define FAKELUA_SETJMP(buf) setjmp(buf)
 #define FAKELUA_LONGJMP(buf, val) longjmp(buf, val)
+#elif defined(__EMSCRIPTEN__)
+// Emscripten's SjLj transform recognises the standard setjmp/longjmp calls
+// (under -fwasm-exceptions they lower to wasm-native SjLj); the underscored
+// non-signal-mask variants are not specially lowered there. The wasm target
+// is single-threaded with no signal masks, so plain setjmp is equivalent.
+#define FAKELUA_SETJMP(buf) setjmp(buf)
+#define FAKELUA_LONGJMP(buf, val) longjmp(buf, val)
 #else
 #define FAKELUA_SETJMP(buf) _setjmp(buf)
 #define FAKELUA_LONGJMP(buf, val) _longjmp(buf, val)

@@ -6,9 +6,13 @@
 #include "interp/opcode.h"
 #include "interp/runtime.h"
 #include "jit/code_binding.h"
+#if !defined(__EMSCRIPTEN__)
+// TCC/GCC native JIT handles and <libtcc.h> are unavailable in the wasm
+// build; LoadTcc/LoadGcc become explicit runtime errors below.
 #include "jit/gcc_handle.h"
 #include "jit/tcc_handle.h"
 #include <libtcc.h>
+#endif
 #include "jit/vm.h"
 #include "native/native_common.h"
 #include "native/table/native_table.h"
@@ -179,6 +183,18 @@ public:
         victim.reset();
     }
 
+#if defined(__EMSCRIPTEN__)
+    // The wasm sandbox cannot allocate executable memory, dlopen host
+    // modules or fork+exec a C compiler. The web runner uses JIT_INTERP;
+    // these self-host runtime entry points fail with a clear diagnostic.
+    void LoadTcc(int64_t /*vm_id*/, const std::string & /*c_code*/, const std::string &file_name, bool /*debug_mode*/) {
+        ThrowFakeluaException(std::format("flua_rt.load_tcc is not supported on WebAssembly ({})", file_name));
+    }
+
+    void LoadGcc(int64_t /*vm_id*/, const std::string & /*c_code*/, const std::string &file_name, bool /*debug_mode*/) {
+        ThrowFakeluaException(std::format("flua_rt.load_gcc is not supported on WebAssembly ({})", file_name));
+    }
+#else
     void LoadTcc(int64_t vm_id, const std::string &c_code, const std::string &file_name, bool debug_mode) {
         ChildVm *vm = RequireVm(vm_id);
         State *child = vm->GetState();
@@ -328,6 +344,7 @@ public:
             inter::DispatchCall(child, const_cast<void *>(init_addr), nullptr, 0, JIT_GCC);
         }
     }
+#endif // !__EMSCRIPTEN__
 
     void LoadBytecode(int64_t vm_id, std::string_view blob, const std::string &file_name) {
         ChildVm *vm = RequireVm(vm_id);

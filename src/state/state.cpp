@@ -2,7 +2,9 @@
 #include <algorithm>
 #include <cstring>
 #include "fakelua.h"
+#if !defined(__EMSCRIPTEN__)
 #include "jit/tcc_jit.h"
+#endif
 #include "state/external_modules.h"
 #if defined(FAKELUA_WITH_COMPRESS) && !defined(FAKELUA_DYNAMIC_EXTERNAL_MODULES)
 #include "compress/native_compress.h"
@@ -85,7 +87,9 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#if !defined(__EMSCRIPTEN__)
 #include <execinfo.h>
+#endif
 #endif
 
 namespace fakelua {
@@ -212,6 +216,10 @@ void State::CollectMergedLuaFrames(std::vector<MergedLuaFrame> &out, int &omitte
                 c_frames.push_back(&it->second);
             }
         }
+#elif defined(__EMSCRIPTEN__)
+        // No execinfo backtrace / dladdr in the wasm sandbox; native JIT
+        // frames do not exist on the interpreter-only build either, so the
+        // merged C-frame list simply stays empty.
 #elif !defined(_WIN32)
         const int n = backtrace(pcs, kMaxCFrames);
         c_frames.reserve(static_cast<size_t>(std::max(n, 0)));
