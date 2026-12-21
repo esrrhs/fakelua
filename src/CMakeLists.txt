@@ -123,11 +123,22 @@ include_directories(./)
 include_directories(../include)
 include_directories(./platform)
 include_directories(${CMAKE_SOURCE_DIR}/libs)
+
+if (EMSCRIPTEN)
+    # The browser build is interpreter-only: drop the TCC/GCC native-JIT
+    # translation units. They include <libtcc.h>/dlfcn and emit/load host
+    # machine code, none of which exists in the wasm sandbox. The bytecode
+    # interpreter (src/interp) and jit/vm.cpp stay in the list.
+    list(FILTER FAKELUA_SRC_LIST EXCLUDE REGEX
+        "(^|/)(tcc_jit|tcc_handle|tcc_va_arg|gcc_jit|gcc_handle|gcc_cache)\\.cpp$")
+endif ()
+
 ProcessorCount(FAKELUA_TINYCC_BUILD_JOBS)
 if (NOT FAKELUA_TINYCC_BUILD_JOBS GREATER 0)
     set(FAKELUA_TINYCC_BUILD_JOBS 1)
 endif ()
 
+if (NOT EMSCRIPTEN)
 set(FAKELUA_TINYCC_GIT_URL "https://github.com/TinyCC/tinycc.git" CACHE STRING "TinyCC git repository URL")
 # Pin the previously floating "mob" tip. A caller can still override the tag;
 # an old cache that still says "mob" is moved onto this commit.
@@ -153,6 +164,7 @@ set(TINYCC_BUILD_DIR "${CMAKE_BINARY_DIR}/third_party/tinycc_build")
 # system headers when added as SYSTEM include). So we copy libtcc.h to its own dir.
 set(TINYCC_LIBTCC_INCLUDE_DIR "${CMAKE_BINARY_DIR}/third_party/tinycc_include")
 include_directories(${TINYCC_LIBTCC_INCLUDE_DIR})
+endif () # NOT EMSCRIPTEN
 
 # SQLite3 amalgamation via CPM — compiled directly into fakelua (not a separate static lib)
 # to avoid CRT mismatch issues on Windows/MSYS2.
@@ -197,6 +209,22 @@ if (FAKELUA_BUILD_SHARED)
 else ()
     add_library(fakelua STATIC ${FAKELUA_SRC_LIST})
 endif ()
+if (EMSCRIPTEN)
+    # Use the native WebAssembly Exception Handling + SjLj proposal for the
+    # whole core. The JIT error boundary is built on setjmp/longjmp, and C++
+    # throws from CompileString/Call must be catchable by the web entry point.
+    # The legacy Emscripten JS exception ABI stubs __Unwind_RaiseException to
+    # abort() in optimized builds unless catching is re-enabled, so standard
+    # try/catch silently died with "Aborted(undefined)". -fwasm-exceptions
+    # gives both working C++ exceptions and wasm-native setjmp/longjmp in one
+    # consistent ABI (modern Chromium/Firefox/Safari support it).
+    target_compile_options(fakelua PUBLIC "-fwasm-exceptions")
+    target_link_options(fakelua PUBLIC "-fwasm-exceptions")
+    # The project default adds -g3 globally; DWARF inside the wasm produces
+    # 40MB+ bundles and disables full binaryen optimization. Strip it from
+    # release web builds (browser stack traces still show function names).
+    target_compile_options(fakelua PRIVATE "$<$<CONFIG:Release>:-g0>")
+endif ()
 target_include_directories(fakelua PRIVATE ${CMAKE_BINARY_DIR}/libs/generated_ext)
 # 模块开关同步为源码守卫：注册处用 #ifdef FAKELUA_WITH_<X>。
 # 动态模式下核心不定义外部模块宏（State 构造走加载器），插件目标各自定义。
@@ -211,7 +239,11 @@ else ()
     if (FAKELUA_WITH_LIBEVENT)
         target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_LIBEVENT=1)
     endif ()
-    if (FAKELUA_WITH_BOOST)
+    if (FAKELUA_WITH_BOOST AND NOT EMSCRIPTEN)
+        # wasm 下不定义全局 FAKELUA_WITH_BOOST：该宏在核心里只影响 exception.cpp 切到
+        # Boost.Stacktrace 的 addr2line 后端（_Unwind_Backtrace 在 wasm EH 链接下缺失）与
+        # charconv_wrap 的实现选择；web 核心保持已验证的 execinfo/std 路径。数据格式模块
+        # （如 json）的 FAKELUA_WITH_JSON 守卫、头路径与 boost_json 依赖由下方逻辑单独传播。
         target_compile_definitions(fakelua PRIVATE FAKELUA_WITH_BOOST=1)
     endif ()
 endif ()
@@ -239,6 +271,11 @@ if (FAKELUA_NATIVE_OBJECT_DEBUG_HASH)
     target_compile_definitions(fakelua PRIVATE FAKELUA_NATIVE_OBJECT_DEBUG_HASH=1)
 endif ()
 
+if (EMSCRIPTEN)
+    # No host Threads/dl/TinyCC linkage on wasm: the interpreter-only core
+    # uses neither dlopen nor the native JIT archives.
+    set(TARGET_LIB "")
+else ()
 find_package(Threads REQUIRED)
 
 if (WIN32)
@@ -322,6 +359,7 @@ set_target_properties(tinycc_embedded PROPERTIES IMPORTED_LOCATION ${TINYCC_STAT
 add_dependencies(tinycc_embedded tinycc_external)
 add_dependencies(fakelua tinycc_external)
 set(TARGET_LIB ${TARGET_LIB} tinycc_embedded)
+endif () # EMSCRIPTEN / native dependency block
 
 if (USE_COV)
     set(TARGET_LIB ${TARGET_LIB} gcov)
@@ -729,6 +767,14 @@ if (NOT boost_ADDED)
     message(FATAL_ERROR "Failed to fetch boost")
 endif()
 set(BOOST_SOURCE_DIR "${boost_SOURCE_DIR}")
+if (EMSCRIPTEN AND TARGET boost_container)
+    # 单线程 wasm 构建不启用 -pthread，Boost.Config 因而不定义 BOOST_HAS_PTHREADS，
+    # Boost.Container 的 thread_mutex.hpp 会回退到 Windows 临界区分支（__declspec(dllimport)
+    # 声明在 em++ 下直接编译失败）。emscripten libc 在非 pthread 模式提供可用的单线程
+    # pthread_mutex/pthread_key 实现，强制走 POSIX 分支即可。PUBLIC 让链接 container 的
+    # boost_json 等目标的头文件展开保持同一选择。
+    target_compile_definitions(boost_container PUBLIC BOOST_HAS_PTHREADS=1)
+endif ()
 
 # boost 是超级构建：每个库都是一个子模块，仓库对象在但工作区没铺开的子模块目录是空的。
 # superbuild 只给「目录存在」的库加子目录，所以缺谁就报缺谁的 target，补一个又冒出
@@ -877,11 +923,21 @@ else ()
     if (FAKELUA_WITH_OPENSSL)
         set(TARGET_LIB ${TARGET_LIB} OpenSSL::SSL OpenSSL::Crypto)
     endif ()
-    set(TARGET_LIB ${TARGET_LIB} Threads::Threads)
+    if (NOT EMSCRIPTEN)
+        # Emscripten provides its own single-threaded runtime; the
+        # Threads::Threads imported target does not exist there.
+        set(TARGET_LIB ${TARGET_LIB} Threads::Threads)
+    endif ()
     if (FAKELUA_WITH_BOOST)
-        # charconv/system/stacktrace 给核心的 fallback 路径（无 Boost 时改走 std 实现）；
-        # filesystem/nowide 只剩 process 在用。
-        set(TARGET_LIB ${TARGET_LIB} boost_charconv boost_system Boost::stacktrace Boost::nowide)
+        if (EMSCRIPTEN)
+            # wasm 异常模型下 addr2line 后端的 _Unwind_Backtrace 无法链接，Nowide 又只有
+            # Windows 分支在用；只保留数据格式模块实际需要的 Boost 库。
+            set(TARGET_LIB ${TARGET_LIB} boost_charconv boost_system)
+        else ()
+            # charconv/system/stacktrace 给核心的 fallback 路径（无 Boost 时改走 std 实现）；
+            # filesystem/nowide 只剩 process 在用。
+            set(TARGET_LIB ${TARGET_LIB} boost_charconv boost_system Boost::stacktrace Boost::nowide)
+        endif ()
         if (FAKELUA_WITH_JSON)
             set(TARGET_LIB ${TARGET_LIB} boost_json)
         endif ()
@@ -1095,6 +1151,7 @@ set_target_properties(fakelua PROPERTIES
     INSTALL_NAME_DIR "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}"
 )
 
+if (NOT EMSCRIPTEN)
 install(TARGETS fakelua
     EXPORT fakeluaTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -1102,5 +1159,6 @@ install(TARGETS fakelua
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
+endif ()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/JitCacheIdentity.cmake)

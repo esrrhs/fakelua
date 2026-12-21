@@ -21,6 +21,10 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__EMSCRIPTEN__)
+// No dlopen/dladdr based external native modules in the browser sandbox;
+// only access() for path checks is still used below.
+#include <unistd.h>
 #else
 #include <dlfcn.h>
 #include <limits.h>
@@ -57,6 +61,10 @@ LibraryHandle OpenLibrary(const std::string &path, std::string &error) {
         return nullptr;
     }
     return static_cast<LibraryHandle>(h);
+#elif defined(__EMSCRIPTEN__)
+    (void) path;
+    error = "dynamic native modules are not supported on WebAssembly";
+    return nullptr;
 #else
     dlerror();
     void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
@@ -72,6 +80,10 @@ LibraryHandle OpenLibrary(const std::string &path, std::string &error) {
 ModuleEntryFn LookupEntry(LibraryHandle handle, const char *symbol) {
 #if defined(_WIN32)
     return reinterpret_cast<ModuleEntryFn>(GetProcAddress(static_cast<HMODULE>(handle), symbol));
+#elif defined(__EMSCRIPTEN__)
+    (void) handle;
+    (void) symbol;
+    return nullptr;
 #else
     return reinterpret_cast<ModuleEntryFn>(dlsym(handle, symbol));
 #endif
@@ -85,6 +97,8 @@ std::string ExeDirectory() {
     std::string path(buf, n);
     const size_t pos = path.find_last_of("\\/");
     return pos == std::string::npos ? std::string() : path.substr(0, pos);
+#elif defined(__EMSCRIPTEN__)
+    return {};
 #else
     Dl_info info{};
     if (dladdr(reinterpret_cast<void *>(&LoadExternalModules), &info) && info.dli_fname) {

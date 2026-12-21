@@ -296,10 +296,15 @@ enum JITType {
     JIT_GCC,
     // 字节码解释器：将 AST 编译为寄存器字节码后解释执行，无需 C 编译器
     JIT_INTERP,
+    // 浏览器 WebAssembly 后端：生成的 C 由页面侧 clang.wasm 编译为独立 guest wasm
+    // 镜像，经 flweb_attach_jit 注册到本槽位；宿主进程内没有对应的编译器后端。
+    // 只能追加在 JIT_INTERP 之后：已生成的 guest C 与旧产物依赖 0/1/2 的编号稳定。
+    JIT_WASM,
     JIT_MAX,
 };
 
-// 遍历已注册的执行后端。新增后端只要插在 JIT_MAX 之前，for (AllJitTypes()) 会自动覆盖。
+// 遍历宿主机内可用的执行后端（跳过仅浏览器侧存在的 JIT_WASM）。新增宿主后端只要插在
+// JIT_MAX 之前，for (AllJitTypes()) 会自动覆盖。
 struct JitTypeSpan {
     JITType data[JIT_MAX]{};
     int size = 0;
@@ -321,6 +326,8 @@ inline const char *JitTypeName(JITType t) {
             return "GCC";
         case JIT_INTERP:
             return "INTERP";
+        case JIT_WASM:
+            return "WASM";
         default:
             return "UNKNOWN";
     }
@@ -336,11 +343,21 @@ inline bool JitEmitsCCode(JITType t) noexcept {
     return t == JIT_TCC || t == JIT_GCC;
 }
 
+// 宿主机内带编译器的后端。JIT_WASM 的 guest C 由页面侧 clang.wasm 在宿主之外编译后
+// 经 flweb_attach_jit 注册，宿主没有产出它的编译器；遍历宿主后端时跳过它，否则测试
+// 会在宿主上调用不存在的 WASM 地址。
+inline bool JitHostBackend(JITType t) noexcept {
+    return t != JIT_WASM;
+}
+
 inline JitTypeSpan AllJitTypes() {
     JitTypeSpan span;
-    span.size = JIT_MAX;
     for (int i = 0; i < JIT_MAX; ++i) {
-        span.data[i] = static_cast<JITType>(i);
+        const auto t = static_cast<JITType>(i);
+        if (!JitHostBackend(t)) {
+            continue;
+        }
+        span.data[span.size++] = t;
     }
     return span;
 }
@@ -349,7 +366,7 @@ inline JitTypeSpan ExceptionJitTypes() {
     JitTypeSpan span;
     for (int i = 0; i < JIT_MAX; ++i) {
         const auto t = static_cast<JITType>(i);
-        if (JitSupportsCppExceptions(t)) {
+        if (JitSupportsCppExceptions(t) && JitHostBackend(t)) {
             span.data[span.size++] = t;
         }
     }

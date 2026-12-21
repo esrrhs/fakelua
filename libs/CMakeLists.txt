@@ -2,7 +2,9 @@
 # 源码清单、三方依赖和模块开关由 src/CMakeLists.txt 收集后交给父作用域。
 cmake_minimum_required(VERSION 3.5 FATAL_ERROR)
 enable_language(C)
-find_package(Threads REQUIRED)
+if (NOT EMSCRIPTEN)
+    find_package(Threads REQUIRED)
+endif ()
 
 # OpenSSL / MariaDB / libevent 的传递依赖里是系统非 PIC 的 libz.a，链进 .so 会失败。
 # FindOpenSSL / libevent 常把绝对路径或 ZLIB::ZLIB / -lz 挂到 INTERFACE_LINK_LIBRARIES。

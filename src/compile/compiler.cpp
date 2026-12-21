@@ -6,8 +6,12 @@
 #include "compile/semantic_analysis.h"
 #include "compile/type_inferencer.h"
 #include "interp/codegen.h"
+#if !defined(__EMSCRIPTEN__)
+// Native JIT backends (TCC/GCC) emit and load host machine code; they cannot
+// be built or run in the wasm sandbox. The web build uses JIT_INTERP only.
 #include "jit/gcc_jit.h"
 #include "jit/tcc_jit.h"
+#endif
 #include "native/runtime/native_runtime.h"
 #include "state/state.h"
 #include "util/file_util.h"
@@ -90,12 +94,16 @@ ParseResult Compiler::CompileViaSelfhost(const std::string &compiler_path, const
     gr.use_aot_manifest = true;
 
     if (need_c_jit && !cfg.disable_jit[JIT_TCC]) {
+#if !defined(__EMSCRIPTEN__)
         TccJitter jitter(s_);
         jitter.Compile(pr, gr, cfg);
+#endif
     }
     if (need_c_jit && !cfg.disable_jit[JIT_GCC]) {
+#if !defined(__EMSCRIPTEN__)
         GccJitter jitter(s_);
         jitter.Compile(pr, gr, cfg);
+#endif
     }
     if (want_interp) {
         runtime::LoadBytecodeIntoState(s_, out.bc_blob, pr.file_name);
@@ -182,12 +190,16 @@ ParseResult Compiler::Compile(MyFlexer &f, const CompileConfig &cfg) {
     // 7. JIT 编译（TCC/GCC）——保持原有「先 C 后端注册」顺序
     LOG_DEBUG(s_, "engine", "step 7: JIT compilation (TCC={}, GCC={})", !cfg.disable_jit[JIT_TCC], !cfg.disable_jit[JIT_GCC]);
     if (need_c && !cfg.disable_jit[JIT_TCC]) {
+#if !defined(__EMSCRIPTEN__)
         TccJitter jitter(s_);
         jitter.Compile(pr, gr, cfg);
+#endif
     }
     if (need_c && !cfg.disable_jit[JIT_GCC]) {
+#if !defined(__EMSCRIPTEN__)
         GccJitter jitter(s_);
         jitter.Compile(pr, gr, cfg);
+#endif
     }
 
     // 8. INTERP 字节码 + 注册 + init（在 C JIT 之后，避免改变 init 可见顺序）
