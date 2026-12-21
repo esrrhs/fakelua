@@ -228,6 +228,9 @@ const char *flweb_eval(const char *source) {
     if (TryCompile(s, source, error)) {
         return g_output.c_str();
     }
+    // Keep the diagnostic of the user's original source: the wrapped retries
+    // below shift line numbers and may replace it with secondary errors.
+    const std::string verbatim_error = error;
 
     // 2) Imperative/mixed snippet: IIFE wrapper plus declaration rewrite.
     const std::string wrapped = WrapInIife(RewriteLineLeadingNamedFunctions(source));
@@ -245,7 +248,7 @@ const char *flweb_eval(const char *source) {
     }
 
     g_output += "[error] ";
-    g_output += error;
+    g_output += verbatim_error;
     g_output.push_back('\n');
     return g_output.c_str();
 }
@@ -271,19 +274,26 @@ const char *flweb_generate_c(const char *source) {
         WrapInIife(source),
     };
 
-    std::string last_error;
-    for (const std::string &attempt : attempts) {
+    std::string first_error;
+    for (size_t i = 0; i < 3; ++i) {
+        const std::string &attempt = attempts[i];
         std::string c_code;
-        if (TryGenerateC(s, attempt, c_code, last_error)) {
+        std::string attempt_error;
+        if (TryGenerateC(s, attempt, c_code, attempt_error)) {
             g_c_result.reserve(c_code.size() + 4);
             g_c_result = "OK\n";
             g_c_result += c_code;
             return g_c_result.c_str();
         }
+        // Report the verbatim attempt's diagnostic (line numbers match the
+        // user's source) instead of errors from the wrapped retries.
+        if (i == 0) {
+            first_error = attempt_error;
+        }
     }
 
     g_c_result = "ERROR\n";
-    g_c_result += last_error;
+    g_c_result += first_error;
     g_c_result.push_back('\n');
     return g_c_result.c_str();
 }

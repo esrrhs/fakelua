@@ -5,8 +5,9 @@
 //      instruction-operand-range limit; file-level locals + one IIFE drive)
 //   3. Lua -> C via flweb_generate_c, C -> guest.wasm via clang.wasm,
 //      guest.wasm -> flweb_attach_jit via jit_e2e.js
-//   4. require every case to report J@@ <id> P and the chunk to finish with
-//      JMATRIX_DONE <batch-size> 0
+//   4. require every case to report J@@ <id> P, its returned value to contain
+//      the case's expect substring from lua_cases.js, and the chunk to finish
+//      with JMATRIX_DONE <batch-size> 0
 //
 // Usage: node jit_matrix.js
 // Env:   FAKELUA_WEB_JS (see lib/module.js), JIT_BATCH_SIZE (default 12)
@@ -124,6 +125,15 @@ Module.onRuntimeInitialized = () => {
     const dm = /JMATRIX_DONE\s+(\d+)\s+(\d+)/.exec(out);
     const pN = dm ? +dm[1] : -1;
     const fN = dm ? +dm[2] : -1;
+    // pcall 成功还不够：与 interp_matrix 一致，按 lua_cases.js 的 expect 子串核对返回值，
+    // 否则 JIT 算出错误结果也会被记为通过。expect 为空的用例只要求 pcall 成功。
+    for (const [id, , expect] of items) {
+      const g = got.get(id);
+      if (g && g.status === 'JIT_PASS' && expect && !g.actual.includes(expect)) {
+        g.status = 'JIT_MISMATCH';
+        g.actual = ('expect=' + JSON.stringify(expect) + ' actual=' + JSON.stringify(g.actual)).slice(0, 200);
+      }
+    }
     const passN = items.filter(([id]) => got.get(id) && got.get(id).status === 'JIT_PASS').length;
     totalPass += passN;
 

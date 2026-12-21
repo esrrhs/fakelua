@@ -211,9 +211,32 @@ self.onmessage = async (ev) => {
   var pageQuery = new URLSearchParams(location.search);
   // Worker 是 blob: URL，其内部相对地址会按 blob 解析，因此两个地址都必须
   // 在主线程先用页面 location 转成绝对 URL（默认 CDN 本身已是绝对地址）。
-  var CLANG_TOOLCHAIN_URL = new URL(
-    pageQuery.get('clangScript') || CLANG_TOOLCHAIN_URL_DEFAULT, location.href).href;
-  var CLANG_BASE_URL = new URL(pageQuery.get('clangBase') || CLANG_BASE_URL_DEFAULT, location.href).href;
+  // 覆盖地址只接受同源路径（相对路径或与页面同 origin）或默认可信 CDN
+  // https://cdn.jsdelivr.net/，拒绝其它来源，避免构造链接让页面从任意站点加载并执行脚本。
+  var CLANG_TRUSTED_CDN_ORIGIN = 'https://cdn.jsdelivr.net';
+  var clangOverrideError = '';
+  function resolveClangOverride(paramName, rawValue, defaultUrl) {
+    if (!rawValue) return defaultUrl;
+    var u;
+    try {
+      u = new URL(rawValue, location.href);
+    } catch (e) {
+      clangOverrideError += '?' + paramName + '= 不是合法 URL：' + rawValue + '\n';
+      return defaultUrl;
+    }
+    // 只把 http(s) 页面视为有同源概念：file: 页面的 origin 是 "null"，且 //host/x
+    // 会解析成 file://host/x，不能据此放行。
+    var pageIsHttp = location.protocol === 'http:' || location.protocol === 'https:';
+    var sameOrigin = pageIsHttp && u.origin === location.origin &&
+      (u.protocol === 'http:' || u.protocol === 'https:');
+    if (sameOrigin || u.origin === CLANG_TRUSTED_CDN_ORIGIN) return u.href;
+    clangOverrideError += '已拒绝 ?' + paramName + '=' + rawValue + '：只允许同源路径或 ' + CLANG_TRUSTED_CDN_ORIGIN + '/\n';
+    return defaultUrl;
+  }
+  // Worker 是 blob: URL，其内部相对地址会按 blob 解析，因此两个地址都必须
+  // 在主线程先用页面 location 转成绝对 URL（默认 CDN 本身已是绝对地址）。
+  var CLANG_TOOLCHAIN_URL = resolveClangOverride('clangScript', pageQuery.get('clangScript'), CLANG_TOOLCHAIN_URL_DEFAULT);
+  var CLANG_BASE_URL = resolveClangOverride('clangBase', pageQuery.get('clangBase'), CLANG_BASE_URL_DEFAULT);
 
   var jitWorker = null;
   var jitSeq = 0;
@@ -287,6 +310,46 @@ self.onmessage = async (ev) => {
 
   // 与 e2e 桥等价的浏览器实现：guest 与宿主共享 wasmMemory/wasmTable，
   // 用独立 malloc 区放置 __memory_base 与递减栈，JS 自建 16 字节/项 manifest。
+  //
+  // 资源回收：每次 JIT 运行都会分配 guest 内存区、manifest 与函数名字符串，并占用
+  // indirect table 槽位。同一 Lua state 内，先前运行注册的 JIT_WASM 函数仍可能被后续
+  // 代码调用（全局函数跨运行持久），所以这些资源不能在下一次运行前释放；它们统一登记
+  // 在 guestPool 中，在「重置状态」销毁 Lua state 后一次性 _free 并复用同一段 table
+  // 槽位区间，避免反复运行/重置导致内存与 table 持续增长。
+  var GUEST_REGION = 8 * 1024 * 1024;
+  var GUEST_TABLE_HEADROOM = 256; // 每个 guest 预留给 elem segment 的槽位
+  var guestPool = { allocs: [], instances: [], tableBase: -1, tableNext: 0, tableEnd: 0 };
+
+  function guestTableAlloc(table, count) {
+    if (guestPool.tableBase < 0) {
+      guestPool.tableBase = table.length;
+      guestPool.tableNext = table.length;
+      guestPool.tableEnd = table.length;
+    }
+    if (guestPool.tableNext + count > guestPool.tableEnd) {
+      const growBy = guestPool.tableNext + count - guestPool.tableEnd;
+      table.grow(growBy);
+      guestPool.tableEnd += growBy;
+    }
+    const start = guestPool.tableNext;
+    guestPool.tableNext += count;
+    return start;
+  }
+
+  function releaseGuestPool() {
+    if (typeof Module._free === 'function') {
+      guestPool.allocs.forEach((ptr) => { if (ptr) Module._free(ptr); });
+    }
+    guestPool.allocs = [];
+    guestPool.instances = [];
+    if (guestPool.tableBase >= 0 && Module.wasmTable) {
+      for (let i = guestPool.tableBase; i < guestPool.tableNext; i++) {
+        Module.wasmTable.set(i, null);
+      }
+      guestPool.tableNext = guestPool.tableBase;
+    }
+  }
+
   function instantiateAndAttach(bytes, manifest) {
     const memory = Module.wasmMemory;
     const table = Module.wasmTable;
@@ -294,12 +357,12 @@ self.onmessage = async (ev) => {
       throw new Error('宿主 wasm 未导出 wasmMemory/wasmTable/_malloc');
     }
 
-    const REGION = 8 * 1024 * 1024;
+    const REGION = GUEST_REGION;
     const memBase = Module._malloc(REGION);
+    guestPool.allocs.push(memBase);
     const stackGlobal = new WebAssembly.Global(
       { value: 'i32', mutable: true }, memBase + REGION - 16);
-    const tableBase = table.length;
-    table.grow(256);
+    const tableBase = guestTableAlloc(table, GUEST_TABLE_HEADROOM);
 
     const u8 = () => new Uint8Array(memory.buffer);
     const dv = () => new DataView(memory.buffer);
@@ -359,13 +422,13 @@ self.onmessage = async (ev) => {
     }
 
     const inst = new WebAssembly.Instance(wmod, importObject);
+    guestPool.instances.push(inst);
 
     // PIC 产物的 GOT.func.<sym> 需要填对应导出函数在共享 table 中的槽位。
     gotFunc.forEach((g) => {
       const fn = inst.exports[g.name];
       if (typeof fn !== 'function') throw new Error('GOT.func 目标缺失：' + g.name);
-      const idx = table.length;
-      table.grow(1);
+      const idx = guestTableAlloc(table, 1);
       table.set(idx, fn);
       g.global.value = idx;
     });
@@ -375,8 +438,7 @@ self.onmessage = async (ev) => {
     if (typeof inst.exports.__fakelua_bind !== 'function') {
       throw new Error('guest 缺少 __fakelua_bind 导出');
     }
-    const bindSlot = table.length;
-    table.grow(1);
+    const bindSlot = guestTableAlloc(table, 1);
     table.set(bindSlot, inst.exports.__fakelua_bind);
 
     const slotCache = new Map();
@@ -384,8 +446,7 @@ self.onmessage = async (ev) => {
       if (slotCache.has(sym)) return slotCache.get(sym);
       const fn = inst.exports[sym];
       if (typeof fn !== 'function') throw new Error('manifest 符号未从 guest 导出：' + sym);
-      const idx = table.length;
-      table.grow(1);
+      const idx = guestTableAlloc(table, 1);
       table.set(idx, fn);
       slotCache.set(sym, idx);
       return idx;
@@ -393,9 +454,11 @@ self.onmessage = async (ev) => {
 
     // FlAotFunction 与 c_gen.cpp 侧结构一致：name ptr / code table idx / params / vararg。
     const manifestPtr = Module._malloc(manifest.entries.length * 16);
+    guestPool.allocs.push(manifestPtr);
     manifest.entries.forEach((e, i) => {
       const nameBytes = new TextEncoder().encode(e.name + '\0');
       const namePtr = Module._malloc(nameBytes.length);
+      guestPool.allocs.push(namePtr);
       u8().set(nameBytes, namePtr);
       const p = manifestPtr + i * 16;
       dv().setUint32(p, namePtr, true);
@@ -413,6 +476,12 @@ self.onmessage = async (ev) => {
     const code = document.getElementById('code').value;
     const runBtn = document.getElementById('run');
     const status = document.getElementById('status');
+    if (clangOverrideError) {
+      appendOutput('\n[jit] ' + clangOverrideError, 'err');
+      status.textContent = 'JIT 配置被拒绝';
+      status.className = 'err';
+      return;
+    }
     jitRunning = true;
     runBtn.disabled = true;
     status.textContent = 'JIT 编译执行中…';
@@ -464,7 +533,10 @@ self.onmessage = async (ev) => {
   window.addEventListener('DOMContentLoaded', () => {
     document.getElementById('run').addEventListener('click', runCode);
     document.getElementById('reset').addEventListener('click', () => {
+      if (jitRunning) return;
       Module.ccall('flweb_reset', null, [], []);
+      // Lua state 已销毁，先前 guest 注册的函数不再可达，此时才能安全回收。
+      releaseGuestPool();
       document.getElementById('output').textContent = '';
       appendOutput('-- Lua state 已重置（全局变量与已注册 guest 函数清空；clang 工具链保留缓存）\n', 'sys');
     });
