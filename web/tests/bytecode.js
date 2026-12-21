@@ -110,7 +110,7 @@ function run() {
   } catch (e) {
     check('examples: JSON parses', false, String(e));
   }
-  check('examples: six built-in examples', examples.length === 6, 'count=' + examples.length);
+  check('examples: twelve built-in examples', examples.length === 12, 'count=' + examples.length);
   for (const ex of examples) {
     Module.ccall('flweb_reset', null, [], []);
     const out = evalLua(ex.code);

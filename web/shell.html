@@ -177,6 +177,22 @@
   .tab:hover:not(:disabled) { background: transparent; color: var(--text); }
   .tab.active { color: var(--text); font-weight: 600; border-bottom-color: #fd8c73; }
   html[data-theme="dark"] .tab.active { border-bottom-color: #f78166; }
+  /* 生成 C 代码：函数体 / 运行时头文件 / 完整 C 的分段切换 */
+  #c-split {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 4px 8px;
+    border-bottom: 1px solid var(--border); background: var(--chrome); font-size: 12px;
+  }
+  #c-split[hidden] { display: none; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 5px; overflow: hidden; }
+  .seg button {
+    border: 0; border-radius: 0; height: 22px; padding: 0 9px; font-size: 12px;
+    background: var(--pane); color: var(--muted);
+  }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+  .seg button.active { background: var(--hover); color: var(--text); font-weight: 600; }
+  .seg button .n { color: var(--muted); font-weight: 400; margin-left: 3px; }
+  #c-split-note { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .view {
     flex: 1 1 auto; margin: 0; padding: 10px 12px; overflow: auto; min-height: 0;
     font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -225,7 +241,7 @@
   <label for="examples">示例</label>
   <select id="examples"><option value="">— 选择示例 —</option></select>
   <button id="run-interp" class="primary" disabled title="Ctrl/⌘ + Enter">解释器运行</button>
-  <button id="run-jit" disabled>JIT 运行</button>
+  <button id="run-jit" class="primary" disabled>JIT 运行</button>
   <button id="gen-bc" disabled>生成字节码</button>
   <button id="gen-c" disabled>生成 C 代码</button>
   <button id="reset" disabled>重置状态</button>
@@ -267,6 +283,14 @@
     </div>
     <pre id="output" class="view wrap"><span class="sys">-- 选择示例或输入代码，然后点击上方按钮…</span></pre>
     <pre id="bytecode" class="view" hidden><span class="sys">-- 点击「生成字节码」查看 JIT_INTERP 字节码反汇编</span></pre>
+    <div id="c-split" hidden>
+      <div class="seg" role="group" aria-label="生成 C 代码的显示范围">
+        <button type="button" data-cview="body" class="active" aria-pressed="true">函数体 (Body)</button>
+        <button type="button" data-cview="header" aria-pressed="false">运行时头文件 (Header)</button>
+        <button type="button" data-cview="full" aria-pressed="false">完整 C (Full)</button>
+      </div>
+      <span id="c-split-note"></span>
+    </div>
     <pre id="ccode" class="view" hidden><span class="sys">-- 点击「生成 C 代码」查看编译生成的 C 翻译单元</span></pre>
   </section>
 </main>
@@ -281,20 +305,44 @@
   "code": "-- \u9012\u5f52\u6590\u6ce2\u90a3\u5951\uff1a\u53ef\u5206\u522b\u7528\u300c\u89e3\u91ca\u5668\u8fd0\u884c\u300d\u548c\u300cJIT \u8fd0\u884c\u300d\u5bf9\u6bd4\u8017\u65f6\nfunction fib(n)\n  if n < 2 then\n    return n\n  end\n  return fib(n - 1) + fib(n - 2)\nend\n\nfunction main()\n  for n = 10, 30, 5 do\n    print(\"fib(\" .. n .. \") =\", fib(n))\n  end\nend\n"
  },
  {
-  "name": "3. \u5faa\u73af\u6570\u503c\u8ba1\u7b97\uff08\u70ed\u70b9\u5faa\u73af\uff09",
-  "code": "-- \u5faa\u73af\u6570\u503c\u8ba1\u7b97\uff1a\u6574\u6570\u70ed\u70b9\u5faa\u73af\nfunction is_prime(k)\n  if k < 2 then return false end\n  local d = 2\n  while d * d <= k do\n    if k % d == 0 then return false end\n    d = d + 1\n  end\n  return true\nend\n\nfunction main()\n  local n = 1000000\n  local sum = 0\n  for i = 1, n do\n    sum = sum + i\n  end\n  print(\"sum 1..\" .. n .. \" =\", sum)\n\n  local squares = 0\n  for i = 1, 1000 do\n    squares = squares + i * i\n  end\n  print(\"sum of squares 1..1000 =\", squares)\n\n  local primes = 0\n  for k = 2, 10000 do\n    if is_prime(k) then primes = primes + 1 end\n  end\n  print(\"primes below 10000:\", primes)\nend\n"
+  "name": "3. \u7d20\u6570\u7b5b\uff08\u5faa\u73af\u4e0e\u6570\u7ec4\u8868\uff09",
+  "code": "-- \u57c3\u62c9\u6258\u65af\u7279\u5c3c\u7d20\u6570\u7b5b\uff1a\u7528\u6570\u7ec4\u8868\u6807\u8bb0\u5408\u6570\nfunction is_prime(k)\n  if k < 2 then return false end\n  local d = 2\n  while d * d <= k do\n    if k % d == 0 then return false end\n    d = d + 1\n  end\n  return true\nend\n\nfunction sieve(n)\n  local composite = {}\n  local primes = {}\n  for i = 2, n do\n    if not composite[i] then\n      primes[#primes + 1] = i\n      for j = i * i, n, i do\n        composite[j] = true\n      end\n    end\n  end\n  return primes\nend\n\nfunction main()\n  local primes = sieve(100)\n  print(\"primes <= 100:\", table.concat(primes, \" \"))\n\n  local big = sieve(5000)\n  print(\"count of primes <= 5000:\", #big)\n  print(\"largest prime <= 5000:\", big[#big])\n\n  -- \u66f4\u5927\u8303\u56f4\u6539\u7528\u8bd5\u9664\u6cd5\u9010\u4e2a\u5224\u65ad\n  local count = 0\n  for k = 2, 200000 do\n    if is_prime(k) then count = count + 1 end\n  end\n  print(\"count of primes <= 200000 (trial division):\", count)\nend\n"
  },
  {
-  "name": "4. Table \u7ed3\u6784\u4f53\u4e0e\u6570\u7ec4\u64cd\u4f5c",
-  "code": "-- Table\uff1a\u7ed3\u6784\u4f53\u98ce\u683c\u5b57\u6bb5\u4e0e\u6570\u7ec4\u64cd\u4f5c\nfunction main()\n  local player = { name = \"\u6615\", level = 3, hp = 100 }\n  player.level = player.level + 1\n  player.hp = player.hp - 25\n  print(string.format(\"%s lv.%d hp=%d\", player.name, player.level, player.hp))\n\n  local nums = { 5, 3, 9, 1, 7 }\n  table.insert(nums, 4)\n  table.sort(nums)\n  print(\"sorted:\", table.concat(nums, \", \"))\n  print(\"removed:\", table.remove(nums))\n\n  local total = 0\n  for _, v in ipairs(nums) do\n    total = total + v\n  end\n  print(\"count =\", #nums, \"total =\", total)\n\n  local scores = { alice = 90, bob = 75, carol = 82 }\n  local best, best_name = -1, \"\"\n  for k, v in pairs(scores) do\n    if v > best or (v == best and k < best_name) then\n      best = v\n      best_name = k\n    end\n  end\n  print(\"best:\", best_name, best)\nend\n"
+  "name": "4. \u95ed\u5305\u3001\u9ad8\u9636\u51fd\u6570\u4e0e\u8868\u6392\u5e8f",
+  "code": "-- \u95ed\u5305\u3001\u9ad8\u9636\u51fd\u6570\u4e0e\u81ea\u5b9a\u4e49\u6bd4\u8f83\u51fd\u6570\u6392\u5e8f\nfunction counter(start)\n  local n = start\n  return function()\n    n = n + 1\n    return n\n  end\nend\n\nfunction map(list, f)\n  local out = {}\n  for i, v in ipairs(list) do\n    out[i] = f(v)\n  end\n  return out\nend\n\nfunction reduce(list, f, init)\n  local acc = init\n  for _, v in ipairs(list) do\n    acc = f(acc, v)\n  end\n  return acc\nend\n\nfunction by_score_desc(a, b)\n  if a.score ~= b.score then\n    return a.score > b.score\n  end\n  return a.id < b.id\nend\n\nfunction main()\n  local next_id = counter(100)\n  print(\"ids:\", next_id(), next_id(), next_id())\n\n  local nums = { 1, 2, 3, 4, 5 }\n  print(\"doubled:\", table.concat(map(nums, function(x) return x * 2 end), \" \"))\n  print(\"sum:\", reduce(nums, function(a, b) return a + b end, 0))\n\n  local players = {\n    { id = 1, name = \"carol\", score = 82 },\n    { id = 2, name = \"alice\", score = 90 },\n    { id = 3, name = \"bob\", score = 75 },\n    { id = 4, name = \"dave\", score = 90 },\n  }\n  table.sort(players, by_score_desc)\n  for rank, p in ipairs(players) do\n    print(string.format(\"#%d %-6s %d\", rank, p.name, p.score))\n  end\nend\n"
  },
  {
-  "name": "5. \u95ed\u5305\u4e0e\u9ad8\u9636\u51fd\u6570",
-  "code": "-- \u95ed\u5305\u4e0e\u9ad8\u9636\u51fd\u6570\nfunction counter(start)\n  local n = start\n  return function()\n    n = n + 1\n    return n\n  end\nend\n\nfunction map(list, f)\n  local out = {}\n  for i, v in ipairs(list) do\n    out[i] = f(v)\n  end\n  return out\nend\n\nfunction reduce(list, f, init)\n  local acc = init\n  for _, v in ipairs(list) do\n    acc = f(acc, v)\n  end\n  return acc\nend\n\nfunction adder(x)\n  return function(y) return x + y end\nend\n\nfunction main()\n  local next_id = counter(100)\n  print(next_id(), next_id(), next_id())\n\n  local nums = { 1, 2, 3, 4, 5 }\n  local doubled = map(nums, function(x) return x * 2 end)\n  print(\"doubled:\", table.concat(doubled, \" \"))\n  print(\"sum:\", reduce(nums, function(a, b) return a + b end, 0))\n  print(\"product:\", reduce(nums, function(a, b) return a * b end, 1))\n\n  local add10 = adder(10)\n  print(\"add10(5) =\", add10(5))\nend\n"
+  "name": "5. \u5b57\u7b26\u4e32\u3001\u6a21\u5f0f\u5339\u914d\u4e0e UTF-8",
+  "code": "-- \u5b57\u7b26\u4e32\u5904\u7406\u3001\u6a21\u5f0f\u5339\u914d\u4e0e UTF-8\nfunction count_chars(s)\n  return utf8.len(s)\nend\n\nfunction title_case(s)\n  return (string.gsub(s, \"(%a)([%w]*)\", function(first, rest)\n    return string.upper(first) .. string.lower(rest)\n  end))\nend\n\nfunction main()\n  local text = \"FakeLua: \u5d4c\u5165\u5f0f\u811a\u672c\uff0c\u652f\u6301\u4e2d\u6587\u3002\"\n  print(\"bytes =\", #text, \"utf8 chars =\", count_chars(text))\n\n  local chars = {}\n  for _, c in utf8.codes(text) do\n    chars[#chars + 1] = utf8.char(c)\n  end\n  print(\"first 8 chars:\", table.concat(chars, \"\", 1, 8))\n\n  local log = \"[2026-12-21 23:15:07] WARN disk usage 87%\"\n  local y, mo, d, h, mi, s, level, msg = string.match(log, \"%[(%d+)-(%d+)-(%d+) (%d+):(%d+):(%d+)%] (%u+) (.+)\")\n  print(string.format(\"date=%s/%s/%s time=%s:%s:%s\", y, mo, d, h, mi, s))\n  print(\"level =\", level, \"| msg =\", msg)\n\n  print(title_case(\"hello fakeLUA playground\"))\n  print(string.rep(\"=-\", 10))\n  print(string.format(\"%-8s|%8s|%08.2f\", \"left\", \"right\", 3.14159))\nend\n"
  },
  {
-  "name": "6. \u6807\u51c6\u5e93\uff1aJSON \u4e0e\u5b57\u7b26\u4e32\u6a21\u5f0f\u5339\u914d",
-  "code": "-- \u6807\u51c6\u5e93\uff1aJSON \u4e0e\u5b57\u7b26\u4e32\u6a21\u5f0f\u5339\u914d\nfunction main()\n  local text = '{\"name\":\"fakelua\",\"version\":2,\"tags\":[\"lua\",\"c\",\"wasm\"],\"fast\":true}'\n  local doc = json.decode(text)\n  print(\"name =\", doc.name, \"version =\", doc.version, \"fast =\", tostring(doc.fast))\n  print(\"tags =\", table.concat(doc.tags, \"/\"))\n\n  local encoded = json.encode({ lang = \"FakeLua\", backends = { \"INTERP\", \"WASM\" }, ok = true })\n  print(\"encoded =\", encoded)\n\n  local date = \"released on 2026-12-21 by esrrhs\"\n  local y, m, d = string.match(date, \"(%d+)-(%d+)-(%d+)\")\n  print(\"year =\", y, \"month =\", m, \"day =\", d)\n\n  local words = {}\n  for w in string.gmatch(\"alpha, beta;gamma  delta\", \"[%a]+\") do\n    words[#words + 1] = string.upper(w)\n  end\n  print(\"words:\", table.concat(words, \" | \"))\n  print(string.gsub(\"one two two three\", \"two\", \"2\"))\nend\n"
+  "name": "6. \u95ed\u5305\u4e0e\u5bf9\u8c61\uff1a\u94f6\u884c\u8d26\u6237",
+  "code": "-- \u7528\u95ed\u5305\u548c\u8868\u6a21\u62df\u5bf9\u8c61\uff1a\u6bcf\u4e2a\u8d26\u6237\u6301\u6709\u81ea\u5df1\u7684\u4f59\u989d\u4e0e\u65b9\u6cd5\nfunction make_account(owner, balance)\n  local self = { owner = owner, balance = balance, history = {} }\n\n  self.deposit = function(amount)\n    self.balance = self.balance + amount\n    self.history[#self.history + 1] = \"+\" .. amount\n  end\n\n  self.withdraw = function(amount)\n    if amount > self.balance then\n      return false\n    end\n    self.balance = self.balance - amount\n    self.history[#self.history + 1] = \"-\" .. amount\n    return true\n  end\n\n  self.statement = function()\n    return string.format(\"%s: balance=%d [%s]\", self.owner, self.balance, table.concat(self.history, \" \"))\n  end\n\n  return self\nend\n\nfunction transfer(from, to, amount)\n  if from.withdraw(amount) then\n    to.deposit(amount)\n    return true\n  end\n  return false\nend\n\nfunction main()\n  local alice = make_account(\"alice\", 100)\n  local bob = make_account(\"bob\", 20)\n\n  alice.deposit(50)\n  print(\"withdraw 30 from alice:\", alice.withdraw(30))\n  print(\"transfer 200 alice -> bob:\", transfer(alice, bob, 200))\n  print(\"transfer 80 alice -> bob:\", transfer(alice, bob, 80))\n\n  print(alice.statement())\n  print(bob.statement())\nend\n"
+ },
+ {
+  "name": "7. \u9012\u5f52\u6c49\u8bfa\u5854",
+  "code": "-- \u9012\u5f52\uff1a\u6c49\u8bfa\u5854\u79fb\u52a8\u6b65\u9aa4\u4e0e\u6b65\u6570\u7edf\u8ba1\nfunction hanoi(n, src, dst, aux, moves)\n  if n == 0 then\n    return\n  end\n  hanoi(n - 1, src, aux, dst, moves)\n  moves[#moves + 1] = string.format(\"%s -> %s\", src, dst)\n  hanoi(n - 1, aux, dst, src, moves)\nend\n\nfunction solve(n, verbose)\n  local moves = {}\n  hanoi(n, \"A\", \"C\", \"B\", moves)\n  if verbose then\n    for i, m in ipairs(moves) do\n      print(string.format(\"  step %2d: %s\", i, m))\n    end\n  end\n  return #moves\nend\n\nfunction main()\n  print(\"hanoi(3):\")\n  print(\"moves =\", solve(3, true))\n  for n = 1, 12 do\n    print(string.format(\"hanoi(%2d) needs %d moves\", n, solve(n, false)))\n  end\nend\n"
+ },
+ {
+  "name": "8. \u4f4d\u8fd0\u7b97\u4e0e 64 \u4f4d\u6574\u6570",
+  "code": "-- \u4f4d\u8fd0\u7b97\uff1a\u63a9\u7801\u3001\u79fb\u4f4d\u3001\u5f02\u6216\u52a0\u5bc6\u4e0e 64 \u4f4d\u6574\u6570\nfunction popcount(x)\n  local n = 0\n  while x ~= 0 do\n    n = n + (x & 1)\n    x = x >> 1\n  end\n  return n\nend\n\nfunction to_binary(x, width)\n  local bits = {}\n  for i = width - 1, 0, -1 do\n    bits[#bits + 1] = (x >> i) & 1\n  end\n  return table.concat(bits)\nend\n\nfunction xor_cipher(s, key)\n  local out = {}\n  for i = 1, #s do\n    out[i] = string.char(string.byte(s, i) ~ key)\n  end\n  return table.concat(out)\nend\n\nfunction main()\n  local flags = 0\n  flags = flags | (1 << 0) | (1 << 3) | (1 << 5)\n  print(\"flags =\", to_binary(flags, 8), \"popcount =\", popcount(flags))\n  print(\"bit 3 set:\", (flags & (1 << 3)) ~= 0)\n  flags = flags & ~(1 << 3)\n  print(\"after clear bit 3:\", to_binary(flags, 8))\n  print(\"low nibble of 0xAB:\", string.format(\"0x%X\", 0xAB & 0x0F))\n\n  local enc = xor_cipher(\"FakeLua\", 0x5A)\n  print(\"encrypted bytes:\", #enc, \"decrypted:\", xor_cipher(enc, 0x5A))\n\n  print(\"1 << 40 =\", 1 << 40)\n  print(\"math.maxinteger =\", math.maxinteger)\n  print(\"math.type(1) =\", math.type(1), \"math.type(1.0) =\", math.type(1.0))\nend\n"
+ },
+ {
+  "name": "9. \u9519\u8bef\u6355\u83b7\uff08pcall / xpcall\uff09",
+  "code": "-- \u9519\u8bef\u5904\u7406\uff1apcall \u6355\u83b7\u9519\u8bef\uff0cxpcall \u81ea\u5b9a\u4e49\u9519\u8bef\u5904\u7406\u51fd\u6570\nfunction parse_int(s)\n  local n = tonumber(s)\n  if n == nil then\n    error(\"not a number: \" .. tostring(s), 0)\n  end\n  return math.tointeger(n) or n\nend\n\nfunction safe_div(a, b)\n  if b == 0 then\n    error(\"division by zero\", 0)\n  end\n  return a // b, a % b\nend\n\nfunction summarize(err)\n  return \"handled: \" .. string.match(tostring(err), \"fakelua error: ([^\\n]*)\")\nend\n\nfunction main()\n  for _, s in ipairs({ \"42\", \"3.5\", \"abc\" }) do\n    local ok, value = pcall(parse_int, s)\n    if ok then\n      print(\"parse\", s, \"=>\", value)\n    else\n      print(\"parse\", s, \"failed:\", summarize(value))\n    end\n  end\n\n  local ok, err = pcall(safe_div, 10, 0)\n  print(\"10 / 0 ok =\", ok, summarize(err))\n  local q, r = safe_div(17, 5)\n  print(\"17 divided by 5: quotient =\", q, \"remainder =\", r)\n\n  local ok2, msg = xpcall(function() return safe_div(1, 0) end, summarize)\n  print(\"xpcall ok =\", ok2, msg)\n\n  local ok3, err3 = pcall(function()\n    assert(1 + 1 == 3, \"math is broken\")\n  end)\n  print(\"assert caught:\", not ok3, summarize(err3))\nend\n"
+ },
+ {
+  "name": "10. \u5feb\u901f\u6392\u5e8f\uff08\u9012\u5f52\u4e0e\u539f\u5730\u4ea4\u6362\uff09",
+  "code": "-- \u5feb\u901f\u6392\u5e8f\uff1a\u9012\u5f52\u5206\u533a\u5e76\u539f\u5730\u4ea4\u6362\u5143\u7d20\nfunction swap(a, i, j)\n  a[i], a[j] = a[j], a[i]\nend\n\nfunction partition(a, lo, hi)\n  local pivot = a[hi]\n  local i = lo - 1\n  for j = lo, hi - 1 do\n    if a[j] <= pivot then\n      i = i + 1\n      swap(a, i, j)\n    end\n  end\n  swap(a, i + 1, hi)\n  return i + 1\nend\n\nfunction quicksort(a, lo, hi)\n  if lo < hi then\n    local p = partition(a, lo, hi)\n    quicksort(a, lo, p - 1)\n    quicksort(a, p + 1, hi)\n  end\nend\n\nfunction is_sorted(a)\n  for i = 2, #a do\n    if a[i - 1] > a[i] then return false end\n  end\n  return true\nend\n\nfunction main()\n  local nums = { 42, 7, 19, 3, 88, 1, 56, 23, 7, 64, 0, 31 }\n  print(\"before:\", table.concat(nums, \" \"))\n  quicksort(nums, 1, #nums)\n  print(\"after: \", table.concat(nums, \" \"))\n\n  math.randomseed(2026)\n  local big = {}\n  for i = 1, 5000 do\n    big[i] = math.random(1, 100000)\n  end\n  quicksort(big, 1, #big)\n  print(\"sorted 5000 random numbers:\", is_sorted(big))\n  print(\"min =\", big[1], \"max =\", big[#big])\nend\n"
+ },
+ {
+  "name": "11. \u77e9\u9635\u4e58\u6cd5\uff08\u5d4c\u5957\u5faa\u73af\u6570\u503c\u8ba1\u7b97\uff09",
+  "code": "-- \u77e9\u9635\u4e58\u6cd5\uff1a\u5d4c\u5957\u5faa\u73af\u7684\u6570\u503c\u8ba1\u7b97\nfunction mat_new(rows, cols, fill)\n  local m = {}\n  for i = 1, rows do\n    m[i] = {}\n    for j = 1, cols do\n      m[i][j] = fill\n    end\n  end\n  return m\nend\n\nfunction mat_mul(a, b)\n  local n, k, m = #a, #b, #b[1]\n  local c = mat_new(n, m, 0)\n  for i = 1, n do\n    for j = 1, m do\n      local s = 0\n      for p = 1, k do\n        s = s + a[i][p] * b[p][j]\n      end\n      c[i][j] = s\n    end\n  end\n  return c\nend\n\nfunction mat_print(name, m)\n  print(name .. \":\")\n  for i = 1, #m do\n    local row = {}\n    for j = 1, #m[i] do\n      row[j] = string.format(\"%6d\", m[i][j])\n    end\n    print(\"  \" .. table.concat(row, \" \"))\n  end\nend\n\nfunction main()\n  local a = { { 1, 2, 3 }, { 4, 5, 6 } }\n  local b = { { 7, 8 }, { 9, 10 }, { 11, 12 } }\n  mat_print(\"A\", a)\n  mat_print(\"B\", b)\n  mat_print(\"A x B\", mat_mul(a, b))\n\n  local n = 60\n  local x = mat_new(n, n, 0)\n  for i = 1, n do\n    for j = 1, n do\n      x[i][j] = (i * 7 + j * 3) % 11\n    end\n  end\n  local y = mat_mul(x, x)\n  local trace = 0\n  for i = 1, n do trace = trace + y[i][i] end\n  print(string.format(\"%dx%d matrix squared, trace = %d\", n, n, trace))\nend\n"
+ },
+ {
+  "name": "12. \u8bcd\u9891\u7edf\u8ba1\u4e0e\u8868\u805a\u5408",
+  "code": "-- \u8bcd\u9891\u7edf\u8ba1\uff1a\u6309\u5355\u8bcd\u805a\u5408\u8ba1\u6570\u5e76\u6392\u5e8f\u8f93\u51fa\nfunction tokenize(text)\n  local words = {}\n  for w in string.gmatch(string.lower(text), \"[%a']+\") do\n    words[#words + 1] = w\n  end\n  return words\nend\n\nfunction count_words(words)\n  local freq = {}\n  for _, w in ipairs(words) do\n    freq[w] = (freq[w] or 0) + 1\n  end\n  return freq\nend\n\nfunction by_freq_desc(a, b)\n  return a.count > b.count\nend\n\nfunction rank(freq)\n  local list = {}\n  for word, count in pairs(freq) do\n    list[#list + 1] = { word = word, count = count }\n  end\n  table.sort(list, by_freq_desc)\n  return list\nend\n\nfunction main()\n  local text = [[\n    The quick brown fox jumps over the lazy dog.\n    The dog barks, and the fox runs away.\n    A quick fox is quicker than a lazy dog!\n  ]]\n  local words = tokenize(text)\n  local ranked = rank(count_words(words))\n  print(\"total words =\", #words, \"unique words =\", #ranked)\n  print(\"top words:\")\n  for i = 1, math.min(6, #ranked) do\n    local r = ranked[i]\n    print(string.format(\"  %-8s %2d %s\", r.word, r.count, string.rep(\"#\", r.count)))\n  end\n\n  local lengths = {}\n  for _, w in ipairs(words) do\n    lengths[#w] = (lengths[#w] or 0) + 1\n  end\n  local parts = {}\n  for len = 1, 10 do\n    if lengths[len] then parts[#parts + 1] = len .. \":\" .. lengths[len] end\n  end\n  print(\"word length histogram:\", table.concat(parts, \" \"))\nend\n"
  }
 ]
 </script>
@@ -824,6 +872,7 @@ self.onmessage = async (ev) => {
     document.querySelectorAll('.tab').forEach((b) => {
       b.classList.toggle('active', b.dataset.tab === name);
     });
+    updateCSplitBar();
   }
 
   function appendOutput(text, cls) {
@@ -833,6 +882,97 @@ self.onmessage = async (ev) => {
     span.textContent = text;
     out.appendChild(span);
     out.scrollTop = out.scrollHeight;
+  }
+
+  // ── 生成 C 代码的 Header / Body 拆分 ──
+  // CGen 先输出运行时头文件（类型定义、宏、运行时函数），随后以
+  // "// ===== Global Variables =====" 开始输出由 Lua 源码生成的部分；
+  // 个别情况下没有全局段时退回用 "// ===== Function Declarations =====" 分界。
+  var C_SPLIT_MARKERS = ['\n// ===== Global Variables =====', '\n// ===== Function Declarations ====='];
+  var cParts = null;      // { header, body, full, split } 或 null（未生成 / 生成失败）
+  var cView = 'body';     // 默认显示函数体
+  var cError = false;
+
+  function countLines(text) {
+    if (!text) return 0;
+    const n = text.split('\n').length;
+    return text.endsWith('\n') ? n - 1 : n;
+  }
+
+  function splitGeneratedC(text) {
+    for (const marker of C_SPLIT_MARKERS) {
+      const at = text.indexOf(marker);
+      if (at >= 0) {
+        return { header: text.slice(0, at + 1), body: text.slice(at + 1), full: text, split: true };
+      }
+    }
+    // 找不到分界标记：函数体视图显示全部内容，头文件为空。
+    return { header: '', body: text, full: text, split: false };
+  }
+
+  function cViewText() {
+    if (!cParts) return viewRawText.ccode;
+    return cParts[cView];
+  }
+
+  function renderCView() {
+    const el = document.getElementById('ccode');
+    if (!cParts) return;
+    if (cView === 'header' && !cParts.split) {
+      el.textContent = '';
+      const span = document.createElement('span');
+      span.className = 'sys';
+      span.textContent = '-- 未找到运行时头文件与函数体的分界标记，头文件为空；请切换到「函数体」或「完整 C」查看全部内容。';
+      el.appendChild(span);
+    } else {
+      el.innerHTML = highlightC(cParts[cView]);
+    }
+    el.scrollTop = 0;
+    el.scrollLeft = 0;
+    document.querySelectorAll('#c-split .seg button').forEach((b) => {
+      const on = b.dataset.cview === cView;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  function updateCSplitBar() {
+    const bar = document.getElementById('c-split');
+    bar.hidden = !(activeTab === 'ccode' && cParts && !cError);
+    if (bar.hidden || !cParts) return;
+    const labels = { body: '函数体 (Body)', header: '运行时头文件 (Header)', full: '完整 C (Full)' };
+    document.querySelectorAll('#c-split .seg button').forEach((b) => {
+      const v = b.dataset.cview;
+      b.textContent = labels[v];
+      const n = document.createElement('span');
+      n.className = 'n';
+      n.textContent = countLines(cParts[v]) + ' 行';
+      b.appendChild(n);
+    });
+    document.getElementById('c-split-note').textContent = cParts.split
+      ? '分界：' + (cParts.body.split('\n')[0] || '').replace(/^\/\/ ===== | =====$/g, '')
+      : '未找到分界标记，函数体显示全部内容';
+  }
+
+  function setCCode(text, isError) {
+    const el = document.getElementById('ccode');
+    viewRawText.ccode = text;
+    cError = !!isError;
+    if (isError) {
+      cParts = null;
+      el.textContent = '';
+      const span = document.createElement('span');
+      span.className = 'err';
+      span.textContent = text;
+      el.appendChild(span);
+    } else {
+      cParts = splitGeneratedC(text);
+      cView = 'body';
+      renderCView();
+    }
+    el.scrollTop = 0;
+    el.scrollLeft = 0;
+    updateCSplitBar();
   }
 
   function setViewText(id, text, cls) {
@@ -1169,14 +1309,19 @@ self.onmessage = async (ev) => {
         const res = Module.ccall(fnName, 'string', ['string'], [sourceText()]) || '';
         const dt = performance.now() - t0;
         if (res.indexOf('OK\n') === 0) {
-          setViewText(tab, res.slice(3));
+          if (tab === 'ccode') setCCode(res.slice(3), false);
+          else setViewText(tab, res.slice(3));
           setStatus(label + '已生成 · ' + fmtMs(dt), 'ok');
         } else {
-          setViewText(tab, res.indexOf('ERROR\n') === 0 ? res.slice(6) : (res || label + '生成失败'), 'err');
+          const msg = res.indexOf('ERROR\n') === 0 ? res.slice(6) : (res || label + '生成失败');
+          if (tab === 'ccode') setCCode(msg, true);
+          else setViewText(tab, msg, 'err');
           setStatus(label + '生成失败', 'err');
         }
       } catch (e) {
-        setViewText(tab, (e && e.stack) ? e.stack : String(e), 'err');
+        const emsg = (e && e.stack) ? e.stack : String(e);
+        if (tab === 'ccode') setCCode(emsg, true);
+        else setViewText(tab, emsg, 'err');
         setStatus(label + '生成失败', 'err');
       } finally {
         setBusy(false);
@@ -1361,12 +1506,17 @@ self.onmessage = async (ev) => {
   }
 
   async function copyActive() {
-    const text = viewRawText[activeTab] !== undefined && activeTab !== 'output'
-      ? viewRawText[activeTab]
-      : document.getElementById(activeTab).textContent;
+    let text;
+    if (activeTab === 'ccode' && cParts && !cError) text = cViewText();
+    else if (viewRawText[activeTab] !== undefined && activeTab !== 'output') text = viewRawText[activeTab];
+    else text = document.getElementById(activeTab).textContent;
     try {
       await navigator.clipboard.writeText(text);
-      setStatus('已复制「' + ({ output: '运行输出', bytecode: '字节码', ccode: '生成 C 代码' })[activeTab] + '」', 'ok');
+      const cnames = { body: '生成 C 代码 · 函数体', header: '生成 C 代码 · 运行时头文件', full: '生成 C 代码 · 完整 C' };
+      const label = activeTab === 'ccode' && cParts && !cError
+        ? cnames[cView]
+        : ({ output: '运行输出', bytecode: '字节码', ccode: '生成 C 代码' })[activeTab];
+      setStatus('已复制「' + label + '」', 'ok');
     } catch (e) {
       // 退回：选中文本，交给用户手动复制。
       const range = document.createRange();
@@ -1406,6 +1556,17 @@ self.onmessage = async (ev) => {
     document.getElementById('clear').addEventListener('click', () => {
       document.getElementById(activeTab).textContent = '';
       viewRawText[activeTab] = '';
+      if (activeTab === 'ccode') {
+        cParts = null;
+        cError = false;
+        updateCSplitBar();
+      }
+    });
+    document.querySelectorAll('#c-split .seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        cView = b.dataset.cview;
+        renderCView();
+      });
     });
     document.querySelectorAll('.tab').forEach((b) => {
       b.addEventListener('click', () => showTab(b.dataset.tab));
