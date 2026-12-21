@@ -4,129 +4,211 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FakeLua Playground · WebAssembly</title>
+<script>
+// 主题：默认浅色；用户切换后记忆在 localStorage。放在 <head> 里避免深色用户看到闪白。
+(function () {
+  var t = 'light';
+  try { if (localStorage.getItem('fakelua-theme') === 'dark') t = 'dark'; } catch (e) {}
+  document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
 <style>
-  :root { color-scheme: dark; }
+  :root {
+    color-scheme: light;
+    --bg: #f6f8fa;
+    --pane: #ffffff;
+    --chrome: #f6f8fa;
+    --border: #d0d7de;
+    --border-muted: #d8dee4;
+    --text: #1f2328;
+    --muted: #59636e;
+    --hover: #f3f4f6;
+    --btn: #f6f8fa;
+    --btn-hover: #eef1f4;
+    --primary: #1f2328;
+    --primary-hover: #32383f;
+    --primary-fg: #ffffff;
+    --link: #0969da;
+    --ok: #1a7f37;
+    --err: #cf222e;
+    --bar: #0969da;
+    --bar-bg: #eaeef2;
+    --selection: rgba(9, 105, 218, .22);
+    --tk-kw: #cf222e;
+    --tk-str: #0a3069;
+    --tk-com: #6e7781;
+    --tk-num: #0550ae;
+    --tk-fn: #8250df;
+    --tk-builtin: #0550ae;
+    --tk-pre: #953800;
+    --tk-type: #0550ae;
+    --tk-const: #0550ae;
+    --tk-op: #1f2328;
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0d1117;
+    --pane: #0d1117;
+    --chrome: #161b22;
+    --border: #30363d;
+    --border-muted: #21262d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --hover: #21262d;
+    --btn: #21262d;
+    --btn-hover: #30363d;
+    --primary: #238636;
+    --primary-hover: #2ea043;
+    --primary-fg: #ffffff;
+    --link: #58a6ff;
+    --ok: #3fb950;
+    --err: #f85149;
+    --bar: #388bfd;
+    --bar-bg: #21262d;
+    --selection: rgba(56, 139, 253, .35);
+    --tk-kw: #ff7b72;
+    --tk-str: #a5d6ff;
+    --tk-com: #8b949e;
+    --tk-num: #79c0ff;
+    --tk-fn: #d2a8ff;
+    --tk-builtin: #79c0ff;
+    --tk-pre: #ffa657;
+    --tk-type: #ffa657;
+    --tk-const: #79c0ff;
+    --tk-op: #e6edf3;
+  }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body {
-    margin: 0; height: 100vh; height: 100dvh; padding: 10px 14px 8px; overflow: hidden;
-    background: radial-gradient(1100px 650px at 50% -10%, #1d2140 0, #0c0f1e 55%, #070812 100%);
-    color: #e7e9f7;
-    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
-    display: flex; flex-direction: column; align-items: stretch;
+    margin: 0; height: 100vh; height: 100dvh; padding: 8px 10px; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    display: flex; flex-direction: column; align-items: stretch; gap: 6px;
   }
-  header { width: 100%; flex: 0 0 auto; display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
-  header h1 { font-size: 18px; margin: 0; letter-spacing: .5px; }
-  header a { color: #c3a6ff; text-decoration: none; font-size: 12px; }
-  header a:hover { text-decoration: underline; }
-  .tag { font-size: 12px; color: #c3a6ff; border: 1px solid rgba(195,166,255,.38); padding: 1px 9px; border-radius: 999px; }
-  .spacer { flex: 1; }
-  #status { font-size: 12px; color: #9aa3c7; min-height: 18px; }
-  #status.ok { color: #7ee0b0; }
-  #status.err { color: #ff9a9a; }
   .toolbar {
-    width: 100%; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-    margin-bottom: 10px; padding: 8px 10px; border-radius: 12px;
-    background: rgba(15, 19, 38, .7); border: 1px solid rgba(150, 160, 220, .14);
+    width: 100%; flex: 0 0 auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    min-height: 34px; padding: 0 2px;
   }
-  .toolbar label { font-size: 12px; color: #9aa3c7; }
+  .toolbar h1 {
+    font: 600 14px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    margin: 0 2px 0 0; color: var(--text); white-space: nowrap;
+  }
+  .toolbar a { color: var(--muted); text-decoration: none; font-size: 12.5px; margin-right: 6px; }
+  .toolbar a:hover { color: var(--link); text-decoration: underline; }
+  .toolbar label { font-size: 12.5px; color: var(--muted); margin-left: 4px; }
+  .spacer { flex: 1; }
+  #status { font-size: 12px; color: var(--muted); white-space: nowrap; padding: 0 4px; }
+  #status.ok { color: var(--ok); }
+  #status.err { color: var(--err); }
   select {
-    font: inherit; font-size: 13px; color: #ecebff; background: #171b33;
-    border: 1px solid rgba(150,160,220,.25); border-radius: 8px; padding: 5px 8px; max-width: 320px;
+    font: inherit; font-size: 12.5px; color: var(--text); background: var(--btn);
+    border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px; max-width: 300px; height: 28px;
   }
+  select:focus-visible, button:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
   main {
     width: 100%; flex: 1 1 auto; min-height: 0; display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 12px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 8px;
   }
-  .panel { background: rgba(15, 19, 38, .82); border: 1px solid rgba(150, 160, 220, .16); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; min-height: 0; min-width: 0; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
-  .panel-bar { flex: 0 0 auto; }
-  .panel-bar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid rgba(150,160,220,.13); background: rgba(255,255,255,.02); flex-wrap: wrap; }
-  .panel-bar .name { font-size: 12px; color: #9aa3c7; letter-spacing: .4px; text-transform: uppercase; }
+  .panel {
+    background: var(--pane); border: 1px solid var(--border); border-radius: 6px;
+    overflow: hidden; display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  }
+  .panel-bar {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 4px 8px; min-height: 32px;
+    border-bottom: 1px solid var(--border); background: var(--chrome); flex-wrap: wrap;
+  }
+  .panel-bar .name { font-size: 12px; color: var(--muted); font-weight: 600; }
   button {
-    font: inherit; font-size: 13px; color: #ecebff; cursor: pointer;
-    background: linear-gradient(180deg, #6d5df0, #5746d8); border: 1px solid rgba(255,255,255,.14);
-    padding: 5px 13px; border-radius: 9px; transition: filter .15s, transform .05s;
+    font: inherit; font-size: 12.5px; color: var(--text); cursor: pointer;
+    background: var(--btn); border: 1px solid var(--border); border-radius: 5px;
+    padding: 3px 11px; height: 28px; line-height: 1.2;
   }
-  button.jit { background: linear-gradient(180deg, #1f9d7a, #167a5f); }
-  button:hover:not(:disabled) { filter: brightness(1.12); }
-  button:active:not(:disabled) { transform: translateY(1px); }
-  button.ghost { background: rgba(255,255,255,.06); }
-  button.small { font-size: 12px; padding: 3px 10px; }
-  button:disabled { opacity: .45; cursor: wait; }
-  .hint { font-size: 11px; color: #6f789c; margin-left: auto; }
+  button:hover:not(:disabled) { background: var(--btn-hover); }
+  button.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: var(--primary-hover); }
+  button.small { font-size: 12px; padding: 2px 9px; height: 24px; }
+  button.theme { font-size: 12px; padding: 3px 9px; height: 28px; color: var(--muted); background: transparent; }
+  button.theme:hover:not(:disabled) { color: var(--text); }
+  button:disabled { opacity: .5; cursor: default; }
+  .hint { font-size: 11.5px; color: var(--muted); margin-left: auto; }
   .editor { flex: 1 1 auto; display: flex; min-height: 0; position: relative; overflow: hidden; }
   #gutter {
-    flex: 0 0 auto; min-width: 44px; margin: 0; padding: 14px 8px 14px 10px; overflow: hidden;
-    text-align: right; color: #56608a; background: rgba(255,255,255,.025);
-    border-right: 1px solid rgba(150,160,220,.1);
-    font: 12.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    flex: 0 0 auto; min-width: 42px; margin: 0; padding: 10px 8px 10px 8px; overflow: hidden;
+    text-align: right; color: var(--muted); background: var(--pane);
+    border-right: 1px solid var(--border-muted);
+    font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     white-space: pre; user-select: none;
   }
   /* 代码高亮编辑器：透明 textarea 叠在高亮 <pre> 之上，两者字体度量完全一致并同步滚动。 */
   .code-stack { flex: 1 1 auto; position: relative; min-width: 0; overflow: hidden; }
   .code-font {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12.5px; line-height: 1.65; font-weight: 400; font-style: normal;
+    font-size: 12.5px; line-height: 1.6; font-weight: 400; font-style: normal;
     letter-spacing: normal; tab-size: 2; -moz-tab-size: 2; white-space: pre;
   }
   #highlight, textarea#code {
-    position: absolute; inset: 0; margin: 0; padding: 14px; border: 0;
+    position: absolute; inset: 0; margin: 0; padding: 10px 12px; border: 0;
     box-sizing: border-box; overflow: auto;
   }
-  #highlight { pointer-events: none; color: #d9defc; background: transparent; z-index: 0; }
+  #highlight { pointer-events: none; color: var(--text); background: transparent; z-index: 0; }
   #highlight code { font: inherit; color: inherit; background: none; padding: 0; }
   textarea#code {
     resize: none; outline: 0; z-index: 1;
-    background: transparent; color: transparent; caret-color: #f2f3ff;
+    background: transparent; color: transparent; caret-color: var(--text);
     -webkit-text-fill-color: transparent;
   }
-  textarea#code::selection { background: rgba(120, 110, 255, .38); color: transparent; -webkit-text-fill-color: transparent; }
-  /* 语法配色（Lua / C 共用） */
-  .tk-kw { color: #c792ea; }
-  .tk-builtin { color: #82aaff; }
-  .tk-fn { color: #82aaff; }
-  .tk-str { color: #c3e88d; }
-  .tk-num { color: #f78c6c; }
-  .tk-com { color: #6b7394; font-style: italic; }
-  .tk-op { color: #89ddff; }
-  .tk-pre { color: #f07178; }
-  .tk-type { color: #ffcb6b; }
-  .tk-const { color: #f78c6c; }
-  .tabs { display: flex; gap: 4px; }
+  textarea#code::selection { background: var(--selection); color: transparent; -webkit-text-fill-color: transparent; }
+  /* 语法配色：GitHub Light / GitHub Dark */
+  .tk-kw { color: var(--tk-kw); }
+  .tk-builtin { color: var(--tk-builtin); }
+  .tk-fn { color: var(--tk-fn); }
+  .tk-str { color: var(--tk-str); }
+  .tk-num { color: var(--tk-num); }
+  .tk-com { color: var(--tk-com); font-style: italic; }
+  .tk-op { color: var(--tk-op); }
+  .tk-pre { color: var(--tk-pre); }
+  .tk-type { color: var(--tk-type); }
+  .tk-const { color: var(--tk-const); }
+  .tabs { display: flex; gap: 2px; align-self: stretch; margin: -4px 0; }
   .tab {
-    background: transparent; border: 1px solid transparent; color: #9aa3c7; font-size: 12.5px; padding: 4px 11px;
+    background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+    color: var(--muted); font-size: 12.5px; padding: 4px 10px; height: auto;
   }
-  .tab.active { color: #ecebff; background: rgba(109,93,240,.28); border-color: rgba(150,160,220,.25); }
+  .tab:hover:not(:disabled) { background: transparent; color: var(--text); }
+  .tab.active { color: var(--text); font-weight: 600; border-bottom-color: #fd8c73; }
+  html[data-theme="dark"] .tab.active { border-bottom-color: #f78166; }
   .view {
-    flex: 1 1 auto; margin: 0; padding: 14px; overflow: auto; min-height: 0;
-    font: 12.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    color: #b9f0d6; white-space: pre; tab-size: 2;
+    flex: 1 1 auto; margin: 0; padding: 10px 12px; overflow: auto; min-height: 0;
+    font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: var(--text); background: var(--pane); white-space: pre; tab-size: 2;
   }
   .view.wrap { white-space: pre-wrap; word-break: break-word; }
   .view[hidden] { display: none; }
-  #output .err, .view .err { color: #ff9a9a; }
-  #output .sys, .view .sys { color: #8f98c4; }
+  #output .err, .view .err { color: var(--err); }
+  #output .sys, .view .sys { color: var(--muted); }
   #jit-progress {
-    display: none; padding: 8px 12px; border-bottom: 1px solid rgba(150,160,220,.13);
-    font-size: 12px; color: #9aa3c7;
+    display: none; padding: 6px 10px; border-bottom: 1px solid var(--border);
+    font-size: 12px; color: var(--muted); background: var(--chrome);
   }
   #jit-progress.show { display: block; }
-  .bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; margin-top: 5px; }
-  .bar > i { display: block; height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, #6d5df0, #3fd0a4); transition: width .15s; }
+  .bar { height: 4px; border-radius: 2px; background: var(--bar-bg); overflow: hidden; margin-top: 5px; }
+  .bar > i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--bar); transition: width .15s; }
   .bar.indet > i { width: 35% !important; animation: slide 1.2s ease-in-out infinite; }
   @keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
-  footer { width: 100%; flex: 0 0 auto; margin-top: 8px; color: #6f789c; font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-  code { color: #c3a6ff; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   @media (max-width: 900px) {
     body { height: auto; min-height: 100vh; overflow: auto; }
     main { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; flex: 0 0 auto; }
     main .panel { height: 70vh; min-height: 360px; }
   }
-  #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; background: #070812; color: #9aa3c7; font-size: 14px; z-index: 10; transition: opacity .3s; }
-  #loading .box { width: min(420px, 80vw); text-align: center; }
-  #loading .bar { height: 9px; margin-top: 10px; }
-  #loading-detail { font-size: 12px; color: #6f789c; margin-top: 6px; min-height: 18px; }
-  .spinner { width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(195,166,255,.18); border-top-color: #c3a6ff; animation: spin .9s linear infinite; }
+  #loading {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px;
+    background: var(--bg); color: var(--muted); font-size: 13px; z-index: 10; transition: opacity .3s;
+  }
+  #loading .box { width: min(380px, 80vw); text-align: center; }
+  #loading .bar { height: 4px; margin-top: 10px; }
+  #loading-detail { font-size: 12px; color: var(--muted); margin-top: 6px; min-height: 18px; }
+  .spinner { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--muted); animation: spin .9s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
@@ -137,23 +219,19 @@
   <div id="loading-detail"></div>
 </div></div>
 
-<header>
+<div class="toolbar">
   <h1>FakeLua Playground</h1>
-  <span class="tag">WebAssembly · 字节码解释器 + clang.wasm JIT</span>
-  <a href="https://github.com/esrrhs/fakelua" target="_blank" rel="noopener">GitHub · esrrhs/fakelua</a>
+  <a href="https://github.com/esrrhs/fakelua" target="_blank" rel="noopener">GitHub</a>
+  <label for="examples">示例</label>
+  <select id="examples"><option value="">— 选择示例 —</option></select>
+  <button id="run-interp" class="primary" disabled title="Ctrl/⌘ + Enter">解释器运行</button>
+  <button id="run-jit" disabled>JIT 运行</button>
+  <button id="gen-bc" disabled>生成字节码</button>
+  <button id="gen-c" disabled>生成 C 代码</button>
+  <button id="reset" disabled>重置状态</button>
   <span class="spacer"></span>
   <span id="status">正在加载引擎…</span>
-</header>
-
-<div class="toolbar">
-  <label for="examples">示例代码</label>
-  <select id="examples"><option value="">— 选择示例 —</option></select>
-  <button id="run-interp" disabled>解释器运行</button>
-  <button id="run-jit" class="jit" disabled>JIT 运行</button>
-  <button id="gen-bc" class="ghost" disabled>生成字节码</button>
-  <button id="gen-c" class="ghost" disabled>生成 C 代码</button>
-  <button id="reset" class="ghost" disabled>重置状态</button>
-  <span class="hint"><code>Ctrl/⌘ + Enter</code> 解释器运行 · <code>Tab</code> 缩进</span>
+  <button id="theme-toggle" class="theme" type="button" title="切换浅色 / 深色主题">深色</button>
 </div>
 
 <main>
@@ -180,8 +258,8 @@
         <button class="tab" data-tab="ccode" role="tab">生成 C 代码</button>
       </div>
       <span class="spacer"></span>
-      <button id="copy" class="ghost small">复制</button>
-      <button id="clear" class="ghost small">清空</button>
+      <button id="copy" class="small">复制</button>
+      <button id="clear" class="small">清空</button>
     </div>
     <div id="jit-progress">
       <span id="jit-progress-text">正在加载 clang.wasm 工具链…</span>
@@ -192,12 +270,6 @@
     <pre id="ccode" class="view" hidden><span class="sys">-- 点击「生成 C 代码」查看编译生成的 C 翻译单元</span></pre>
   </section>
 </main>
-
-<footer>
-  <span>整条链路都在浏览器本地完成：引擎与 Lua 状态在 fakelua_web.wasm；「解释器运行」执行字节码，「JIT 运行」把生成的 C 交给懒加载的 clang 22/wasm-ld（约 29MB 资产，CDN 固定版本）在 Web Worker 中编译为 guest wasm，共享 memory 与 indirect table 后执行。<code>print</code> 输出显示在「运行输出」。</span>
-  <span id="build-info">fakelua playground · wasm 原生异常 · 无外部原生模块</span>
-</footer>
-
 <script id="examples-data" type="application/json">
 [
  {
@@ -458,7 +530,19 @@ self.onmessage = async (ev) => {
     }
   }
 
+  // 静态资源版本号：GitHub Pages 部署时由 .github/workflows/pages.yml 替换为
+  // fakelua_web.wasm + fakelua_web.js 内容的短哈希，并同步给引入 glue 脚本的标签
+  // 加上 ?v= 参数，避免部署后新 index.html 配到浏览器缓存里的旧 wasm/js（Pages
+  // 的 cache-control 为 max-age=600）。本地构建 / npm test 不替换，保持原样加载。
+  var ASSET_VER = '__FAKELUA_ASSET_VER__';
+  function assetVersionQuery() {
+    if (!ASSET_VER || ASSET_VER.indexOf('__FAKELUA' + '_ASSET_VER__') >= 0) return '';
+    return '?v=' + encodeURIComponent(ASSET_VER);
+  }
+
   var Module = {
+    locateFile: (path, prefix) => (prefix || '') + path +
+      (/^fakelua_web\.(wasm|js|data)$/.test(path) ? assetVersionQuery() : ''),
     // Lua 的 print 由原生回调直接捕获进输出面板，并不走 stdio；
     // 这里收到的只是引擎自身的诊断日志（探测性直编会产生预期内的语义
     // 错误）。默认不污染控制台；需要排查时在 DevTools 执行
@@ -1189,7 +1273,7 @@ self.onmessage = async (ev) => {
     hl.scrollLeft = code.scrollLeft;
     const gutter = document.getElementById('gutter');
     // textarea 出现横向滚动条时可视高度变小，行号栏底部补同样高度，滚到底时仍对齐。
-    gutter.style.paddingBottom = (14 + (code.offsetHeight - code.clientHeight)) + 'px';
+    gutter.style.paddingBottom = (10 + (code.offsetHeight - code.clientHeight)) + 'px';
     gutter.scrollTop = code.scrollTop;
   }
 
@@ -1294,7 +1378,23 @@ self.onmessage = async (ev) => {
     }
   }
 
+  // ── 主题切换 ──
+  function setupThemeToggle() {
+    const btn = document.getElementById('theme-toggle');
+    const apply = (t) => {
+      document.documentElement.setAttribute('data-theme', t);
+      btn.textContent = t === 'dark' ? '浅色' : '深色';
+    };
+    apply(document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light');
+    btn.addEventListener('click', () => {
+      const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      apply(next);
+      try { localStorage.setItem('fakelua-theme', next); } catch (e) {}
+    });
+  }
+
   window.addEventListener('DOMContentLoaded', () => {
+    setupThemeToggle();
     setupExamples();
     setupEditor();
     document.getElementById('run-interp').addEventListener('click', runInterp);

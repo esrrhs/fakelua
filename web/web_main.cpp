@@ -243,10 +243,30 @@ bool DefinesFileLevelMain(const std::string &src) {
     size_t line_start = 0;
     while (line_start <= src.size()) {
         const size_t nl = src.find('\n', line_start);
-        const size_t line_end = (nl == std::string::npos) ? src.size() : nl;
+        size_t line_end = (nl == std::string::npos) ? src.size() : nl;
+        // Tolerate CRLF line endings (e.g. source pasted from Windows).
+        if (line_end > line_start && src[line_end - 1] == '\r') {
+            --line_end;
+        }
         size_t p = line_start;
+        // Tolerate a UTF-8 BOM at the very beginning of the snippet.
+        if (line_start == 0 && src.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+            p = 3;
+        }
         while (p < line_end && (src[p] == ' ' || src[p] == '\t')) {
             ++p;
+        }
+        // Tolerate a leading block comment on the same line, e.g.
+        // "--[[ entry ]] function main()".
+        while (src.compare(p, 4, "--[[") == 0) {
+            const size_t close = src.find("]]", p + 4);
+            if (close == std::string::npos || close + 2 > line_end) {
+                break;
+            }
+            p = close + 2;
+            while (p < line_end && (src[p] == ' ' || src[p] == '\t')) {
+                ++p;
+            }
         }
         // "function" must start the line (a leading "local function main" is
         // not a global entry point).
