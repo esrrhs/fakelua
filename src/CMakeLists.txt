@@ -263,10 +263,10 @@ if (WIN32)
     if (NOT FAKELUA_MSYSTEM)
         set(FAKELUA_MSYSTEM "UCRT64")
     endif ()
-    set(FAKELUA_MINGW_PREFIX "$ENV{MINGW_PREFIX}")
-    if (NOT FAKELUA_MINGW_PREFIX)
-        string(TOLOWER "/${FAKELUA_MSYSTEM}" FAKELUA_MINGW_PREFIX)
-    endif ()
+    # Always use the MSYS2 POSIX mount prefix (e.g. /ucrt64, /mingw64) rather than
+    # $ENV{MINGW_PREFIX}, which Windows CMake may receive as a drive path (D:/.../ucrt64)
+    # whose ':' breaks colon-delimited POSIX PATH inside bash.
+    string(TOLOWER "/${FAKELUA_MSYSTEM}" FAKELUA_MINGW_PREFIX)
     set(MSYS2_BASH ${CMAKE_COMMAND} -E env MSYSTEM=${FAKELUA_MSYSTEM} ${BASH_EXECUTABLE} -l)
 
     # Windows x64: the freestanding TCC JIT (-nostdlib) never loads libtcc1.a, so the
