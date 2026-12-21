@@ -188,6 +188,21 @@ TEST(test_io, test_io_flush) {
     FakeluaDeleteState(s);
 }
 
+TEST(test_io, std_handles_are_file_objects_not_functions) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    CompileConfig config;
+
+    for (auto jit_type: AllJitTypes()) {
+        CompileFile(s, "./io/test_io_std_handles.lua", config);
+        double res = 0;
+        Call(s, jit_type, "test_io_std_handles", res);
+        EXPECT_NEAR(res, 5000, 0.5) << JitTypeName(jit_type);
+    }
+
+    FakeluaDeleteState(s);
+}
+
 TEST(test_io, test_io_input_output) {
     State *s = FakeluaNewState();
     ASSERT_NE(s, nullptr);
@@ -1055,7 +1070,7 @@ TEST(test_io, iterator_after_group_destruction_and_standard_handle_close_contrac
             return file, file:lines()
         end
         function io_standard_close_contracts()
-            assert(io.stdin():close() and io.stdout():close() and io.stderr():close())
+            assert(io.stdin:close() and io.stdout:close() and io.stderr:close())
             assert(not pcall(function() return io.read("invalid-format") end))
             local pending = io.popen("echo io_lifecycle", "r")
             assert(pending ~= nil)

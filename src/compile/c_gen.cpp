@@ -3573,6 +3573,13 @@ std::string CGen::CompileVar(const SyntaxTreeInterfacePtr &v) {
                             return std::format("(CVar){{.type_ = VAR_STRINGID, .data_.i = {}}}", StringId(kUtf8Pattern));
                         }
                     }
+                    // 拦截 io 标准流文件对象访问 (io.stdin / io.stdout / io.stderr)：
+                    // Lua 5.4 中它们是文件对象而非函数，编译为对内部取值函数的 0 参调用。
+                    if (base_var->GetName() == "io") {
+                        if (name == "stdin" || name == "stdout" || name == "stderr") {
+                            return std::format("FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"io.__std_{}\", 0)", name);
+                        }
+                    }
                 }
             }
         }

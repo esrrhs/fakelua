@@ -554,6 +554,11 @@ function compile_call(fs, node, preserve_multi, is_tail)
         end
     elseif node.func.tag == "field" then
         named = native_chain_name(node.func)
+        -- io.stderr.write(...)：io.stderr 是标准流文件对象，整条链按方法调用生成
+        if named ~= nil and (string.match(named, "^io%.stdin%.") or string.match(named, "^io%.stdout%.")
+            or string.match(named, "^io%.stderr%.")) then
+            named = nil
+        end
     end
 
     if named ~= nil then
@@ -719,7 +724,11 @@ function compile_exp(fs, node, preserve_multi)
         if chain ~= nil then
             ntag, nval = native_const_value(chain)
         end
-        if ntag ~= nil then
+        if ntag == nil and (chain == "io.stdin" or chain == "io.stdout" or chain == "io.stderr") then
+            -- io 标准流文件对象（Lua 5.4 语义）：运行期调用内部取值函数 io.__std_*
+            res = alloc_reg(fs)
+            emit(fs, OP_CALLNAME, res, 0, 1, add_const(fs, 4, "io.__std_" .. string.sub(chain, 4)))
+        elseif ntag ~= nil then
             res = alloc_reg(fs)
             emit(fs, OP_LOADK, res, 0, 0, add_const(fs, ntag, nval))
         else

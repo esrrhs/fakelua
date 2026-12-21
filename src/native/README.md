@@ -271,7 +271,7 @@ There are no `thread_local` variables left.
 | `io.input([file])` | vararg | Set/get default input file |
 | `io.output([file])` | vararg | Set/get default output file |
 | `io.lines([file, ...])` | vararg | Open file and return line iterator |
-| `io.stdin/stdout/stderr` | 0 | Standard stream file objects |
+| `io.stdin` / `io.stdout` / `io.stderr` | field | Standard stream file objects (not functions; calling `io.stderr()` raises an error, as in Lua 5.4) |
 
 **File object methods** (type `iofile`):
 

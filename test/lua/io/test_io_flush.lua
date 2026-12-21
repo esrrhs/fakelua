@@ -20,7 +20,7 @@ function test_io_flush()
     io.output(f)
     io.write("flush-default")
     io.flush()
-    io.output(io.stdout())
+    io.output(io.stdout)
     f:close()
 
     return 5000

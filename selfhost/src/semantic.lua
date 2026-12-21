@@ -486,6 +486,8 @@ end
         ["math.pi"] = true, ["math.huge"] = true,
         ["math.maxinteger"] = true, ["math.mininteger"] = true,
         ["utf8.charpattern"] = true, ["string.charpattern"] = true,
+        -- Lua 5.4 标准流文件对象（非函数），种子编译器编译为内部取值函数调用
+        ["io.stdin"] = true, ["io.stdout"] = true, ["io.stderr"] = true,
     }
     local function walk_callee(ctx, node)
         if node.tag == "ident" then

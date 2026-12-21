@@ -263,7 +263,7 @@ JIT 的错误边界链（`jit_error_boundary.h`）也挂在 `State` 上：链顶
 | `io.input([file])` | vararg | 设置/获取默认输入文件 |
 | `io.output([file])` | vararg | 设置/获取默认输出文件 |
 | `io.lines([file, ...])` | vararg | 打开文件返回行迭代器 |
-| `io.stdin/stdout/stderr` | 0 | 标准流文件对象 |
+| `io.stdin` / `io.stdout` / `io.stderr` | 字段 | 标准流文件对象（不是函数；与 Lua 5.4 一致，调用 `io.stderr()` 会报错） |
 
 Windows 上 `io.open` / `loadfile` / `dofile` / `os.getenv` / `os.tmpname` 以及 Boost.Filesystem 路径走 Boost.Nowide，Lua 字符串按 UTF-8。POSIX 不变。
 
