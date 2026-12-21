@@ -53,6 +53,18 @@ jobs:
           cp build-web/web/fakelua_web.js _site/fakelua_web.js
           cp build-web/web/fakelua_web.wasm _site/fakelua_web.wasm
           touch _site/.nojekyll
+          # Cache busting: GitHub Pages serves assets with cache-control max-age=600,
+          # so after a deploy a fresh index.html could otherwise load a stale cached
+          # fakelua_web.wasm / fakelua_web.js. Stamp both with a short content hash:
+          # replace the __FAKELUA_ASSET_VER__ token (used by Module.locateFile for the
+          # wasm fetch) and add ?v=<hash> to the generated <script src="fakelua_web.js">.
+          ASSET_VER=$(cat _site/fakelua_web.wasm _site/fakelua_web.js | sha256sum | cut -c1-12)
+          echo "ASSET_VER=${ASSET_VER}"
+          test "$(grep -c '__FAKELUA_ASSET_VER__' _site/index.html)" -ge 1
+          sed -i "s/__FAKELUA_ASSET_VER__/${ASSET_VER}/g" _site/index.html
+          sed -i -E "s#(<script[^>]*src=\")fakelua_web\.js(\")#\1fakelua_web.js?v=${ASSET_VER}\2#" _site/index.html
+          grep -n 'ASSET_VER = \|<script[^>]*src="fakelua_web' _site/index.html
+          grep -q "src=\"fakelua_web.js?v=${ASSET_VER}\"" _site/index.html
           ls -la _site
 
       - name: Setup Pages
