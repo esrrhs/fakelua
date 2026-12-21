@@ -208,6 +208,21 @@ std::string WrapInIife(const std::string &body) {
     return wrapped;
 }
 
+// Pick the diagnostic to show when every dialect-normalization attempt failed.
+// The verbatim attempt is rejected with "unsupported file-level statement" for
+// any ordinary imperative snippet; that rejection only means the snippet needs
+// the IIFE wrapper, so the wrapped attempt's diagnostic (for example an unknown
+// variable, or a function missing after reset) is the meaningful one. Any other
+// verbatim diagnostic, such as a syntax error in the user's own source, is
+// reported as-is instead of secondary errors from the wrapped retries.
+std::string SelectReportedError(const std::string &verbatim_error, const std::string &wrapped_error) {
+    constexpr std::string_view kFileLevelRejection = "unsupported file-level statement";
+    if (verbatim_error.find(kFileLevelRejection) != std::string::npos && !wrapped_error.empty()) {
+        return wrapped_error;
+    }
+    return verbatim_error;
+}
+
 } // namespace
 
 extern "C" {
@@ -228,8 +243,8 @@ const char *flweb_eval(const char *source) {
     if (TryCompile(s, source, error)) {
         return g_output.c_str();
     }
-    // Keep the diagnostic of the user's original source: the wrapped retries
-    // below shift line numbers and may replace it with secondary errors.
+    // Diagnostic of the user's original source; see SelectReportedError for
+    // when it is preferred over the wrapped retry's diagnostic.
     const std::string verbatim_error = error;
 
     // 2) Imperative/mixed snippet: IIFE wrapper plus declaration rewrite.
@@ -238,6 +253,7 @@ const char *flweb_eval(const char *source) {
     if (TryCompile(s, wrapped, error)) {
         return g_output.c_str();
     }
+    const std::string wrapped_error = error;
 
     // 3) Safety net: IIFE wrapper without rewriting, in case the conservative
     //    line rewrite touched something it should not have.
@@ -248,7 +264,7 @@ const char *flweb_eval(const char *source) {
     }
 
     g_output += "[error] ";
-    g_output += verbatim_error;
+    g_output += SelectReportedError(verbatim_error, wrapped_error);
     g_output.push_back('\n');
     return g_output.c_str();
 }
@@ -275,6 +291,7 @@ const char *flweb_generate_c(const char *source) {
     };
 
     std::string first_error;
+    std::string wrapped_error;
     for (size_t i = 0; i < 3; ++i) {
         const std::string &attempt = attempts[i];
         std::string c_code;
@@ -285,15 +302,16 @@ const char *flweb_generate_c(const char *source) {
             g_c_result += c_code;
             return g_c_result.c_str();
         }
-        // Report the verbatim attempt's diagnostic (line numbers match the
-        // user's source) instead of errors from the wrapped retries.
+        // Keep the verbatim and wrapped diagnostics for SelectReportedError.
         if (i == 0) {
             first_error = attempt_error;
+        } else if (i == 1) {
+            wrapped_error = attempt_error;
         }
     }
 
     g_c_result = "ERROR\n";
-    g_c_result += first_error;
+    g_c_result += SelectReportedError(first_error, wrapped_error);
     g_c_result.push_back('\n');
     return g_c_result.c_str();
 }
