@@ -7,14 +7,15 @@
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
+  html, body { height: 100%; }
   body {
-    margin: 0; min-height: 100vh; padding: 18px 18px 24px;
+    margin: 0; height: 100vh; height: 100dvh; padding: 10px 14px 8px; overflow: hidden;
     background: radial-gradient(1100px 650px at 50% -10%, #1d2140 0, #0c0f1e 55%, #070812 100%);
     color: #e7e9f7;
     font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
-    display: flex; flex-direction: column; align-items: center;
+    display: flex; flex-direction: column; align-items: stretch;
   }
-  header { width: 100%; max-width: 1240px; display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+  header { width: 100%; flex: 0 0 auto; display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
   header h1 { font-size: 18px; margin: 0; letter-spacing: .5px; }
   header a { color: #c3a6ff; text-decoration: none; font-size: 12px; }
   header a:hover { text-decoration: underline; }
@@ -24,7 +25,7 @@
   #status.ok { color: #7ee0b0; }
   #status.err { color: #ff9a9a; }
   .toolbar {
-    width: 100%; max-width: 1240px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    width: 100%; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     margin-bottom: 10px; padding: 8px 10px; border-radius: 12px;
     background: rgba(15, 19, 38, .7); border: 1px solid rgba(150, 160, 220, .14);
   }
@@ -33,9 +34,12 @@
     font: inherit; font-size: 13px; color: #ecebff; background: #171b33;
     border: 1px solid rgba(150,160,220,.25); border-radius: 8px; padding: 5px 8px; max-width: 320px;
   }
-  main { width: 100%; max-width: 1240px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-  .panel { background: rgba(15, 19, 38, .82); border: 1px solid rgba(150, 160, 220, .16); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; min-height: 520px; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+  main {
+    width: 100%; flex: 1 1 auto; min-height: 0; display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 12px;
+  }
+  .panel { background: rgba(15, 19, 38, .82); border: 1px solid rgba(150, 160, 220, .16); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; min-height: 0; min-width: 0; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+  .panel-bar { flex: 0 0 auto; }
   .panel-bar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid rgba(150,160,220,.13); background: rgba(255,255,255,.02); flex-wrap: wrap; }
   .panel-bar .name { font-size: 12px; color: #9aa3c7; letter-spacing: .4px; text-transform: uppercase; }
   button {
@@ -50,7 +54,7 @@
   button.small { font-size: 12px; padding: 3px 10px; }
   button:disabled { opacity: .45; cursor: wait; }
   .hint { font-size: 11px; color: #6f789c; margin-left: auto; }
-  .editor { flex: 1; display: flex; min-height: 460px; position: relative; }
+  .editor { flex: 1 1 auto; display: flex; min-height: 0; position: relative; overflow: hidden; }
   #gutter {
     flex: 0 0 auto; min-width: 44px; margin: 0; padding: 14px 8px 14px 10px; overflow: hidden;
     text-align: right; color: #56608a; background: rgba(255,255,255,.025);
@@ -58,19 +62,43 @@
     font: 12.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     white-space: pre; user-select: none;
   }
-  textarea {
-    flex: 1; width: 100%; resize: none; min-height: 460px; border: 0; outline: 0;
-    background: transparent; color: #d9defc; padding: 14px;
-    font: 12.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    tab-size: 2; white-space: pre; overflow: auto;
+  /* 代码高亮编辑器：透明 textarea 叠在高亮 <pre> 之上，两者字体度量完全一致并同步滚动。 */
+  .code-stack { flex: 1 1 auto; position: relative; min-width: 0; overflow: hidden; }
+  .code-font {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px; line-height: 1.65; font-weight: 400; font-style: normal;
+    letter-spacing: normal; tab-size: 2; -moz-tab-size: 2; white-space: pre;
   }
+  #highlight, textarea#code {
+    position: absolute; inset: 0; margin: 0; padding: 14px; border: 0;
+    box-sizing: border-box; overflow: auto;
+  }
+  #highlight { pointer-events: none; color: #d9defc; background: transparent; z-index: 0; }
+  #highlight code { font: inherit; color: inherit; background: none; padding: 0; }
+  textarea#code {
+    resize: none; outline: 0; z-index: 1;
+    background: transparent; color: transparent; caret-color: #f2f3ff;
+    -webkit-text-fill-color: transparent;
+  }
+  textarea#code::selection { background: rgba(120, 110, 255, .38); color: transparent; -webkit-text-fill-color: transparent; }
+  /* 语法配色（Lua / C 共用） */
+  .tk-kw { color: #c792ea; }
+  .tk-builtin { color: #82aaff; }
+  .tk-fn { color: #82aaff; }
+  .tk-str { color: #c3e88d; }
+  .tk-num { color: #f78c6c; }
+  .tk-com { color: #6b7394; font-style: italic; }
+  .tk-op { color: #89ddff; }
+  .tk-pre { color: #f07178; }
+  .tk-type { color: #ffcb6b; }
+  .tk-const { color: #f78c6c; }
   .tabs { display: flex; gap: 4px; }
   .tab {
     background: transparent; border: 1px solid transparent; color: #9aa3c7; font-size: 12.5px; padding: 4px 11px;
   }
   .tab.active { color: #ecebff; background: rgba(109,93,240,.28); border-color: rgba(150,160,220,.25); }
   .view {
-    flex: 1; margin: 0; padding: 14px; overflow: auto; min-height: 460px;
+    flex: 1 1 auto; margin: 0; padding: 14px; overflow: auto; min-height: 0;
     font: 12.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     color: #b9f0d6; white-space: pre; tab-size: 2;
   }
@@ -87,8 +115,13 @@
   .bar > i { display: block; height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, #6d5df0, #3fd0a4); transition: width .15s; }
   .bar.indet > i { width: 35% !important; animation: slide 1.2s ease-in-out infinite; }
   @keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
-  footer { width: 100%; max-width: 1240px; margin-top: 12px; color: #6f789c; font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  footer { width: 100%; flex: 0 0 auto; margin-top: 8px; color: #6f789c; font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   code { color: #c3a6ff; }
+  @media (max-width: 900px) {
+    body { height: auto; min-height: 100vh; overflow: auto; }
+    main { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; flex: 0 0 auto; }
+    main .panel { height: 70vh; min-height: 360px; }
+  }
   #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; background: #070812; color: #9aa3c7; font-size: 14px; z-index: 10; transition: opacity .3s; }
   #loading .box { width: min(420px, 80vw); text-align: center; }
   #loading .bar { height: 9px; margin-top: 10px; }
@@ -132,7 +165,10 @@
     </div>
     <div class="editor">
       <pre id="gutter" aria-hidden="true"></pre>
-      <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+      <div class="code-stack">
+      <pre id="highlight" class="code-font" aria-hidden="true"><code id="highlight-code"></code></pre>
+      <textarea id="code" class="code-font" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+      </div>
     </div>
   </section>
 
@@ -165,28 +201,28 @@
 <script id="examples-data" type="application/json">
 [
  {
-  "name": "1. 基础入门：Hello 与基本语法",
-  "code": "-- 基础入门：变量、函数、循环与表\nlocal function greet(name)\n  return \"Hello, \" .. name .. \"!\"\nend\n\nprint(greet(\"FakeLua\"))\n\nlocal langs = { \"Lua\", \"C\", \"WebAssembly\" }\nfor i, v in ipairs(langs) do\n  print(i, v)\nend\n\nlocal sum = 0\nfor i = 1, 100 do\n  sum = sum + i\nend\nprint(\"sum 1..100 =\", sum)\n\nlocal point = { x = 10, y = 20 }\nprint(\"point:\", point.x, point.y, point.x + point.y)\nprint(string.format(\"pi ~= %.4f\", 3.14159265))\n"
+  "name": "1. \u57fa\u7840\u5165\u95e8\uff1aHello \u4e0e\u57fa\u672c\u8bed\u6cd5",
+  "code": "-- \u57fa\u7840\u5165\u95e8\uff1a\u53d8\u91cf\u3001\u51fd\u6570\u3001\u5faa\u73af\u4e0e\u8868\nfunction greet(name)\n  return \"Hello, \" .. name .. \"!\"\nend\n\nfunction main()\n  print(greet(\"FakeLua\"))\n\n  local langs = { \"Lua\", \"C\", \"WebAssembly\" }\n  for i, v in ipairs(langs) do\n    print(i, v)\n  end\n\n  local sum = 0\n  for i = 1, 100 do\n    sum = sum + i\n  end\n  print(\"sum 1..100 =\", sum)\n\n  local point = { x = 10, y = 20 }\n  print(\"point:\", point.x, point.y, point.x + point.y)\n  print(string.format(\"pi ~= %.4f\", 3.14159265))\nend\n"
  },
  {
-  "name": "2. 递归斐波那契（对比解释器 / JIT 速度）",
-  "code": "-- 递归斐波那契：可分别用「解释器运行」和「JIT 运行」对比耗时\nlocal function fib(n)\n  if n \u003c 2 then\n    return n\n  end\n  return fib(n - 1) + fib(n - 2)\nend\n\nfor n = 10, 30, 5 do\n  print(\"fib(\" .. n .. \") =\", fib(n))\nend\n"
+  "name": "2. \u9012\u5f52\u6590\u6ce2\u90a3\u5951\uff08\u5bf9\u6bd4\u89e3\u91ca\u5668 / JIT \u901f\u5ea6\uff09",
+  "code": "-- \u9012\u5f52\u6590\u6ce2\u90a3\u5951\uff1a\u53ef\u5206\u522b\u7528\u300c\u89e3\u91ca\u5668\u8fd0\u884c\u300d\u548c\u300cJIT \u8fd0\u884c\u300d\u5bf9\u6bd4\u8017\u65f6\nfunction fib(n)\n  if n < 2 then\n    return n\n  end\n  return fib(n - 1) + fib(n - 2)\nend\n\nfunction main()\n  for n = 10, 30, 5 do\n    print(\"fib(\" .. n .. \") =\", fib(n))\n  end\nend\n"
  },
  {
-  "name": "3. 循环数值计算（热点循环）",
-  "code": "-- 循环数值计算：整数热点循环\nlocal n = 1000000\nlocal sum = 0\nfor i = 1, n do\n  sum = sum + i\nend\nprint(\"sum 1..\" .. n .. \" =\", sum)\n\nlocal squares = 0\nfor i = 1, 1000 do\n  squares = squares + i * i\nend\nprint(\"sum of squares 1..1000 =\", squares)\n\nlocal function is_prime(k)\n  if k \u003c 2 then return false end\n  local d = 2\n  while d * d \u003c= k do\n    if k % d == 0 then return false end\n    d = d + 1\n  end\n  return true\nend\n\nlocal primes = 0\nfor k = 2, 10000 do\n  if is_prime(k) then primes = primes + 1 end\nend\nprint(\"primes below 10000:\", primes)\n"
+  "name": "3. \u5faa\u73af\u6570\u503c\u8ba1\u7b97\uff08\u70ed\u70b9\u5faa\u73af\uff09",
+  "code": "-- \u5faa\u73af\u6570\u503c\u8ba1\u7b97\uff1a\u6574\u6570\u70ed\u70b9\u5faa\u73af\nfunction is_prime(k)\n  if k < 2 then return false end\n  local d = 2\n  while d * d <= k do\n    if k % d == 0 then return false end\n    d = d + 1\n  end\n  return true\nend\n\nfunction main()\n  local n = 1000000\n  local sum = 0\n  for i = 1, n do\n    sum = sum + i\n  end\n  print(\"sum 1..\" .. n .. \" =\", sum)\n\n  local squares = 0\n  for i = 1, 1000 do\n    squares = squares + i * i\n  end\n  print(\"sum of squares 1..1000 =\", squares)\n\n  local primes = 0\n  for k = 2, 10000 do\n    if is_prime(k) then primes = primes + 1 end\n  end\n  print(\"primes below 10000:\", primes)\nend\n"
  },
  {
-  "name": "4. Table 结构体与数组操作",
-  "code": "-- Table：结构体风格字段与数组操作\nlocal player = { name = \"昕\", level = 3, hp = 100 }\nplayer.level = player.level + 1\nplayer.hp = player.hp - 25\nprint(string.format(\"%s lv.%d hp=%d\", player.name, player.level, player.hp))\n\nlocal nums = { 5, 3, 9, 1, 7 }\ntable.insert(nums, 4)\ntable.sort(nums)\nprint(\"sorted:\", table.concat(nums, \", \"))\nprint(\"removed:\", table.remove(nums))\n\nlocal total = 0\nfor _, v in ipairs(nums) do\n  total = total + v\nend\nprint(\"count =\", #nums, \"total =\", total)\n\nlocal scores = { alice = 90, bob = 75, carol = 82 }\nlocal best, best_name = -1, \"\"\nfor k, v in pairs(scores) do\n  if v > best or (v == best and k \u003c best_name) then\n    best = v\n    best_name = k\n  end\nend\nprint(\"best:\", best_name, best)\n"
+  "name": "4. Table \u7ed3\u6784\u4f53\u4e0e\u6570\u7ec4\u64cd\u4f5c",
+  "code": "-- Table\uff1a\u7ed3\u6784\u4f53\u98ce\u683c\u5b57\u6bb5\u4e0e\u6570\u7ec4\u64cd\u4f5c\nfunction main()\n  local player = { name = \"\u6615\", level = 3, hp = 100 }\n  player.level = player.level + 1\n  player.hp = player.hp - 25\n  print(string.format(\"%s lv.%d hp=%d\", player.name, player.level, player.hp))\n\n  local nums = { 5, 3, 9, 1, 7 }\n  table.insert(nums, 4)\n  table.sort(nums)\n  print(\"sorted:\", table.concat(nums, \", \"))\n  print(\"removed:\", table.remove(nums))\n\n  local total = 0\n  for _, v in ipairs(nums) do\n    total = total + v\n  end\n  print(\"count =\", #nums, \"total =\", total)\n\n  local scores = { alice = 90, bob = 75, carol = 82 }\n  local best, best_name = -1, \"\"\n  for k, v in pairs(scores) do\n    if v > best or (v == best and k < best_name) then\n      best = v\n      best_name = k\n    end\n  end\n  print(\"best:\", best_name, best)\nend\n"
  },
  {
-  "name": "5. 闭包与高阶函数",
-  "code": "-- 闭包与高阶函数\nlocal function counter(start)\n  local n = start\n  return function()\n    n = n + 1\n    return n\n  end\nend\n\nlocal next_id = counter(100)\nprint(next_id(), next_id(), next_id())\n\nlocal function map(list, f)\n  local out = {}\n  for i, v in ipairs(list) do\n    out[i] = f(v)\n  end\n  return out\nend\n\nlocal function reduce(list, f, init)\n  local acc = init\n  for _, v in ipairs(list) do\n    acc = f(acc, v)\n  end\n  return acc\nend\n\nlocal nums = { 1, 2, 3, 4, 5 }\nlocal doubled = map(nums, function(x) return x * 2 end)\nprint(\"doubled:\", table.concat(doubled, \" \"))\nprint(\"sum:\", reduce(nums, function(a, b) return a + b end, 0))\nprint(\"product:\", reduce(nums, function(a, b) return a * b end, 1))\n\nlocal function adder(x)\n  return function(y) return x + y end\nend\nlocal add10 = adder(10)\nprint(\"add10(5) =\", add10(5))\n"
+  "name": "5. \u95ed\u5305\u4e0e\u9ad8\u9636\u51fd\u6570",
+  "code": "-- \u95ed\u5305\u4e0e\u9ad8\u9636\u51fd\u6570\nfunction counter(start)\n  local n = start\n  return function()\n    n = n + 1\n    return n\n  end\nend\n\nfunction map(list, f)\n  local out = {}\n  for i, v in ipairs(list) do\n    out[i] = f(v)\n  end\n  return out\nend\n\nfunction reduce(list, f, init)\n  local acc = init\n  for _, v in ipairs(list) do\n    acc = f(acc, v)\n  end\n  return acc\nend\n\nfunction adder(x)\n  return function(y) return x + y end\nend\n\nfunction main()\n  local next_id = counter(100)\n  print(next_id(), next_id(), next_id())\n\n  local nums = { 1, 2, 3, 4, 5 }\n  local doubled = map(nums, function(x) return x * 2 end)\n  print(\"doubled:\", table.concat(doubled, \" \"))\n  print(\"sum:\", reduce(nums, function(a, b) return a + b end, 0))\n  print(\"product:\", reduce(nums, function(a, b) return a * b end, 1))\n\n  local add10 = adder(10)\n  print(\"add10(5) =\", add10(5))\nend\n"
  },
  {
-  "name": "6. 标准库：JSON 与字符串模式匹配",
-  "code": "-- 标准库：JSON 与字符串模式匹配\nlocal text = '{\"name\":\"fakelua\",\"version\":2,\"tags\":[\"lua\",\"c\",\"wasm\"],\"fast\":true}'\nlocal doc = json.decode(text)\nprint(\"name =\", doc.name, \"version =\", doc.version, \"fast =\", tostring(doc.fast))\nprint(\"tags =\", table.concat(doc.tags, \"/\"))\n\nlocal encoded = json.encode({ lang = \"FakeLua\", backends = { \"INTERP\", \"WASM\" }, ok = true })\nprint(\"encoded =\", encoded)\n\nlocal date = \"released on 2026-12-21 by esrrhs\"\nlocal y, m, d = string.match(date, \"(%d+)-(%d+)-(%d+)\")\nprint(\"year =\", y, \"month =\", m, \"day =\", d)\n\nlocal words = {}\nfor w in string.gmatch(\"alpha, beta;gamma  delta\", \"[%a]+\") do\n  words[#words + 1] = string.upper(w)\nend\nprint(\"words:\", table.concat(words, \" | \"))\nprint(string.gsub(\"one two two three\", \"two\", \"2\"))\n"
+  "name": "6. \u6807\u51c6\u5e93\uff1aJSON \u4e0e\u5b57\u7b26\u4e32\u6a21\u5f0f\u5339\u914d",
+  "code": "-- \u6807\u51c6\u5e93\uff1aJSON \u4e0e\u5b57\u7b26\u4e32\u6a21\u5f0f\u5339\u914d\nfunction main()\n  local text = '{\"name\":\"fakelua\",\"version\":2,\"tags\":[\"lua\",\"c\",\"wasm\"],\"fast\":true}'\n  local doc = json.decode(text)\n  print(\"name =\", doc.name, \"version =\", doc.version, \"fast =\", tostring(doc.fast))\n  print(\"tags =\", table.concat(doc.tags, \"/\"))\n\n  local encoded = json.encode({ lang = \"FakeLua\", backends = { \"INTERP\", \"WASM\" }, ok = true })\n  print(\"encoded =\", encoded)\n\n  local date = \"released on 2026-12-21 by esrrhs\"\n  local y, m, d = string.match(date, \"(%d+)-(%d+)-(%d+)\")\n  print(\"year =\", y, \"month =\", m, \"day =\", d)\n\n  local words = {}\n  for w in string.gmatch(\"alpha, beta;gamma  delta\", \"[%a]+\") do\n    words[#words + 1] = string.upper(w)\n  end\n  print(\"words:\", table.concat(words, \" | \"))\n  print(string.gsub(\"one two two three\", \"two\", \"2\"))\nend\n"
  }
 ]
 </script>
@@ -498,6 +534,202 @@ self.onmessage = async (ev) => {
     EXAMPLES = [];
   }
 
+  // ── 语法高亮（纯前端、无外部依赖）──
+  function escapeHtml(t) {
+    return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function span(cls, text) {
+    return cls ? '<span class="' + cls + '">' + escapeHtml(text) + '</span>' : escapeHtml(text);
+  }
+  function wordSet(words) {
+    const o = Object.create(null);
+    words.split(' ').forEach((w) => { o[w] = true; });
+    return o;
+  }
+
+  var LUA_KW = wordSet('and break do else elseif end false for function goto if in local nil not or repeat return then true until while');
+  var LUA_CONST = wordSet('nil true false');
+  var LUA_BUILTIN = wordSet('print pairs ipairs type tostring tonumber error assert pcall xpcall select next setmetatable getmetatable rawget rawset rawequal rawlen require load collectgarbage unpack _G _VERSION self math string table io os json coroutine utf8 debug package container log random');
+
+  // Lua 长括号 [==[ ... ]==]，返回结束位置（不含）；未闭合则到文本末尾。
+  function luaLongBracketEnd(src, start) {
+    let i = start + 1;
+    let eq = 0;
+    while (src[i] === '=') { eq++; i++; }
+    if (src[i] !== '[') return -1;
+    const close = ']' + '='.repeat(eq) + ']';
+    const j = src.indexOf(close, i + 1);
+    return j < 0 ? src.length : j + close.length;
+  }
+
+  function highlightLua(src) {
+    let out = '';
+    let i = 0;
+    const n = src.length;
+    let prevWord = '';
+    while (i < n) {
+      const c = src[i];
+      // 注释
+      if (c === '-' && src[i + 1] === '-') {
+        let end;
+        if (src[i + 2] === '[') {
+          const lb = luaLongBracketEnd(src, i + 2);
+          end = lb < 0 ? src.indexOf('\n', i) : lb;
+        } else {
+          end = src.indexOf('\n', i);
+        }
+        if (end < 0) end = n;
+        out += span('tk-com', src.slice(i, end));
+        i = end;
+        continue;
+      }
+      // 字符串
+      if (c === '"' || c === "'") {
+        let j = i + 1;
+        while (j < n && src[j] !== c && src[j] !== '\n') {
+          if (src[j] === '\\') j++;
+          j++;
+        }
+        if (j < n && src[j] === c) j++;
+        out += span('tk-str', src.slice(i, j));
+        i = j;
+        continue;
+      }
+      if (c === '[' && (src[i + 1] === '[' || src[i + 1] === '=')) {
+        const lb = luaLongBracketEnd(src, i);
+        if (lb > 0) {
+          out += span('tk-str', src.slice(i, lb));
+          i = lb;
+          continue;
+        }
+      }
+      // 数字
+      if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
+        const m = /^(?:0[xX][0-9a-fA-F]*(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?[0-9]+)?|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)/.exec(src.slice(i));
+        const text = m && m[0] ? m[0] : c;
+        out += span('tk-num', text);
+        i += text.length;
+        continue;
+      }
+      // 标识符 / 关键字
+      if (/[A-Za-z_]/.test(c)) {
+        let j = i + 1;
+        while (j < n && /[A-Za-z0-9_]/.test(src[j])) j++;
+        const w = src.slice(i, j);
+        let k = j;
+        while (k < n && (src[k] === ' ' || src[k] === '\t')) k++;
+        let cls = null;
+        if (LUA_KW[w]) cls = LUA_CONST[w] ? 'tk-const' : 'tk-kw';
+        else if (prevWord === 'function') cls = 'tk-fn';
+        else if (LUA_BUILTIN[w]) cls = 'tk-builtin';
+        else if (src[k] === '(') cls = 'tk-fn';
+        out += span(cls, w);
+        if (w !== 'local') prevWord = w;
+        i = j;
+        continue;
+      }
+      // 运算符
+      if ('+-*/%^#=<>~&|.:'.indexOf(c) >= 0) {
+        let j = i + 1;
+        const two = src.slice(i, i + 2);
+        if (two === '//' || two === '==' || two === '~=' || two === '<=' || two === '>=' || two === '..' || two === '<<' || two === '>>') j = i + 2;
+        else if (src.slice(i, i + 3) === '...') j = i + 3;
+        out += span('tk-op', src.slice(i, j));
+        i = j;
+        continue;
+      }
+      out += escapeHtml(c);
+      if (c !== ' ' && c !== '\t' && c !== '\n' && c !== '(') prevWord = '';
+      i++;
+    }
+    return out;
+  }
+
+  var C_KW = wordSet('if else for while do return goto switch case default break continue sizeof typedef extern static inline const volatile register auto struct union enum void restrict _Bool _Static_assert _Alignas _Alignof thread_local _Thread_local');
+  var C_TYPE = wordSet('int long short char float double signed unsigned bool int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t size_t intptr_t uintptr_t ptrdiff_t CVar State VarClosure FILE');
+
+  function highlightC(src) {
+    let out = '';
+    let i = 0;
+    const n = src.length;
+    let atLineStart = true;
+    while (i < n) {
+      const c = src[i];
+      if (c === '\n') { out += '\n'; atLineStart = true; i++; continue; }
+      // 预处理指令（整行，支持行尾反斜杠续行）
+      if (c === '#' && atLineStart) {
+        let j = i;
+        while (j < n) {
+          if (src[j] === '\n' && src[j - 1] !== '\\') break;
+          j++;
+        }
+        out += span('tk-pre', src.slice(i, j));
+        i = j;
+        continue;
+      }
+      if (c === ' ' || c === '\t') { out += c; i++; continue; }
+      atLineStart = false;
+      if (c === '/' && src[i + 1] === '/') {
+        let j = src.indexOf('\n', i);
+        if (j < 0) j = n;
+        out += span('tk-com', src.slice(i, j));
+        i = j;
+        continue;
+      }
+      if (c === '/' && src[i + 1] === '*') {
+        let j = src.indexOf('*/', i + 2);
+        j = j < 0 ? n : j + 2;
+        out += span('tk-com', src.slice(i, j));
+        i = j;
+        continue;
+      }
+      if (c === '"' || c === "'") {
+        let j = i + 1;
+        while (j < n && src[j] !== c && src[j] !== '\n') {
+          if (src[j] === '\\') j++;
+          j++;
+        }
+        if (j < n && src[j] === c) j++;
+        out += span('tk-str', src.slice(i, j));
+        i = j;
+        continue;
+      }
+      if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
+        const m = /^(?:0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)[uUlLfF]*/.exec(src.slice(i));
+        const text = m && m[0] ? m[0] : c;
+        out += span('tk-num', text);
+        i += text.length;
+        continue;
+      }
+      if (/[A-Za-z_]/.test(c)) {
+        let j = i + 1;
+        while (j < n && /[A-Za-z0-9_]/.test(src[j])) j++;
+        const w = src.slice(i, j);
+        let k = j;
+        while (k < n && (src[k] === ' ' || src[k] === '\t')) k++;
+        let cls = null;
+        if (C_KW[w]) cls = 'tk-kw';
+        else if (C_TYPE[w]) cls = 'tk-type';
+        else if (w === 'NULL' || w === 'true' || w === 'false') cls = 'tk-const';
+        else if (src[k] === '(') cls = 'tk-fn';
+        out += span(cls, w);
+        i = j;
+        continue;
+      }
+      if ('+-*/%=<>!&|^~?:.,;(){}[]'.indexOf(c) >= 0) {
+        out += span('tk-op', c);
+        i++;
+        continue;
+      }
+      out += escapeHtml(c);
+      i++;
+    }
+    return out;
+  }
+
+  // 原始文本单独保存：复制按钮始终复制原文，而不是高亮后的 DOM。
+  var viewRawText = { output: '', bytecode: '', ccode: '' };
+
   // ── 输出面板与标签页 ──
   var activeTab = 'output';
   function showTab(name) {
@@ -521,12 +753,23 @@ self.onmessage = async (ev) => {
 
   function setViewText(id, text, cls) {
     const el = document.getElementById(id);
+    viewRawText[id] = text;
     el.textContent = '';
-    const span = document.createElement('span');
-    if (cls) span.className = cls;
-    span.textContent = text;
-    el.appendChild(span);
+    if (id === 'ccode' && !cls) {
+      el.innerHTML = highlightC(text);
+    } else {
+      const span = document.createElement('span');
+      if (cls) span.className = cls;
+      span.textContent = text;
+      el.appendChild(span);
+    }
     el.scrollTop = 0;
+    el.scrollLeft = 0;
+  }
+
+  function clearOutput() {
+    document.getElementById('output').textContent = '';
+    viewRawText.output = '';
   }
 
   function setStatus(text, cls) {
@@ -808,6 +1051,7 @@ self.onmessage = async (ev) => {
   function runInterp() {
     if (busy || !engineReady) return;
     showTab('output');
+    clearOutput();
     setBusy(true);
     setStatus('解释器运行中…');
     appendOutput('\n── 解释器运行（JIT_INTERP） · ' + new Date().toLocaleTimeString() + ' ──\n', 'sys');
@@ -859,6 +1103,7 @@ self.onmessage = async (ev) => {
   async function runJit() {
     if (busy || !engineReady) return;
     showTab('output');
+    clearOutput();
     if (clangOverrideError) {
       appendOutput('\n[jit] ' + clangOverrideError, 'err');
       setStatus('JIT 配置被拒绝', 'err');
@@ -937,6 +1182,26 @@ self.onmessage = async (ev) => {
   }
 
   // ── 编辑器：行号、Tab 缩进、快捷键 ──
+  function syncEditorScroll() {
+    const code = document.getElementById('code');
+    const hl = document.getElementById('highlight');
+    hl.scrollTop = code.scrollTop;
+    hl.scrollLeft = code.scrollLeft;
+    const gutter = document.getElementById('gutter');
+    // textarea 出现横向滚动条时可视高度变小，行号栏底部补同样高度，滚到底时仍对齐。
+    gutter.style.paddingBottom = (14 + (code.offsetHeight - code.clientHeight)) + 'px';
+    gutter.scrollTop = code.scrollTop;
+  }
+
+  function updateHighlight() {
+    const code = document.getElementById('code');
+    let v = code.value;
+    // 末尾换行后补一个空格，保证高亮层与 textarea 的可滚动高度一致。
+    if (v === '' || v.charAt(v.length - 1) === '\n') v += ' ';
+    document.getElementById('highlight-code').innerHTML = highlightLua(v);
+    syncEditorScroll();
+  }
+
   function updateGutter() {
     const code = document.getElementById('code');
     const gutter = document.getElementById('gutter');
@@ -944,16 +1209,19 @@ self.onmessage = async (ev) => {
     let s = '';
     for (let i = 1; i <= n; i++) s += i + '\n';
     if (gutter.textContent !== s) gutter.textContent = s;
-    gutter.scrollTop = code.scrollTop;
+    syncEditorScroll();
     document.getElementById('editor-info').textContent = n + ' 行';
+  }
+
+  function refreshEditor() {
+    updateGutter();
+    updateHighlight();
   }
 
   function setupEditor() {
     const code = document.getElementById('code');
-    code.addEventListener('input', updateGutter);
-    code.addEventListener('scroll', () => {
-      document.getElementById('gutter').scrollTop = code.scrollTop;
-    });
+    code.addEventListener('input', refreshEditor);
+    code.addEventListener('scroll', syncEditorScroll);
     code.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
@@ -979,10 +1247,10 @@ self.onmessage = async (ev) => {
         } else {
           code.setRangeText('  ', start, end, 'end');
         }
-        updateGutter();
+        refreshEditor();
       }
     });
-    updateGutter();
+    refreshEditor();
   }
 
   function setupExamples() {
@@ -1002,14 +1270,16 @@ self.onmessage = async (ev) => {
       const i = Number(sel.value);
       if (sel.value === '' || !EXAMPLES[i]) return;
       code.value = EXAMPLES[i].code;
-      updateGutter();
+      refreshEditor();
       code.focus();
     });
-    updateGutter();
+    refreshEditor();
   }
 
   async function copyActive() {
-    const text = document.getElementById(activeTab).textContent;
+    const text = viewRawText[activeTab] !== undefined && activeTab !== 'output'
+      ? viewRawText[activeTab]
+      : document.getElementById(activeTab).textContent;
     try {
       await navigator.clipboard.writeText(text);
       setStatus('已复制「' + ({ output: '运行输出', bytecode: '字节码', ccode: '生成 C 代码' })[activeTab] + '」', 'ok');
@@ -1035,6 +1305,7 @@ self.onmessage = async (ev) => {
     document.getElementById('copy').addEventListener('click', copyActive);
     document.getElementById('clear').addEventListener('click', () => {
       document.getElementById(activeTab).textContent = '';
+      viewRawText[activeTab] = '';
     });
     document.querySelectorAll('.tab').forEach((b) => {
       b.addEventListener('click', () => showTab(b.dataset.tab));

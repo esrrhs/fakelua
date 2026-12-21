@@ -231,6 +231,68 @@ std::string SelectReportedError(const std::string &verbatim_error, const std::st
 }
 
 
+// Playground entry convention: a snippet written in the standard FakeLua style
+// (file-level "function name()" definitions, including "function main()") only
+// registers its functions when compiled, exactly like a native translation
+// unit. So that pressing Run on such a snippet actually executes it, the page
+// calls the global main once after a successful verbatim compile, when the
+// snippet itself defines a file-level "function main". Snippets that went
+// through the IIFE wrapper already ran their top-level statements (including an
+// explicit main() call), so they never reach this path.
+bool DefinesFileLevelMain(const std::string &src) {
+    size_t line_start = 0;
+    while (line_start <= src.size()) {
+        const size_t nl = src.find('\n', line_start);
+        const size_t line_end = (nl == std::string::npos) ? src.size() : nl;
+        size_t p = line_start;
+        while (p < line_end && (src[p] == ' ' || src[p] == '\t')) {
+            ++p;
+        }
+        // "function" must start the line (a leading "local function main" is
+        // not a global entry point).
+        if (src.compare(p, 8, "function") == 0 && p + 8 < line_end &&
+            (src[p + 8] == ' ' || src[p + 8] == '\t')) {
+            size_t q = p + 8;
+            while (q < line_end && (src[q] == ' ' || src[q] == '\t')) {
+                ++q;
+            }
+            if (src.compare(q, 4, "main") == 0) {
+                size_t r = q + 4;
+                while (r < line_end && (src[r] == ' ' || src[r] == '\t')) {
+                    ++r;
+                }
+                if (r < line_end && src[r] == '(') {
+                    return true;
+                }
+            }
+        }
+        if (nl == std::string::npos) {
+            break;
+        }
+        line_start = nl + 1;
+    }
+    return false;
+}
+
+// Call the registered global main on the given backend and append a runtime
+// error (if any) to the captured output, mirroring what the chunk initializer
+// does for runtime errors raised by wrapped snippets.
+void RunMainEntry(fakelua::State *s, fakelua::JITType jt) {
+    if (s->GetVM().FindFunction("main") == nullptr) {
+        return;
+    }
+    try {
+        fakelua::State::ConstAllocScope const_alloc(s);
+        FakeluaCallByName(s, static_cast<int>(jt), "main", 0);
+    } catch (const std::exception &e) {
+        g_output += "[error] ";
+        g_output += e.what();
+        g_output.push_back('\n');
+    } catch (...) {
+        g_output += "[error] unknown C++ exception while calling main\n";
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Bytecode listing (flweb_generate_bytecode)
 // ---------------------------------------------------------------------------
@@ -578,6 +640,9 @@ const char *flweb_eval(const char *source) {
     //    accepted here and named functions become durable VM globals.
     std::string error;
     if (TryCompile(s, source, error)) {
+        if (DefinesFileLevelMain(source)) {
+            RunMainEntry(s, fakelua::JIT_INTERP);
+        }
         return g_output.c_str();
     }
     // Diagnostic of the user's original source; see SelectReportedError for
@@ -718,6 +783,20 @@ const char *flweb_attach_jit(int bind_table_idx, int manifest_addr, unsigned int
         if (init_ptr != nullptr) {
             fakelua::State::ConstAllocScope const_alloc(s);
             fakelua::inter::DispatchCall(s, init_ptr, nullptr, 0, fakelua::JIT_WASM);
+        }
+        // Standard-style snippet defining "function main": run it, matching
+        // flweb_eval. The manifest describes this guest image only, so a
+        // main left over from an earlier snippet is not re-run.
+        bool image_defines_main = false;
+        for (unsigned int i = 0; i < count; ++i) {
+            const FlAotFunction &e = manifest[i];
+            if (e.lua_name != nullptr && std::string_view(e.lua_name) == "main") {
+                image_defines_main = true;
+                break;
+            }
+        }
+        if (image_defines_main) {
+            RunMainEntry(s, fakelua::JIT_WASM);
         }
         return g_output.c_str();
     } catch (const std::exception &e) {
