@@ -22,9 +22,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/ccache
-          key: windows-ccache-${{ github.ref }}
+          key: windows-ucrt64-ccache-${{ github.ref }}
           restore-keys: |
-            windows-ccache-
+            windows-ucrt64-ccache-
 
       - name: Cache CPM dependencies
         uses: actions/cache@v4
@@ -118,18 +118,18 @@ jobs:
       - name: Setup MSYS2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
             git
             make
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-lua54
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-ccache
-            mingw-w64-x86_64-python
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-lua
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-python
 
       # MSYS2 没有 redis 包。Windows 用 tporadowski 的 Redis 移植版。
       - name: Install Redis

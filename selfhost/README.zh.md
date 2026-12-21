@@ -10,7 +10,7 @@
 ## 架构与边界
 
 - **纯 Lua 编译前端与驱动（`selfhost/src/`）**：
-  - 按职责拆分为多个 `package` 模块：`lexer`（词法）、`parser`（字符串转义解码与 AST）、`semantic`（作用域、`<const>`、`goto`/label、kernel 模式、常量折叠与上限检查）、`type_infer`（类型推导与特化分析）、`spec_emit`（表结构特化发射）、`codegen`（C 代码生成）、`bc_gen`（`JIT_INTERP` 字节码生成）、`embedded_runtime`（内嵌 `c_runtime_cov.h`）、`driver`（CLI 解析、输入收集、胶水模板、GCC/TCC 链接与 `FLSDK001` SDK 处理）、`main`（编译入口与 `init`/`update`/`fini`）。跨模块调用通过 `package "Name"` 声明并以 `Name.fn(...)` 调用。
+  - 按职责拆分为多个 `package` 模块：`lexer`（词法）、`parser`（字符串转义解码与 AST）、`semantic`（作用域、`<const>`、`goto`/label、kernel 模式、常量折叠与上限检查）、`type_infer`（类型推导与特化分析）、`spec_emit`（表结构特化发射）、`table_spec`（表结构特化分析）、`native_emit`（原生类型与表特化 C 代码发射辅助）、`codegen`（C 代码生成）、`bc_gen`（`JIT_INTERP` 字节码生成）、`embedded_runtime`（内嵌 `c_runtime_cov.h`）、`driver`（CLI 解析、输入收集、胶水模板、GCC/TCC 链接与 `FLSDK001` SDK 处理）、`main`（编译入口与 `init`/`update`/`fini`）。跨模块调用通过 `package "Name"` 声明并以 `Name.fn(...)` 调用。
   - 完整实现词法、语法、语义校验（`<const>`、`goto`/label、`--mode=kernel`、文件级常量求值、参数/寄存器上限模拟、`_VERSION` 与 `math`/`string`/`utf8` 静态常量折叠、宿主符号裁剪等）。
   - 完整实现类型推导与优化代码生成：按函数参数数学特化克隆分发、表结构特化（`flua_spec_*`）、表达式级数值/表访问守卫快路径、`math`/`string` 原生调用内联、流式 C 代码生成，以及内嵌运行时头（缺省免外部头文件）。
   - 内置纯 Lua 编译驱动：负责读入源码、生成 C 与胶水代码，并调用 GCC 或内置 TCC 工具链编译链接为可执行文件。
@@ -56,7 +56,8 @@
 ### 自举编译器驱动完整 `unit_tests`
 
 - 设置 `FAKELUA_SELFHOST_COMPILER=<path/to/compiler_v2>` 后，`Compiler::CompileFile` / `CompileString` 把每次编译发送给常驻的 `compiler_v2 --worker` 进程（POSIX）。TCC/GCC JIT 通过 AOT 清单加载自举编译器生成的 C 代码；`JIT_INTERP` 加载 `bc_gen.lua` 生成的 `FLBC0001` 字节码。宿主注册的 native 函数与模块根以符号表形式传入。编译过程不会回退到 C++ 种子前端。`skip_jit` 请求只解析源码并返回语法树，因此仍走种子前端。该模式不支持 Windows。
-- CI 运行排除 `selfhost_*` 测试（它们会自行构建并运行自举编译器，已用种子前端单独运行），以及 191 个 `infer.*` 用例和 `exception.spec_assign_nonnumeric_int_throws`。这 192 个用例断言 C++ 种子 `CGen` 经类型推导后生成的 C 代码形态（原生类型局部变量与原生数学特化克隆体）；自举 codegen 的特化克隆体委托通用 `__dyn` CVar 路径，不生成这种 C 代码形态。其余 41 个 `infer.*` 用例照常运行。
+- 自举编译器生成与 C++ 种子 `CGen` 一致的原生类型 C 代码：原生 `int64_t` / `double` / `bool` 局部变量与表达式、原生算术、比较、控制流与数值 `for` 循环、数学参数特化克隆体的原生函数体（非数值实参时分派到通用 `__dyn` 克隆体），以及表结构特化。
+- CI 运行仅排除 `selfhost_*` 测试（它们会自行构建并运行自举编译器，已用种子前端单独运行）；其余全部 `unit_tests` 用例（包括全部 `infer.*` 用例）均由 `compiler_v2` 驱动运行。
 - 本地运行（在 `test/lua` 的副本中）：
   ```bash
   bash selfhost/e2e_check.sh build /tmp/selfhost-e2e

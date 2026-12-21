@@ -294,11 +294,17 @@ if (WIN32)
     if (NOT BASH_EXECUTABLE)
         message(FATAL_ERROR "bash not found. MSYS2 bash is required to build TinyCC on Windows.")
     endif ()
-    # MSYSTEM=MINGW64 ensures bash login shell loads MinGW64 PATH (where gcc lives),
-    # not the MSYS2 native environment which lacks gcc.
-    # Inside bash, we explicitly prepend /usr/bin and /mingw64/bin to PATH to ensure
-    # uname, gcc, make etc are found. /usr/bin contains uname and other MSYS2 utilities.
-    set(MSYS2_BASH ${CMAKE_COMMAND} -E env MSYSTEM=MINGW64 ${BASH_EXECUTABLE} -l)
+    # Preserve the active MSYS2 subsystem (e.g. UCRT64 or MINGW64) so bash login shell
+    # loads the matching MinGW toolchain PATH (where gcc lives) instead of plain MSYS.
+    set(FAKELUA_MSYSTEM "$ENV{MSYSTEM}")
+    if (NOT FAKELUA_MSYSTEM)
+        set(FAKELUA_MSYSTEM "UCRT64")
+    endif ()
+    # Always use the MSYS2 POSIX mount prefix (e.g. /ucrt64, /mingw64) rather than
+    # $ENV{MINGW_PREFIX}, which Windows CMake may receive as a drive path (D:/.../ucrt64)
+    # whose ':' breaks colon-delimited POSIX PATH inside bash.
+    string(TOLOWER "/${FAKELUA_MSYSTEM}" FAKELUA_MINGW_PREFIX)
+    set(MSYS2_BASH ${CMAKE_COMMAND} -E env MSYSTEM=${FAKELUA_MSYSTEM} ${BASH_EXECUTABLE} -l)
 
     # Windows x64: the freestanding TCC JIT (-nostdlib) never loads libtcc1.a, so the
     # __chkstk helper that TinyCC emits for frames >= 4096 bytes must come from the host.
@@ -309,7 +315,7 @@ if (WIN32)
     string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" FAKELUA_TINYCC_HOST_PROC)
     if (WIN32 AND FAKELUA_TINYCC_HOST_PROC MATCHES "^(x86_64|amd64|x64)$")
         set(FAKELUA_TINYCC_CHKSTK_COMMANDS
-                COMMAND ${MSYS2_BASH} -c "export PATH='/usr/bin:/mingw64/bin:$PATH' && '${CMAKE_CXX_COMPILER}' -c -fPIC '${tinycc_src_SOURCE_DIR}/win32/lib/chkstk.S' -o '${TINYCC_BUILD_DIR}/fakelua_chkstk.o' && '${CMAKE_AR}' rcs '${TINYCC_STATIC_LIB}' '${TINYCC_BUILD_DIR}/fakelua_chkstk.o'"
+                COMMAND ${MSYS2_BASH} -c "export PATH='/usr/bin:${FAKELUA_MINGW_PREFIX}/bin:$PATH' && '${CMAKE_CXX_COMPILER}' -c -fPIC '${tinycc_src_SOURCE_DIR}/win32/lib/chkstk.S' -o '${TINYCC_BUILD_DIR}/fakelua_chkstk.o' && '${CMAKE_AR}' rcs '${TINYCC_STATIC_LIB}' '${TINYCC_BUILD_DIR}/fakelua_chkstk.o'"
         )
     endif ()
 
@@ -317,9 +323,9 @@ if (WIN32)
             SOURCE_DIR ${tinycc_src_SOURCE_DIR}
             BINARY_DIR ${TINYCC_BUILD_DIR}
             CONFIGURE_COMMAND ${CMAKE_COMMAND} -E copy_directory ${tinycc_src_SOURCE_DIR} ${TINYCC_BUILD_DIR}
-                COMMAND ${MSYS2_BASH} -c "cd ${TINYCC_BUILD_DIR} && export PATH='/usr/bin:/mingw64/bin:$PATH' && ./configure --prefix=${TINYCC_PREFIX_DIR} --enable-static --extra-cflags=-fPIC"
-            BUILD_COMMAND ${MSYS2_BASH} -c "cd ${TINYCC_BUILD_DIR} && export PATH='/usr/bin:/mingw64/bin:$PATH' && make -j${FAKELUA_TINYCC_BUILD_JOBS}"
-            INSTALL_COMMAND ${MSYS2_BASH} -c "cd ${TINYCC_BUILD_DIR} && export PATH='/usr/bin:/mingw64/bin:$PATH' && make install"
+                COMMAND ${MSYS2_BASH} -c "cd ${TINYCC_BUILD_DIR} && export PATH='/usr/bin:${FAKELUA_MINGW_PREFIX}/bin:$PATH' && ./configure --prefix=${TINYCC_PREFIX_DIR} --enable-static --extra-cflags=-fPIC"
+            BUILD_COMMAND ${MSYS2_BASH} -c "cd ${TINYCC_BUILD_DIR} && export PATH='/usr/bin:${FAKELUA_MINGW_PREFIX}/bin:$PATH' && make -j${FAKELUA_TINYCC_BUILD_JOBS}"
+            INSTALL_COMMAND ${MSYS2_BASH} -c "cd ${TINYCC_BUILD_DIR} && export PATH='/usr/bin:${FAKELUA_MINGW_PREFIX}/bin:$PATH' && make install"
             COMMAND ${CMAKE_COMMAND} -E make_directory ${TINYCC_LIBTCC_INCLUDE_DIR}
             COMMAND ${CMAKE_COMMAND} -E copy ${TINYCC_PREFIX_DIR}/libtcc/libtcc.h ${TINYCC_LIBTCC_INCLUDE_DIR}/libtcc.h
             ${FAKELUA_TINYCC_CHKSTK_COMMANDS}
