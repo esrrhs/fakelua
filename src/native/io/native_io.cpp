@@ -762,15 +762,18 @@ void RegisterIoLibraryApi(State *s) {
         return MakeIteratorClosure(state, reinterpret_cast<void *>(OwnedFileLinesIterator), holder);
     });
 
-    // io.stdin / io.stdout / io.stderr 文件对象
+    // io.stdin / io.stdout / io.stderr 是标准流文件对象（Lua 5.4 语义），不是函数。
+    // 各后端编译器把值位置的 io.stdin/stdout/stderr 编译为对内部取值函数
+    // io.__std_stdin / io.__std_stdout / io.__std_stderr 的 0 参调用；
+    // 公开名不注册，因此 io.stderr() 按名调用在运行时报 "not found"。
     // 每个 State 一份包装，随 FakeluaDeleteState 销毁，避免跨 VM 共用壳。
     {
         StdHandle(s, stdin);
         StdHandle(s, stdout);
         StdHandle(s, stderr);
-        RegisterNativeFunction(s, "io.stdin", 0, false, [](State *state, CVar * /*args*/, int /*n*/) -> CVar { return inter::NativeToFakeluaNativeObject(state, StdHandle(state, stdin)); });
-        RegisterNativeFunction(s, "io.stdout", 0, false, [](State *state, CVar * /*args*/, int /*n*/) -> CVar { return inter::NativeToFakeluaNativeObject(state, StdHandle(state, stdout)); });
-        RegisterNativeFunction(s, "io.stderr", 0, false, [](State *state, CVar * /*args*/, int /*n*/) -> CVar { return inter::NativeToFakeluaNativeObject(state, StdHandle(state, stderr)); });
+        RegisterNativeFunction(s, "io.__std_stdin", 0, false, [](State *state, CVar * /*args*/, int /*n*/) -> CVar { return inter::NativeToFakeluaNativeObject(state, StdHandle(state, stdin)); });
+        RegisterNativeFunction(s, "io.__std_stdout", 0, false, [](State *state, CVar * /*args*/, int /*n*/) -> CVar { return inter::NativeToFakeluaNativeObject(state, StdHandle(state, stdout)); });
+        RegisterNativeFunction(s, "io.__std_stderr", 0, false, [](State *state, CVar * /*args*/, int /*n*/) -> CVar { return inter::NativeToFakeluaNativeObject(state, StdHandle(state, stderr)); });
     }
 }
 

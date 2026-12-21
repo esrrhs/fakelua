@@ -317,6 +317,16 @@ end
 
     -- 种子静态库常量拦截（c_gen CompileVar kDot）：math.pi/huge/maxinteger/mininteger、
     -- string.charpattern、utf8.charpattern 在编译期折叠为字面量 CVar。
+    -- io.stderr.write(...) 这类点号方法调用：io.stderr 是标准流文件对象，
+    -- 整条链不是原生函数名，须按"取对象 → 取方法 → 调用"生成（与种子 ResolveCalleeName 只识别两段链一致）。
+    local function is_io_std_handle_method(chain)
+        if chain == nil then
+            return false
+        end
+        return string.match(chain, "^io%.stdin%.") ~= nil or string.match(chain, "^io%.stdout%.") ~= nil
+            or string.match(chain, "^io%.stderr%.") ~= nil
+    end
+
     local function native_const_fragment(chain)
         if chain == "math.pi" then
             return "(CVar){.type_ = VAR_FLOAT, .data_.f = 3.14159265358979323846}"
@@ -332,6 +342,9 @@ end
         elseif chain == "utf8.charpattern" then
             local sid = intern(string.char(91, 0, 45, 127, 194, 45, 244, 93, 91, 128, 45, 191, 93, 42))
             return "(CVar){.type_ = VAR_STRINGID, .data_.i = __fakelua_cache_sid_" .. tostring(sid) .. "}"
+        elseif chain == "io.stdin" or chain == "io.stdout" or chain == "io.stderr" then
+            -- io 标准流文件对象（Lua 5.4 语义）：运行期调用内部取值函数 io.__std_*
+            return "FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"io.__std_" .. string.sub(chain, 4) .. "\", 0)"
         end
         return nil
     end
@@ -596,7 +609,8 @@ end
             elseif node.func.tag == "ident" and node.func.ref ~= nil and (node.func.ref.kind == "native" or node.func.ref.kind == "dynamic") then
                 named = node.func.ref.name
                 append_frags(eval_args(node.args))
-            elseif (node.func.tag == "field" or node.func.tag == "index") and native_chain_name(gen_chain_root(node.func)) ~= nil then
+            elseif (node.func.tag == "field" or node.func.tag == "index") and native_chain_name(gen_chain_root(node.func)) ~= nil
+                and not is_io_std_handle_method(native_chain_name(node.func)) then
                 named = native_chain_name(node.func)
                 append_frags(eval_args(node.args))
             else

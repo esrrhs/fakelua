@@ -1589,6 +1589,13 @@ int InterpCodegen::CompileVar(const SyntaxTreeInterfacePtr &v) {
                     LoadConstTo(r, s);
                     return r;
                 }
+                if (base_var->GetName() == "io" && (name == "stdin" || name == "stdout" || name == "stderr")) {
+                    // Lua 5.4 中 io.stdin/stdout/stderr 是标准流文件对象而非函数，
+                    // 编译为对内部取值函数 io.__std_* 的 0 参调用。
+                    const int r = AllocReg();
+                    Emit(Op::CALLNAME, r, 0, 1, AddStringConst("io.__std_" + name));
+                    return r;
+                }
             }
         }
     }
