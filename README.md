@@ -4,13 +4,16 @@
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build.yml?branch=master&label=Linux">](https://github.com/esrrhs/fakelua/actions/workflows/build.yml)
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build_with_macos.yml?branch=master&label=macOS">](https://github.com/esrrhs/fakelua/actions/workflows/build_with_macos.yml)
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build_with_windows.yml?branch=master&label=Windows">](https://github.com/esrrhs/fakelua/actions/workflows/build_with_windows.yml)
+[<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/build_with_wasm.yml?branch=master&label=WASM">](https://github.com/esrrhs/fakelua/actions/workflows/build_with_wasm.yml)
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/selfhost.yml?branch=master&label=Selfhost">](https://github.com/esrrhs/fakelua/actions/workflows/selfhost.yml)
+[<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/cppcheck.yml?branch=master&label=CppCheck">](https://github.com/esrrhs/fakelua/actions/workflows/cppcheck.yml)
+[<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/fuzz.yml?branch=master&label=Fuzz">](https://github.com/esrrhs/fakelua/actions/workflows/fuzz.yml)
 [<img src="https://img.shields.io/badge/self--hosted-Lua%20compiler-blue">](selfhost/README.md)
 [![codecov](https://codecov.io/gh/esrrhs/fakelua/graph/badge.svg?token=9ZCUH1Q632)](https://codecov.io/gh/esrrhs/fakelua)
 
 [中文](README.zh.md) | English
 
-FakeLua is an embeddable Lua-subset runtime and self-hosted compiler for high-performance hosts: it compiles scripts to a bytecode VM or native code via GCC/TCC JIT and AOT, includes a pure-Lua self-hosted compiler frontend (`selfhost/src/`) capable of producing standalone single-binary executables, ships a C++ native standard library (net/http/db/crypto/…), and uses an arena allocator with frame reset so there is no GC pause.
+FakeLua is an embeddable Lua-subset runtime and self-hosted compiler for high-performance hosts. Scripts are compiled to bytecode for the built-in interpreter (`JIT_INTERP`) or to C code that is turned into native code by the TCC or GCC JIT (`JIT_TCC` / `JIT_GCC`); in the browser, the same generated C is compiled to WebAssembly by an in-page `clang.wasm` toolchain (`JIT_WASM`). FakeLua ships a pure-Lua self-hosted compiler frontend (`selfhost/src/`) that produces standalone single-binary executables, a C++ native standard library (net/http/db/crypto/…) with optional modules loaded as external dynamic plugins, and an arena allocator with frame reset, so there is no GC pause.
 
 ## Design Philosophy & Memory Model
 
@@ -42,13 +45,27 @@ FakeLua is not a blind clone of standard Lua's overly permissive dynamic feature
 
 ## Core Features
 
-### Three Execution Backends
+- **Four execution backends**: `JIT_TCC`, `JIT_GCC`, `JIT_INTERP` and the browser `JIT_WASM`, selected per `Call` (see [Execution Backends](#execution-backends--runtime--distribution-forms)).
+- **Several runtime and distribution forms**: an embeddable C++ library, the `flua` command-line host, standalone AOT executables, the self-hosted single-executable compiler, and the browser runner `fakelua_web.html` / `fakelua_web.js` / `fakelua_web.wasm`.
+- **Type-driven specialization**: numeric parameter specialization and table struct specialization generate native C code on hot paths (see [Compilation Pipeline, Type Specialization & Compilation Cache](#compilation-pipeline-type-specialization--compilation-cache)).
+- **GCC JIT filesystem cache**: compiled GCC shared libraries are cached on disk and reused across compilations.
+- **No GC pause**: an arena (bump) allocator with frame reset gives predictable, low memory overhead.
+- **Strict, analyzable dialect**: strict function arity, no implicit globals, no implicit string-to-number coercion.
+- **Rich native standard library**: 30+ C++ modules; optional modules with third-party dependencies are external dynamic plugins by default.
+- **Self-hosted compiler**: a pure-Lua compiler frontend and `flua` host, packaged as a single executable with an embedded SDK.
 
-The same `Call` API can target any registered backend:
+## Execution Backends & Runtime / Distribution Forms
 
-- **JIT_GCC**: Invokes system GCC (`-O3`) to generate high-quality native code. Primary backend for production.
-- **JIT_TCC**: Embeds TinyCC for extremely fast compilation. Best for development, debugging, and tests (TCC is fetched automatically by CMake).
-- **JIT_INTERP**: Compiles to FakeLua bytecode and runs on the built-in interpreter (`src/interp/`). No external C compiler required; useful for portability, tooling, and mixed JIT↔interp closures.
+### Execution Backends
+
+The same `Call` API can target any registered backend (`enum JITType` in `include/fakelua.h`):
+
+| Backend | Value | How it executes | Typical use |
+|---|---|---|---|
+| `JIT_TCC` | 0 | Embeds TinyCC and compiles the generated C in memory (fetched automatically by CMake) | Development, debugging, tests: very fast compilation |
+| `JIT_GCC` | 1 | Invokes the system GCC (`-O3`; clang by default on macOS) to build a shared library, loaded and executed | Production: highest-quality native code |
+| `JIT_INTERP` | 2 | Compiles to FakeLua bytecode and runs it on the built-in interpreter (`src/interp/`) | No host C compiler needed: portability, tooling, browser |
+| `JIT_WASM` | 3 | Browser only: the generated C is compiled to a guest WebAssembly image by the page-side `clang.wasm` toolchain and attached to the runtime | Running scripts in the browser with JIT-compiled code |
 
 ```cpp
 int ret = 0;
@@ -57,7 +74,57 @@ Call(s, JIT_TCC, "add", ret, 10, 20);    // Dev/test: TCC (fast compile)
 Call(s, JIT_INTERP, "add", ret, 10, 20); // Bytecode VM (no host C compiler)
 ```
 
-### Numeric Specialization
+`JIT_WASM` exists only in the browser build: the host process has no compiler that produces it, and host code iterates over host backends only.
+
+### Runtime & Distribution Forms
+
+| Form | Artifact | Backends | Notes |
+|---|---|---|---|
+| Embeddable library | `libfakelua` (shared by default, static with `-DFAKELUA_BUILD_SHARED=OFF`) | TCC / GCC / INTERP | Linked into a C++ host; see [C++ API Reference](#c-api-reference) |
+| Command-line host | `flua` | TCC / GCC / INTERP | Runs scripts with the `init` / `update` / `fini` lifecycle |
+| AOT executable | `flua --aot_out=<exe>` output | Native (GCC / TCC toolchain) | One or more scripts, or a directory, compiled to a standalone executable (requires a static build) |
+| Self-hosted compiler | `compiler_v1` / `compiler_v2` single executable with embedded SDK (`FLSDK001`) | TCC / GCC / INTERP, plus AOT | See [Self-Hosted Compiler](#self-hosted-compiler) |
+| Browser runner | `fakelua_web.html` + `fakelua_web.js` + `fakelua_web.wasm` | WASM (in-page `clang.wasm` JIT); INTERP via the exported `flweb_eval` | See [Web / WebAssembly Build](#web--webassembly-build) |
+
+### WebAssembly Browser Runner
+
+The browser runner is built with Emscripten. It compiles a Lua snippet to C inside the wasm module; the page then lazily loads the pinned `@live-codes/clang-wasm` toolchain (clang + wasm-ld, about 28 MB gz of assets, from `https://cdn.jsdelivr.net/` by default) in a Web Worker. clang/wasm-ld compile the generated C into a guest wasm image, which is instantiated against the same memory and indirect table as the engine and attached as `JIT_WASM` before it runs. The `print` output is captured on the page. The bytecode interpreter (`JIT_INTERP`) is also part of the wasm module and is reachable through the exported `flweb_eval` function, which the Node test suite uses.
+
+- The native TCC/GCC backends are not compiled for Emscripten.
+- External native module plugins are not supported on WebAssembly. The browser build enables only host-independent modules: JSON, CSV, INI, TOML, YAML and XML.
+- The toolchain location can be overridden for self-hosting with `?clangBase=/clang/` and `?clangScript=/clang/toolchain.js`. Overrides accept only same-origin http(s) paths or `https://cdn.jsdelivr.net/`; other origins are rejected.
+- "Reset state" destroys the Lua state and reclaims the guest JIT resources of earlier runs.
+
+## Compilation Pipeline, Type Specialization & Compilation Cache
+
+### Compilation Pipeline
+
+```
+Lua source
+   ↓
+[Lexing] → tokens (flexer)
+   ↓
+[Parsing] → AST (bison + syntax_tree)
+   ↓
+[File-level stmt check] → reject non-declaration statements (semantic_analysis)
+   ↓
+[Preprocessing] → normalized AST (preprocessor)
+   ↓
+[Semantic analysis] → analysis result (semantic_analysis)
+   ↓
+[Type inference] → type hints (type_inferencer)
+   ↓
+        ┌─────────────────────────────┬──────────────────────────────┐
+        ↓                             ↓                              ↓
+[C code generation]            [Bytecode codegen]            (shared AST)
+   (c_gen)                        (interp/codegen)
+        ↓                             ↓
+[JIT TCC / GCC / WASM]         [Interpreter VM]
+   native / guest wasm            (interp/interpreter)
+        └───────────── Call(s, JIT_*, …) ─────────────┘
+```
+
+#### Numeric Specialization
 
 The compiler automatically performs type inference and specialization for function math parameters:
 
@@ -95,7 +162,7 @@ static CVar fib_dispatcher(CVar n_var) {
 
 With recursive Fibonacci (n=32) as an example, the GCC backend is **53.5x** faster than Lua 5.4 on the 2026-11-30 run, and the TCC backend is **1.3x** faster (see [benchmark/README.md](benchmark/README.md) / [中文](benchmark/README.zh.md)).
 
-### Table Struct Specialization
+#### Table Struct Specialization
 
 If a Table constructor can statically infer all its keys at compile time (string literals, explicit/implicit integer indices, booleans, floats), the compiler specializes it as a C struct:
 
@@ -128,18 +195,61 @@ FL_SET_SPEC(Table_Spec_1, point, y, 1, (CVar){.type_ = VAR_INT, .data_.i = 20});
 FL_SPEC(Table_Spec_1, point, x) = NativeAdd(FL_SPEC(Table_Spec_1, point, x), (CVar){.type_ = VAR_INT, .data_.i = 5});
 ```
 
-### Self-Hosted Compiler
+### GCC JIT Filesystem Cache
 
-FakeLua includes a complete pure-Lua self-hosted compiler and `flua` script host (`selfhost/src/`, split into 10 `package` modules for lexing, parsing, semantic analysis, type inference, specialization emission, C code generation, VM bytecode generation, the embedded runtime header, the CLI/build driver, and the entry point):
+GCC JIT caches compiled shared libraries by default. `StateConfig::gcc_config`
+has `enable_cache` (default `true`) and `cache_directory`. An empty directory uses
+`<system-temp>/fakelua/cache/uid-<uid>` on POSIX (typically
+`/tmp/fakelua/cache/uid-1000` on Linux), or `<system-temp>/fakelua/cache` on Windows.
+The system temp directory is selected by the same helper as transient JIT files,
+including platform temp environment settings; macOS/Windows may use a per-user
+temp directory rather than `/tmp`. An explicit `cache_directory` overrides this.
+POSIX cache directories must belong to the current user and have mode 0700;
+untrusted writable/foreign-owned parent directories are rejected. Cache failures
+fall back to normal compilation.
 
-- **Full frontend & optimization parity**: Implements lexing, parsing, semantic validation (`<const>`, `goto`/labels, `--mode=kernel`, constant folding, parameter/register limit checks), type inference, per-function numeric specialization clones, table struct specialization (`flua_spec_*`), expression-level guarded fast paths, embedded runtime headers, streaming C code generation, and pure-Lua driver invocation for GCC or the built-in TCC toolchain.
-- **Full `flua` host & backend parity**: The self-hosted executable supports both direct script/directory execution (`--once`, default `init`/`update`/`fini` lifecycle with `flua.set_exit`, `--jit_type=0` in-memory TCC JIT, `--jit_type=1` in-memory GCC JIT, `--jit_type=2` pure-Lua VM bytecode backend `bc_gen.lua`, `--mode=kernel`, `--debug`, `--log_level`, `--version`, and program-arg forwarding) and multi-file/directory AOT (`--aot_out=<exe>` plus compiler CLI flags) without falling back to the C++ compiler frontend.
-- **Seed & shared runtime boundary**: The C++ frontend (`flua`) serves as the bootstrap seed and default host frontend. The seed `flua`, the self-hosted compiler (`v1`/`v2`), and AOT-compiled user binaries all link against the shared C++ core runtime (`libfakelua.a`), while optional third-party modules (Boost, libevent, OpenSSL, etc.) are loaded on demand as external `.so` plugins (`lib/libfakelua_*.so`).
-- **Standalone single executable & clean-room bootstrap**: `flua`, `compiler_v1`, and `compiler_v2` are single executables with the core runtime archives and TCC/GCC compilation headers embedded (`FLSDK001`). They can run and rebuild themselves in an isolated clean-room environment without the repository build tree.
-- **Full unit-test suite driven by the self-hosted compiler**: Setting the environment variable `FAKELUA_SELFHOST_COMPILER=<path/to/compiler_v2>` routes every `CompileFile` / `CompileString` call (except `skip_jit` parse-only requests) to a resident `--worker` process of the self-hosted single executable. TCC/GCC backends load the generated C, and the INTERP backend loads the `FLBC0001` bytecode; host-registered native functions and module roots are passed to the worker as a symbol table. There is no fallback to the C++ seed frontend.
-- **Verification & CI**: Covered by 9 unit tests in `test/test_selfhost.cpp` (token-level lexer diff, frontend static parity, zero-exclusion runtime differential testing across all 1,084 files in `test/lua` for both the C/TCC backend and the pure-Lua bytecode/INTERP backend, numeric/table specialization emit-and-run tests, byte-identical multi-generation fixed-point verification of the multi-file compiler, multi-file/directory AOT with cross-`package` calls, and direct-run `--jit_type=0/1/2` / `--once` / lifecycle / `--aot_out` / `--mode=kernel` CLI tests) plus `selfhost/e2e_check.sh` / `selfhost/clean_room_check.sh` and the [`.github/workflows/selfhost.yml`](.github/workflows/selfhost.yml) CI pipeline. That pipeline also builds `unit_tests`, runs the `selfhost_*` tests, and runs the full `unit_tests` suite with `FAKELUA_SELFHOST_COMPILER` pointing at the clean-room `compiler_v2`.
+The key includes the complete generated C (including Lua debug path), optimization
+mode, compiler, relevant compiler environment, and a source/build ABI fingerprint.
+System header and compiler/backend/assembler/linker/support-library contents are
+validated before reuse. Custom GCC include/library configurations, compiler search-path environment
+overrides, wrapper scripts and coverage builds bypass caching. TCC remains in-memory; INTERP is unchanged. Compiler wrappers
+with hidden inputs must disable caching or use a separate cache directory when
+those inputs change. Do not modify a toolchain concurrently with compilation.
 
-See [selfhost/README.md](selfhost/README.md) for CLI options, packaging layout, and clean-room verification details.
+`cache_max_entries` defaults to **256 complete entries per cache directory**.
+Set it to `0` for unlimited entries, or set `enable_cache=false` to disable caching.
+Lookup/publication trims excess entries in publication order (FIFO, not LRU): hits
+do not refresh an entry's age. A directory-wide thread/process lock coordinates
+restore, publication and eviction; actual C compilation stays outside that lock.
+Use the same limit for clients sharing a directory; each operation applies its
+client's configured limit. Deletion failures are best effort and can temporarily
+leave the directory above the limit; a later operation tries again. This is an
+entry-count limit, not a byte limit; partial/staging and unrelated files do not count.
+
+Striped key thread/process locks and atomic directory publication prevent partial hits;
+corrupt/stale entries are rebuilt. Every load gets a private image, then binds State,
+heap slots and interned string IDs once to generated C statics. This preserves
+cross-module string identity, independent globals/closures and allocation lifetimes;
+the execution hot path performs no cache lookup. Hits skip C compilation/linking, not the Lua frontend; a cheap compiler-version
+query still verifies the selected toolchain.
+
+Cache directories contain executable code: keep them private and on a local
+filesystem supporting advisory locks and atomic rename. System temp cleanup is
+OS/admin-policy dependent, not guaranteed. Removing entries or the cache subtree
+causes cache misses/recompilation, not loss of loaded modules (their images are
+private copies outside the cache). If a cleaner unlinks a live POSIX lock inode,
+advisory exclusion alone does not hold: detached locks are detected where possible,
+writer-private staging, atomic publication and image validation keep cleanup races
+best effort rather than a source of partial executable images. Redundant compilation
+and temporary cap overshoot are possible during external cleanup. Lock metadata
+is bounded to 256 key stripes plus one index lock; eviction never unlinks locks.
+For deterministic manual cleanup, stop cache users before removing its directory.
+Interrupted writers may leave writer-private `.tmp.*` directories; these do not count
+toward the limit and can be removed with the cache when it is idle. Legacy-format
+`.tmp` staging for a key is cleared on its next publication. See
+[the release benchmark harness](tools/benchmark_jit_cache.cpp) for measurement commands.
+
+Cache synchronization does not make a State itself safe for concurrent use.
 
 ## Language Features
 
@@ -190,7 +300,7 @@ See [selfhost/README.md](selfhost/README.md) for CLI options, packaging layout, 
 - **Colon calls insert the receiver**: `obj:f(1)` passes the same two arguments as `obj.f(obj, 1)`. A direct call that does not supply every parameter is a compile error. A call resolved by name, including a cross-package `pkg.func(...)`, is rejected at runtime when the count differs. `function T:f(...)` method definitions are rejected (`Unsupported function name with method definition`).
 - **`json.encode` rejects array holes**: integer keys mean array intent, so a table whose keys are positive integers but not contiguous from 1 (`t[1]="a"; t[3]="c"`, or even `{[1001]=...}`) is an error instead of an object with `"1"`/`"3"` keys — the wire shape must not change silently. Keep protocol arrays gap-free (use `""` or `{}` placeholders, not nil), and use string keys (or `container.map`) for id-keyed maps. `#t` still stops at the first nil, like standard Lua; `serialize.encode/decode` keeps non-contiguous keys.
 - **Syntax diagnostics preserve their own source location**: filename, line and column remain attached to nested compilation errors; multiline strings and Lua newline forms are counted correctly, and unfinished short strings have a clear reason.
-- **Runtime errors carry the Lua source location and call stack**: `attempt to perform arithmetic on non-numeric value at main.lua:4` on all three backends, followed by `stack traceback:` (most recent call first, with file, line, and function name), including native errors raised as `FakeluaException`. Arbitrary C++ exceptions retain existing backend-specific propagation behavior. `stacktrace` remains the C++ stack. Interpreter tail calls reuse the current frame.
+- **Runtime errors carry the Lua source location and call stack**: `attempt to perform arithmetic on non-numeric value at main.lua:4` on all backends, followed by `stack traceback:` (most recent call first, with file, line, and function name), including native errors raised as `FakeluaException`. Arbitrary C++ exceptions retain existing backend-specific propagation behavior. `stacktrace` remains the C++ stack. Interpreter tail calls reuse the current frame.
 
 ### Kernel profile
 
@@ -228,51 +338,9 @@ typedef char check_cvar_size[sizeof(CVar) == 16 ? 1 : -1];
 
 Leave the size, the field order, and that assert in place. A kernel value is a different representation, defined by fakeos `flrt`: one register-width `u64` whose low 3 bits are a tag (`nil`, small int, full `i64`, bool, string, table, closure, multi-return), with no `double` in the union. The two representations stay separate.
 
-## Built-in Standard Libraries
-
-FakeLua provides 30+ independent C++ native modules under `src/native/` (registered automatically on each `State`), covering math, string, table, IO, networking, timers, events, random, containers, compression, cryptography, serialization, databases, protobuf, config formats, logging, and subprocesses.
-
-> **Full API reference:** [src/native/README.md](src/native/README.md) / [中文](src/native/README.zh.md)
-
-| Category | Modules |
-|----------|---------|
-| Core Lua | `basic`, `math`, `table`, `string`, `os`, `utf8`, `io`, `random` |
-| Runtime / I/O | `runtime` (`runtime.tick()`), `net` (TCP/UDP), `http` (HTTP/1.1), `url`, `timer`, `event` |
-| Data | `json`, `csv`, `serialize`, `protobuf`, `container` (Boost.Container deque/vector/list/map/set) |
-| Config | `yaml`, `toml`, `xml`, `ini` |
-| Database | `mysql` (async + pool), `redis` (async), `sqlite` (synchronous) |
-| Crypto / compress | `compress` (LZ4/zlib/gzip/Zstd), `crypto` (OpenSSL digests/ciphers, UUID, CRC-32, xxHash) |
-| Process | `process` (`process.run`; does not replace `os.execute`) |
-| Logging | `log` (levels, tagged output, file rotation) |
-| Object | `object` (NativeObject Lua-side API) |
-
-**Pattern note:** `string.find`/`match`/`gmatch`/`gsub` use **Lua 5.4 patterns** (a self-contained byte-pattern engine in `src/native/string/lua_pattern.*`), not ECMAScript/POSIX regex. See [Lua Pattern Matching](#lua-pattern-matching) below.
-
-### Lua Pattern Matching
-
-`string.find`/`match`/`gmatch`/`gsub` follow PUC-Rio Lua 5.4 semantics exactly, including:
-
-- **Escapes**: `%.` `%(` `%)` `%%` `%+` ... for punctuation; `.` matches any byte.
-- **Classes**: `%a %c %d %g %l %p %s %u %w %x` and their uppercase complements; `%z` matches the zero byte.
-- **Sets/ranges**: `[set]`, `[^set]`, `[a-z]`, classes inside sets (`[%d_]`), leading `]`/`-` as literals.
-- **Quantifiers**: `* + - ?` — including Lua's lazy `-` (`a.-b`).
-- **Anchors**: `^` at pattern start, `$` at pattern end.
-- **Captures**: nested `(...)`, position captures `()`, back-references `%1`… in patterns and `%0`…`%9` + `%%` in `gsub` replacement strings.
-- **Frontier** `%f[set]` and **balanced match** `%bxy`.
-- **`gsub`**: string/function/table replacements; a function/table result of `nil`/`false` keeps the original match; `plain=true` on `find` bypasses the pattern engine.
-- **Malformed patterns raise an error** (caught by `pcall`) instead of silently returning no match.
-
-```lua
-string.match("limit=15", "%d+")                 --> "15"
-string.gsub("hello world", "(%w+) (%w+)", "%2 %1")  --> "world hello", 1
-string.match("a(b(c)d)e", "%b()")              --> "(b(c)d)"
-```
-
-> Lua patterns are *not* regular expressions: there is no alternation (`a|b`), and the escape prefix is `%`, not `\`. Scripts written for the old ECMAScript behavior (e.g. `"\\d+"`, `$1` replacements) must be updated to Lua form (`"%d+"`, `"%1"`).
-
 ## Quick Start
 
-### Building
+### Building (Linux / macOS / Windows)
 
 #### System Requirements
 - **C++23** compiler (GCC 11+ / Clang 16+ / MSVC 2022+)
@@ -313,6 +381,34 @@ cmake --build build --parallel
 ctest --test-dir build -V
 ```
 
+### Web / WebAssembly Build
+
+Requires the Emscripten SDK (`emcc` / `emcmake`; CI uses emsdk 7.0.5):
+
+```bash
+emcmake cmake -S . -B build-web -DFAKELUA_BUILD_WEB=ON \
+    -DFAKELUA_BUILD_TESTS=OFF -DFAKELUA_BUILD_BENCHMARKS=OFF \
+    -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web --target fakelua_web --parallel
+```
+
+The outputs are `build-web/web/fakelua_web.html`, `fakelua_web.js` and `fakelua_web.wasm`. Serve them over `http://` (`file://` blocks loading the `.wasm` file):
+
+```bash
+python3 -m http.server 8124 -d build-web/web
+# open http://localhost:8124/fakelua_web.html
+```
+
+Node tests for the browser runner live in [`web/tests/`](web/tests): a lifecycle smoke test, the `JIT_INTERP` compatibility matrix, and the `clang.wasm` guest JIT matrix (which also checks program output against the expected results).
+
+```bash
+cd web/tests
+npm ci
+FAKELUA_WEB_JS=$PWD/../../build-web/web/fakelua_web.js npm test
+```
+
+The Emscripten build forces a static library and disables tests, benchmarks and dynamic external modules.
+
 ### Testing & Benchmarks
 
 ```bash
@@ -325,7 +421,7 @@ ctest --test-dir build -V
 > Unit tests and benchmarks require the Lua development package (header `lua.h` and library files).
 > - Linux: `sudo apt-get install liblua5.4-dev` or `liblua5.3-dev`
 > - macOS: `brew install lua`
-> - Windows MSYS2: `pacman -S mingw-w64-x86_64-lua`
+> - Windows MSYS2: `pacman -S mingw-w64-ucrt-x86_64-lua`
 
 ### CLI Tool `flua`
 
@@ -381,8 +477,8 @@ sudo cmake --install build
 # or: cd build && sudo make install
 ```
 
-`flua` is installed as its own component (`cli`) and is marked `OPTIONAL`, so building only
-the library no longer makes the install step fail:
+`flua` is installed as its own component (`cli`) and is marked `OPTIONAL`, so installing
+after building only the library succeeds even when `flua` was not built:
 
 ```bash
 cmake --build build --target fakelua --parallel
@@ -421,21 +517,6 @@ In your C++ code:
 ```
 
 FakeLua also installs `fakelua.pc` for `pkg-config` consumers.
-
-## Performance Benchmarks
-
-Comparing Lua 5.4, FakeLua TCC, FakeLua GCC across 11 algorithms (Release `-O3` mode):
-
-| Algorithm (typical params) | Lua 5.4 | FakeLua TCC | FakeLua GCC |
-|---|---|---|---|
-| Fibonacci n=32 | 290.1 ms | 222.4 ms (**1.3x**) | 5.4 ms (**53.5x**) |
-| Sum n=5000000 | 33.8 ms | 16.2 ms (**2.1x**) | 2.0 ms (**16.7x**) |
-| Popcount n=100000 | 17.5 ms | 3.2 ms (**5.6x**) | 1.0 ms (**16.9x**) |
-| BubbleSort n=200 | 1.5 ms | 1.5 ms (1.0x) | 159.7 μs (**9.6x**) |
-| Sieve n=5000 | 334.1 μs | 467.2 μs (0.72x) | 62.9 μs (**5.3x**) |
-| FloatPoly n=1000000 | 91.2 ms | 13.8 ms (**6.6x**) | 3.7 ms (**24.4x**, matches C++) |
-
-> On this 2026-11-30 run TCC is only slightly ahead of Lua on Fibonacci and slower on Sieve. GCC still leads the numeric cases, and FloatPoly matches handwritten C++. Full data is in [benchmark/README.md](benchmark/README.md) / [中文](benchmark/README.zh.md).
 
 ## C++ API Reference
 
@@ -516,8 +597,8 @@ RegisterNativeFunction(s, "hp_of", false,
 ```
 
 Writing it as `RegisterNativeFunction<std::string(State *, int64_t)>(...)` passes the whole
-function type as `Ret`; the header catches that with a `static_assert` instead of the wall
-of "function cannot return function type" errors it used to produce.
+function type as `Ret`; the header catches that with a `static_assert` that reports the
+mistake directly instead of a wall of "function cannot return function type" errors.
 
 ### Table ↔ Object Mapping
 
@@ -527,36 +608,87 @@ SetVarInterfaceNewFunc(s, []() { return new CustomVar(); });
 // Table-type arguments in Call automatically construct CustomVar instances
 ```
 
-## Architecture Overview
+## Standard Library & External Dynamic Plugins
 
-### Compilation Pipeline
+FakeLua provides 30+ independent C++ native modules under `src/native/` (registered automatically on each `State`), covering math, string, table, IO, networking, timers, events, random, containers, compression, cryptography, serialization, databases, protobuf, config formats, logging, and subprocesses.
 
+> **Full API reference:** [src/native/README.md](src/native/README.md) / [中文](src/native/README.zh.md)
+
+| Category | Modules |
+|----------|---------|
+| Core Lua | `basic`, `math`, `table`, `string`, `os`, `utf8`, `io`, `random` |
+| Runtime / I/O | `runtime` (`runtime.tick()`), `net` (TCP/UDP), `http` (HTTP/1.1), `url`, `timer`, `event` |
+| Data | `json`, `csv`, `serialize`, `protobuf`, `container` (Boost.Container deque/vector/list/map/set) |
+| Config | `yaml`, `toml`, `xml`, `ini` |
+| Database | `mysql` (async + pool), `redis` (async), `sqlite` (synchronous) |
+| Crypto / compress | `compress` (LZ4/zlib/gzip/Zstd), `crypto` (OpenSSL digests/ciphers, UUID, CRC-32, xxHash) |
+| Process | `process` (`process.run`; does not replace `os.execute`) |
+| Logging | `log` (levels, tagged output, file rotation) |
+| Object | `object` (NativeObject Lua-side API) |
+
+**Pattern note:** `string.find`/`match`/`gmatch`/`gsub` use **Lua 5.4 patterns** (a self-contained byte-pattern engine in `src/native/string/lua_pattern.*`), not ECMAScript/POSIX regex. See [Lua Pattern Matching](#lua-pattern-matching) below.
+
+### Lua Pattern Matching
+
+`string.find`/`match`/`gmatch`/`gsub` follow PUC-Rio Lua 5.4 semantics exactly, including:
+
+- **Escapes**: `%.` `%(` `%)` `%%` `%+` ... for punctuation; `.` matches any byte.
+- **Classes**: `%a %c %d %g %l %p %s %u %w %x` and their uppercase complements; `%z` matches the zero byte.
+- **Sets/ranges**: `[set]`, `[^set]`, `[a-z]`, classes inside sets (`[%d_]`), leading `]`/`-` as literals.
+- **Quantifiers**: `* + - ?` — including Lua's lazy `-` (`a.-b`).
+- **Anchors**: `^` at pattern start, `$` at pattern end.
+- **Captures**: nested `(...)`, position captures `()`, back-references `%1`… in patterns and `%0`…`%9` + `%%` in `gsub` replacement strings.
+- **Frontier** `%f[set]` and **balanced match** `%bxy`.
+- **`gsub`**: string/function/table replacements; a function/table result of `nil`/`false` keeps the original match; `plain=true` on `find` bypasses the pattern engine.
+- **Malformed patterns raise an error** (caught by `pcall`) instead of silently returning no match.
+
+```lua
+string.match("limit=15", "%d+")                 --> "15"
+string.gsub("hello world", "(%w+) (%w+)", "%2 %1")  --> "world hello", 1
+string.match("a(b(c)d)e", "%b()")              --> "(b(c)d)"
 ```
-Lua source
-   ↓
-[Lexing] → tokens (flexer)
-   ↓
-[Parsing] → AST (bison + syntax_tree)
-   ↓
-[File-level stmt check] → reject non-declaration statements (semantic_analysis)
-   ↓
-[Preprocessing] → normalized AST (preprocessor)
-   ↓
-[Semantic analysis] → analysis result (semantic_analysis)
-   ↓
-[Type inference] → type hints (type_inferencer)
-   ↓
-        ┌─────────────────────────────┬──────────────────────────────┐
-        ↓                             ↓                              ↓
-[C code generation]            [Bytecode codegen]            (shared AST)
-   (c_gen)                        (interp/codegen)
-        ↓                             ↓
-[JIT TCC / GCC]                [Interpreter VM]
-   native code                    (interp/interpreter)
-        └───────────── Call(s, JIT_*, …) ─────────────┘
-```
 
-### Key Components
+> Lua patterns are *not* regular expressions: there is no alternation (`a|b`), and the escape prefix is `%`, not `\`. Scripts written for ECMAScript-style regular expressions (e.g. `"\\d+"`, `$1` replacements) must use Lua form (`"%d+"`, `"%1"`).
+
+### External Dynamic Plugin Modules
+
+With the default `FAKELUA_DYNAMIC_EXTERNAL_MODULES=ON`, optional native modules that depend on third-party libraries (Boost, libevent, OpenSSL, MariaDB, …) are built as separate dynamic libraries `libfakelua_<module>.so` / `.dylib` / `.dll`, while the core `libfakelua`, `flua` and the self-hosted single executable contain only the core runtime. Each `State` loads the plugins on demand when it is created.
+
+- **Search order**: `StateConfig::external_module_dirs`, then the `FAKELUA_MODULE_PATH` environment variable (separated by `:` on POSIX, `;` on Windows), then the executable's directory and its `lib/` and `../lib` subdirectories, then the system library search path.
+- **Selection**: `StateConfig::external_modules` limits loading to the listed module names (empty = all enabled external modules). A missing or unloadable plugin is logged as a warning and skipped, unless `StateConfig::strict_external_modules` is `true`, in which case it raises an error.
+- **Per-module switches**: `FAKELUA_WITH_NET`, `FAKELUA_WITH_HTTP`, `FAKELUA_WITH_JSON`, … enable or disable individual native modules.
+- **Static linking**: `-DFAKELUA_DYNAMIC_EXTERNAL_MODULES=OFF` links the enabled modules into the library instead. Windows with a static core cannot host dynamic plugins and falls back to static linking.
+- **WebAssembly**: dynamic native modules are not supported.
+
+## Self-Hosted Compiler
+
+FakeLua includes a complete pure-Lua self-hosted compiler and `flua` script host (`selfhost/src/`, split into 10 `package` modules for lexing, parsing, semantic analysis, type inference, specialization emission, C code generation, VM bytecode generation, the embedded runtime header, the CLI/build driver, and the entry point):
+
+- **Full frontend & optimization parity**: Implements lexing, parsing, semantic validation (`<const>`, `goto`/labels, `--mode=kernel`, constant folding, parameter/register limit checks), type inference, per-function numeric specialization clones, table struct specialization (`flua_spec_*`), expression-level guarded fast paths, embedded runtime headers, streaming C code generation, and pure-Lua driver invocation for GCC or the built-in TCC toolchain.
+- **Full `flua` host & backend parity**: The self-hosted executable supports both direct script/directory execution (`--once`, default `init`/`update`/`fini` lifecycle with `flua.set_exit`, `--jit_type=0` in-memory TCC JIT, `--jit_type=1` in-memory GCC JIT, `--jit_type=2` pure-Lua VM bytecode backend `bc_gen.lua`, `--mode=kernel`, `--debug`, `--log_level`, `--version`, and program-arg forwarding) and multi-file/directory AOT (`--aot_out=<exe>` plus compiler CLI flags) without falling back to the C++ compiler frontend.
+- **Seed & shared runtime boundary**: The C++ frontend (`flua`) serves as the bootstrap seed and default host frontend. The seed `flua`, the self-hosted compiler (`v1`/`v2`), and AOT-compiled user binaries all link against the shared C++ core runtime (`libfakelua.a`), while optional third-party modules (Boost, libevent, OpenSSL, etc.) are loaded on demand as external `.so` plugins (`lib/libfakelua_*.so`).
+- **Standalone single executable & clean-room bootstrap**: `flua`, `compiler_v1`, and `compiler_v2` are single executables with the core runtime archives and TCC/GCC compilation headers embedded (`FLSDK001`). They can run and rebuild themselves in an isolated clean-room environment without the repository build tree.
+- **Full unit-test suite driven by the self-hosted compiler**: Setting the environment variable `FAKELUA_SELFHOST_COMPILER=<path/to/compiler_v2>` routes every `CompileFile` / `CompileString` call (except `skip_jit` parse-only requests) to a resident `--worker` process of the self-hosted single executable. TCC/GCC backends load the generated C, and the INTERP backend loads the `FLBC0001` bytecode; host-registered native functions and module roots are passed to the worker as a symbol table. There is no fallback to the C++ seed frontend.
+- **Verification & CI**: Covered by 9 unit tests in `test/test_selfhost.cpp` (token-level lexer diff, frontend static parity, zero-exclusion runtime differential testing across all 1,084 files in `test/lua` for both the C/TCC backend and the pure-Lua bytecode/INTERP backend, numeric/table specialization emit-and-run tests, byte-identical multi-generation fixed-point verification of the multi-file compiler, multi-file/directory AOT with cross-`package` calls, and direct-run `--jit_type=0/1/2` / `--once` / lifecycle / `--aot_out` / `--mode=kernel` CLI tests) plus `selfhost/e2e_check.sh` / `selfhost/clean_room_check.sh` and the [`.github/workflows/selfhost.yml`](.github/workflows/selfhost.yml) CI pipeline. That pipeline also builds `unit_tests`, runs the `selfhost_*` tests, and runs the full `unit_tests` suite with `FAKELUA_SELFHOST_COMPILER` pointing at the clean-room `compiler_v2`.
+
+See [selfhost/README.md](selfhost/README.md) for CLI options, packaging layout, and clean-room verification details.
+
+## Performance Benchmarks
+
+Comparing Lua 5.4, FakeLua TCC, FakeLua GCC across 11 algorithms (Release `-O3` mode):
+
+| Algorithm (typical params) | Lua 5.4 | FakeLua TCC | FakeLua GCC |
+|---|---|---|---|
+| Fibonacci n=32 | 290.1 ms | 222.4 ms (**1.3x**) | 5.4 ms (**53.5x**) |
+| Sum n=5000000 | 33.8 ms | 16.2 ms (**2.1x**) | 2.0 ms (**16.7x**) |
+| Popcount n=100000 | 17.5 ms | 3.2 ms (**5.6x**) | 1.0 ms (**16.9x**) |
+| BubbleSort n=200 | 1.5 ms | 1.5 ms (1.0x) | 159.7 μs (**9.6x**) |
+| Sieve n=5000 | 334.1 μs | 467.2 μs (0.72x) | 62.9 μs (**5.3x**) |
+| FloatPoly n=1000000 | 91.2 ms | 13.8 ms (**6.6x**) | 3.7 ms (**24.4x**, matches C++) |
+
+> On this 2026-11-30 run TCC is only slightly ahead of Lua on Fibonacci and slower on Sieve. GCC still leads the numeric cases, and FloatPoly matches handwritten C++. Full data is in [benchmark/README.md](benchmark/README.md) / [中文](benchmark/README.zh.md).
+
+## Architecture: Key Components
 
 | Module | Responsibility |
 |------|------|
@@ -568,19 +700,20 @@ Lua source
 | `c_gen` | C code generation and type-driven optimization |
 | `interp/*` | Bytecode codegen, opcodes, and interpreter VM |
 | `compile_common` | Common type inference and codegen utilities |
-| `jit/*` | TCC/GCC backends plus `Vm` function registry |
+| `jit/*` | TCC/GCC backends, GCC JIT filesystem cache, plus `Vm` function registry |
 | `native/*` | Built-in standard libraries (net, http, db, crypto, …) |
 | `state` | FakeLua runtime state management |
 | `var` | Dynamic value CVar and conversion utilities |
 | `selfhost/*` | Pure-Lua self-hosted compiler modules (`selfhost/src/`), packaging, and clean-room bootstrap scripts |
+| `web/*` | Emscripten browser runner (`web_main.cpp`, `shell.html`) and its Node tests (`web/tests/`) |
 
 ## FAQ
 
 ### Q: Why choose a Lua subset over full Lua?
 A: Certain dynamic features of full Lua (e.g., metatables) are difficult to compile efficiently. The subset focuses on statically analyzable common patterns, achieving near-C performance through type inference and JIT compilation.
 
-### Q: How to choose among TCC, GCC, and INTERP?
-A: **GCC** is the primary production backend (`-O3`). **TCC** compiles extremely fast for development and CI. **INTERP** runs bytecode without a host C compiler — good for constrained environments, tooling, and validating script semantics; hot paths can still call JIT closures when mixed.
+### Q: How to choose among TCC, GCC, INTERP, and WASM?
+A: **GCC** is the primary production backend (`-O3`). **TCC** compiles extremely fast for development and CI. **INTERP** runs bytecode without a host C compiler — good for constrained environments, tooling, and validating script semantics; hot paths can still call JIT closures when mixed. **WASM** is the browser backend, where the page compiles the generated C with `clang.wasm`.
 
 ### Q: Can it be used in embedded or constrained environments?
 A: Yes — use **JIT_INTERP** (no GCC/TCC required at runtime) or the small **TCC** backend. Native modules that need OpenSSL/MySQL/etc. are optional at the dependency level for your build.
@@ -591,58 +724,6 @@ A: Enable `CompileConfig::debug_mode` to inspect logs and C code; use `GetLastRe
 ### Q: Is multithreading supported?
 A: Each `State` is currently thread-local; in multithreaded environments, create an independent `State` per thread.
 
-### GCC JIT filesystem cache
+## License
 
-GCC JIT caches compiled shared libraries by default. `StateConfig::gcc_config`
-has `enable_cache` (default `true`) and `cache_directory`. An empty directory uses
-`<system-temp>/fakelua/cache/uid-<uid>` on POSIX (typically
-`/tmp/fakelua/cache/uid-1000` on Linux), or `<system-temp>/fakelua/cache` on Windows.
-The system temp directory is selected by the same helper as transient JIT files,
-including platform temp environment settings; macOS/Windows may use a per-user
-temp directory rather than `/tmp`. An explicit `cache_directory` overrides this.
-POSIX cache directories must belong to the current user and have mode 0700;
-untrusted writable/foreign-owned parent directories are rejected. Cache failures
-fall back to normal compilation.
-
-The key includes the complete generated C (including Lua debug path), optimization
-mode, compiler, relevant compiler environment, and a source/build ABI fingerprint.
-System header and compiler/backend/assembler/linker/support-library contents are
-validated before reuse. Custom GCC include/library configurations, compiler search-path environment
-overrides, wrapper scripts and coverage builds bypass caching. TCC remains in-memory; INTERP is unchanged. Compiler wrappers
-with hidden inputs must disable caching or use a separate cache directory when
-those inputs change. Do not modify a toolchain concurrently with compilation.
-
-`cache_max_entries` defaults to **256 complete entries per cache directory**.
-Set it to `0` for unlimited entries, or set `enable_cache=false` to disable caching.
-Lookup/publication trims excess entries in publication order (FIFO, not LRU): hits
-do not refresh an entry's age. A directory-wide thread/process lock coordinates
-restore, publication and eviction; actual C compilation stays outside that lock.
-Use the same limit for clients sharing a directory; each operation applies its
-client's configured limit. Deletion failures are best effort and can temporarily
-leave the directory above the limit; a later operation tries again. This is an
-entry-count limit, not a byte limit; partial/staging and unrelated files do not count.
-
-Striped key thread/process locks and atomic directory publication prevent partial hits;
-corrupt/stale entries are rebuilt. Every load gets a private image, then binds State,
-heap slots and interned string IDs once to generated C statics. This preserves
-cross-module string identity, independent globals/closures and allocation lifetimes;
-no runtime cache lookup is added. Hits skip C compilation/linking, not the Lua frontend; a cheap compiler-version
-query still verifies the selected toolchain.
-
-Cache directories contain executable code: keep them private and on a local
-filesystem supporting advisory locks and atomic rename. System temp cleanup is
-OS/admin-policy dependent, not guaranteed. Removing entries or the cache subtree
-causes cache misses/recompilation, not loss of loaded modules (their images are
-private copies outside the cache). If a cleaner unlinks a live POSIX lock inode,
-advisory exclusion alone no longer holds: detached locks are detected where possible,
-writer-private staging, atomic publication and image validation keep cleanup races
-best effort rather than a source of partial executable images. Redundant compilation
-and temporary cap overshoot are possible during external cleanup. Lock metadata
-is bounded to 256 key stripes plus one index lock; eviction never unlinks locks.
-For deterministic manual cleanup, stop cache users before removing its directory.
-Interrupted writers may leave writer-private `.tmp.*` directories; these do not count
-toward the limit and can be removed with the cache when it is idle. Old-format
-`.tmp` staging for a key is cleared on its next publication. See
-[the release benchmark harness](tools/benchmark_jit_cache.cpp) for measurement commands.
-
-Cache synchronization does not make a State itself safe for concurrent use.
+FakeLua is released under the [MIT License](LICENSE).
