@@ -94,6 +94,7 @@ The browser runner is built with Emscripten. It compiles a Lua snippet to C insi
 - External native module plugins are not supported on WebAssembly. The browser build enables only host-independent modules: JSON, CSV, INI, TOML, YAML and XML.
 - The toolchain location can be overridden for self-hosting with `?clangBase=/clang/` and `?clangScript=/clang/toolchain.js`. Overrides accept only same-origin http(s) paths or `https://cdn.jsdelivr.net/`; other origins are rejected.
 - "Reset state" destroys the Lua state and reclaims the guest JIT resources of earlier runs.
+- The online playground at [https://esrrhs.github.io/fakelua/](https://esrrhs.github.io/fakelua/) serves this browser runner: pick a built-in example or type Lua code, view the interpreter bytecode listing and the generated C code, and run the code with the bytecode interpreter or the in-page `clang.wasm` JIT.
 
 ## Compilation Pipeline, Type Specialization & Compilation Cache
 

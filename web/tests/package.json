@@ -5,9 +5,10 @@
   "description": "Node gates for the Emscripten fakelua_web runner: lifecycle smoke, INTERP compatibility matrix, and clang.wasm guest JIT end-to-end matrix.",
   "scripts": {
     "smoke": "node smoke.js",
+    "bytecode": "node bytecode.js",
     "interp": "node interp_matrix.js --check",
     "jit": "node jit_matrix.js",
-    "test": "node smoke.js && node interp_matrix.js --check && node jit_matrix.js"
+    "test": "node smoke.js && node interp_matrix.js --check && node bytecode.js && node jit_matrix.js"
   },
   "devDependencies": {
     "@live-codes/clang-wasm": "0.3.0"

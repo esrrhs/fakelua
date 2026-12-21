@@ -41,6 +41,7 @@ set(FAKELUA_WEB_EXPORTED_FUNCTIONS
     "_flweb_eval"
     "_flweb_reset"
     "_flweb_generate_c"
+    "_flweb_generate_bytecode"
     "_flweb_attach_jit"
     "_flweb_call_jit_i64"
     "_FakeluaAlloc"

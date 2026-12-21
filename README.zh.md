@@ -94,6 +94,7 @@ Call(s, JIT_INTERP, "add", ret, 10, 20); // 字节码虚拟机（无需宿主 C 
 - WebAssembly 不支持外部原生模块插件。浏览器构建只启用无宿主依赖的模块：JSON、CSV、INI、TOML、YAML 和 XML。
 - 自托管工具链时可用 `?clangBase=/clang/` 与 `?clangScript=/clang/toolchain.js` 覆盖工具链地址。覆盖地址只接受同源 http(s) 路径或 `https://cdn.jsdelivr.net/`，其它来源会被拒绝。
 - 「重置状态」会销毁 Lua state，并回收此前运行占用的 guest JIT 资源。
+- 在线 Playground [https://esrrhs.github.io/fakelua/](https://esrrhs.github.io/fakelua/) 部署的就是这个浏览器运行器：可选择内置示例或输入 Lua 代码，查看解释器字节码反汇编与生成的 C 代码，并用字节码解释器或页面内 `clang.wasm` JIT 运行代码。
 
 ## 编译流程、类型特化与编译缓存
 
