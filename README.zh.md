@@ -8,10 +8,13 @@
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/selfhost.yml?branch=master&label=Selfhost">](https://github.com/esrrhs/fakelua/actions/workflows/selfhost.yml)
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/cppcheck.yml?branch=master&label=CppCheck">](https://github.com/esrrhs/fakelua/actions/workflows/cppcheck.yml)
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/fakelua/fuzz.yml?branch=master&label=Fuzz">](https://github.com/esrrhs/fakelua/actions/workflows/fuzz.yml)
+[<img src="https://img.shields.io/badge/Playground-Try%20in%20Browser-brightgreen">](https://esrrhs.github.io/fakelua/)
 [<img src="https://img.shields.io/badge/self--hosted-Lua%20compiler-blue">](selfhost/README.zh.md)
 [![codecov](https://codecov.io/gh/esrrhs/fakelua/graph/badge.svg?token=9ZCUH1Q632)](https://codecov.io/gh/esrrhs/fakelua)
 
 中文 | [English](README.md)
+
+> **在线 Playground**：直接在浏览器体验 FakeLua：**[esrrhs.github.io/fakelua](https://esrrhs.github.io/fakelua/)** —— 支持选择示例代码、查看生成的字节码与 C 代码，并可切换解释器或浏览器内 `clang.wasm` JIT 运行。
 
 FakeLua 是面向高性能宿主的可嵌入 Lua 子集运行时与自举编译器。脚本可编译为字节码由内置解释器执行（`JIT_INTERP`），也可生成 C 代码，由 TCC 或 GCC JIT 编译为原生机器码（`JIT_TCC` / `JIT_GCC`）；在浏览器中，同样的生成 C 由页面内的 `clang.wasm` 工具链编译为 WebAssembly（`JIT_WASM`）。FakeLua 内置纯 Lua 自举编译前端（`selfhost/src/`），可产出独立单文件可执行程序；提供丰富的 C++ native 标准库（网络/HTTP/数据库/加密等），可选模块以外部动态插件形式加载；采用 Arena 内存池 + 帧重置，无 GC 停顿。
 
@@ -94,6 +97,7 @@ Call(s, JIT_INTERP, "add", ret, 10, 20); // 字节码虚拟机（无需宿主 C 
 - WebAssembly 不支持外部原生模块插件。浏览器构建只启用无宿主依赖的模块：JSON、CSV、INI、TOML、YAML 和 XML。
 - 自托管工具链时可用 `?clangBase=/clang/` 与 `?clangScript=/clang/toolchain.js` 覆盖工具链地址。覆盖地址只接受同源 http(s) 路径或 `https://cdn.jsdelivr.net/`，其它来源会被拒绝。
 - 「重置状态」会销毁 Lua state，并回收此前运行占用的 guest JIT 资源。
+- 在线 Playground [https://esrrhs.github.io/fakelua/](https://esrrhs.github.io/fakelua/) 部署的就是这个浏览器运行器：可选择内置示例或输入 Lua 代码，查看解释器字节码反汇编与生成的 C 代码，并用字节码解释器或页面内 `clang.wasm` JIT 运行代码。
 
 ## 编译流程、类型特化与编译缓存
 

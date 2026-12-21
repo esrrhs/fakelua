@@ -27,11 +27,16 @@
 #include "jit/code_binding.h"
 #include "jit/jit_common.h"
 #include "jit/vm_function.h"
+#include "compile/compile_common.h"
+#include "interp/func_proto.h"
+#include "interp/opcode.h"
 
 #include <emscripten.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <format>
 #include <exception>
 #include <memory>
 #include <string>
@@ -47,6 +52,8 @@ fakelua::State *g_state = nullptr;
 std::string g_output;
 // Return buffer for flweb_generate_c ("OK\n<tu>" / "ERROR\n<msg>").
 std::string g_c_result;
+// Return buffer for flweb_generate_bytecode ("OK\n<listing>" / "ERROR\n<msg>").
+std::string g_bc_result;
 
 // The actual guest code lives in a JS-owned WebAssembly.Instance that shares
 // this module's linear memory and indirect function table. There is no
@@ -221,6 +228,336 @@ std::string SelectReportedError(const std::string &verbatim_error, const std::st
         return wrapped_error;
     }
     return verbatim_error;
+}
+
+
+// ---------------------------------------------------------------------------
+// Bytecode listing (flweb_generate_bytecode)
+// ---------------------------------------------------------------------------
+
+const char *const kOpNames[] = {
+#define FAKELUA_WEB_OP_NAME(name) #name,
+    FAKELUA_FOR_EACH_OP(FAKELUA_WEB_OP_NAME)
+#undef FAKELUA_WEB_OP_NAME
+};
+
+std::string OpName(fakelua::Op op) {
+    const auto idx = static_cast<size_t>(op);
+    if (idx < sizeof(kOpNames) / sizeof(kOpNames[0])) {
+        return kOpNames[idx];
+    }
+    return std::format("OP_{}", idx);
+}
+
+// Quote a string constant the way Lua source would spell it.
+std::string QuoteLuaString(std::string_view sv) {
+    std::string out = "\"";
+    for (const unsigned char ch: sv) {
+        switch (ch) {
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                if (ch < 0x20 || ch == 0x7f) {
+                    out += std::format("\\{:03}", static_cast<int>(ch));
+                } else {
+                    out.push_back(static_cast<char>(ch));
+                }
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::string FormatConstant(const fakelua::CVar &c) {
+    const fakelua::Var &v = fakelua::AsVar(c);
+    switch (v.Type()) {
+        case fakelua::VarType::String:
+        case fakelua::VarType::StringId:
+            return QuoteLuaString(v.ToString(false, false));
+        default:
+            return v.ToString(true, false);
+    }
+}
+
+std::string ConstName(const fakelua::FuncProto &p, int32_t k) {
+    if (k >= 0 && static_cast<size_t>(k) < p.constants.size()) {
+        return fakelua::AsVar(p.constants[static_cast<size_t>(k)]).ToString(false, false);
+    }
+    return "?";
+}
+
+std::string ConstantRef(const fakelua::FuncProto &p, int32_t k) {
+    std::string out = std::format("K{}", k);
+    if (k >= 0 && static_cast<size_t>(k) < p.constants.size()) {
+        out += " ; " + FormatConstant(p.constants[static_cast<size_t>(k)]);
+    }
+    return out;
+}
+
+// Jump operands are relative to the instruction following the jump.
+std::string JumpTarget(size_t pc, int32_t sbx) {
+    const long long target = static_cast<long long>(pc) + 1 + sbx;
+    return std::format("-> {} ({}{})", target, sbx >= 0 ? "+" : "", sbx);
+}
+
+std::string ArgRange(int start, int count) {
+    if (count <= 0) {
+        return "no args";
+    }
+    if (count == 1) {
+        return std::format("R{}", start);
+    }
+    return std::format("R{}..R{}", start, start + count - 1);
+}
+
+std::string FormatOperands(const fakelua::FuncProto &p, size_t pc) {
+    using fakelua::Op;
+    const fakelua::Inst &i = p.code[pc];
+    const int a = i.a, b = i.b, c = i.c;
+    const int32_t x = i.sbx;
+    const std::string results = (c & 1) != 0 ? "single" : "multi";
+    switch (i.op) {
+        case Op::MOVE:
+            return std::format("R{} := R{}", a, b);
+        case Op::LOADK:
+            return std::format("R{} := {}", a, ConstantRef(p, x));
+        case Op::LOADNIL:
+            return std::format("R{} := nil", a);
+        case Op::LOADBOOL:
+            return std::format("R{} := {}", a, b != 0 ? "true" : "false");
+        case Op::GETGLOBAL:
+            return std::format("R{} := G[{}]", a, QuoteLuaString(ConstName(p, x)));
+        case Op::SETGLOBAL:
+            return std::format("G[{}] := R{}", QuoteLuaString(ConstName(p, x)), a);
+        case Op::GETUPVAL:
+            return std::format("R{} := UV{}", a, b);
+        case Op::SETUPVAL:
+            return std::format("UV{} := R{}", b, a);
+        case Op::GETTABLE:
+            return std::format("R{} := R{}[R{}]", a, b, c);
+        case Op::SETTABLE:
+            return std::format("R{}[R{}] := R{}", a, b, c);
+        case Op::NEWTABLE:
+            return std::format("R{} := {{}}", a);
+        case Op::NEWBOX:
+            return std::format("box R{}", a);
+        case Op::ADD:
+            return std::format("R{} := R{} + R{}", a, b, c);
+        case Op::SUB:
+            return std::format("R{} := R{} - R{}", a, b, c);
+        case Op::MUL:
+            return std::format("R{} := R{} * R{}", a, b, c);
+        case Op::DIV:
+            return std::format("R{} := R{} / R{}", a, b, c);
+        case Op::IDIV:
+            return std::format("R{} := R{} // R{}", a, b, c);
+        case Op::MOD:
+            return std::format("R{} := R{} % R{}", a, b, c);
+        case Op::POW:
+            return std::format("R{} := R{} ^ R{}", a, b, c);
+        case Op::BAND:
+            return std::format("R{} := R{} & R{}", a, b, c);
+        case Op::BXOR:
+            return std::format("R{} := R{} ~ R{}", a, b, c);
+        case Op::BOR:
+            return std::format("R{} := R{} | R{}", a, b, c);
+        case Op::SHL:
+            return std::format("R{} := R{} << R{}", a, b, c);
+        case Op::SHR:
+            return std::format("R{} := R{} >> R{}", a, b, c);
+        case Op::CONCAT:
+            return std::format("R{} := R{} .. R{}", a, b, c);
+        case Op::UNM:
+            return std::format("R{} := -R{}", a, b);
+        case Op::NOT:
+            return std::format("R{} := not R{}", a, b);
+        case Op::LEN:
+            return std::format("R{} := #R{}", a, b);
+        case Op::BNOT:
+            return std::format("R{} := ~R{}", a, b);
+        case Op::EQ:
+            return std::format("R{} := (R{} == R{})", a, b, c);
+        case Op::LT:
+            return std::format("R{} := (R{} < R{})", a, b, c);
+        case Op::LE:
+            return std::format("R{} := (R{} <= R{})", a, b, c);
+        case Op::TESTJMP:
+            return std::format("if {}R{} then {}", b != 0 ? "" : "not ", a, JumpTarget(pc, x));
+        case Op::JMP:
+            return JumpTarget(pc, x);
+        case Op::CALL:
+            return std::format("R{} := call R{}({}) ; results: {}", a, a, ArgRange(a + 1, b),
+                               c == 1 ? "single" : "multi");
+        case Op::CALLNAME: {
+            std::string flags;
+            if ((c & fakelua::kCallLocalUnit) != 0) {
+                flags += " ; local unit function";
+            }
+            return std::format("R{} := call {}({}) ; results: {}{}", a, ConstName(p, x),
+                               ArgRange(a, b), results, flags);
+        }
+        case Op::TAIL:
+            return std::format("tail-call R{}({}){}", a, ArgRange(a + 1, b),
+                               c == fakelua::kTailSelfExact ? " ; self" : "");
+        case Op::TAILNAME: {
+            std::string flags;
+            if (c == fakelua::kTailSelfExact) {
+                flags += " ; self";
+            }
+            if ((c & fakelua::kCallLocalUnit) != 0) {
+                flags += " ; local unit function";
+            }
+            return std::format("tail-call {}({}){}", ConstName(p, x), ArgRange(a, b), flags);
+        }
+        case Op::RETURN:
+            return std::format("return R{}{}", a, b == 0 ? " (multi)" : "");
+        case Op::CLOSURE: {
+            std::string child = "?";
+            if (x >= 0 && static_cast<size_t>(x) < p.child_protos.size() &&
+                p.child_protos[static_cast<size_t>(x)] != nullptr) {
+                child = p.child_protos[static_cast<size_t>(x)]->name;
+            }
+            return std::format("R{} := closure child[{}] {}", a, x, child);
+        }
+        case Op::SETLIST:
+            return std::format("R{}[{}..] := multi R{}", a, x, c);
+        case Op::TABENT:
+            return std::format("R{}, R{} := entry #R{} of R{}", b, c, x, a);
+        case Op::TABCOUNT:
+            return std::format("R{} := #entries R{}", a, b);
+        case Op::UNBOX:
+            return std::format("R{} := R{}[{}]", a, b, c);
+        case Op::MAKEMULTI:
+            return std::format("R{} := multi({})", a, ArgRange(a, b));
+        case Op::COMBINE:
+            return std::format("R{} := combine({}, R{})", a, ArgRange(a, b), a + b);
+        case Op::THROW:
+            return std::format("throw {}", ConstantRef(p, x));
+        case Op::FORPREP:
+            return std::format("for prep R{} (limit R{}, step R{}, var R{}) {}", a, a + 1, a + 2,
+                               a + 3, JumpTarget(pc, x));
+        case Op::FORLOOP:
+            return std::format("for loop R{} {}", a, JumpTarget(pc, x));
+        case Op::STRMETHOD: {
+            std::string flags = results;
+            if ((c & fakelua::kStrMethodTail) != 0) {
+                flags += ", tail";
+            }
+            return std::format("R{} := string method {}.{}({}) ; results: {}", a, ConstName(p, x),
+                               ConstName(p, x + 1), ArgRange(a, b), flags);
+        }
+        default:
+            return std::format("A={} B={} C={} sBx={}", a, b, c, x);
+    }
+}
+
+void DumpProto(std::string &out, const fakelua::InterpUnit &unit, size_t index,
+               const fakelua::FuncProto &p) {
+    const bool is_init = unit.init_proto == &p;
+    out += std::format("== proto #{} {}{} ==\n", index, p.name.empty() ? "<anonymous>" : p.name,
+                       is_init ? "  (chunk initializer, runs at compile time)" : "");
+    out += std::format("params: {}{}   registers: {}   captured locals (boxes): {}\n", p.param_count,
+                       p.is_vararg ? " + ..." : "", p.max_stack, p.uses_boxes ? "yes" : "no");
+
+    out += std::format("upvalues ({}):", p.upvalues.size());
+    for (size_t u = 0; u < p.upvalues.size(); ++u) {
+        out += std::format(" UV{}={}:{}", u, p.upvalues[u].in_stack ? "parent-reg" : "parent-uv",
+                           p.upvalues[u].idx);
+    }
+    out.push_back('\n');
+
+    if (!p.child_protos.empty()) {
+        out += std::format("children ({}):", p.child_protos.size());
+        for (size_t ch = 0; ch < p.child_protos.size(); ++ch) {
+            const fakelua::FuncProto *cp = p.child_protos[ch];
+            out += std::format(" [{}]={}", ch, cp ? cp->name : "?");
+        }
+        out.push_back('\n');
+    }
+
+    out += std::format("constants ({}):\n", p.constants.size());
+    for (size_t k = 0; k < p.constants.size(); ++k) {
+        out += std::format("  K{:<4} {}\n", k, FormatConstant(p.constants[k]));
+    }
+
+    out += std::format("instructions ({}):\n", p.code.size());
+    out += "    pc  line  opcode     operands\n";
+    for (size_t pc = 0; pc < p.code.size(); ++pc) {
+        const int line = pc < p.lineinfo.size() ? p.lineinfo[pc] : 0;
+        const std::string line_text = line > 0 ? std::to_string(line) : "-";
+        out += std::format("  {:>4}  {:>4}  {:<10} {}\n", pc, line_text, OpName(p.code[pc].op),
+                           FormatOperands(p, pc));
+    }
+    out.push_back('\n');
+}
+
+std::string DumpUnit(const fakelua::InterpUnit &unit) {
+    std::string out = "; FakeLua bytecode listing (JIT_INTERP)\n";
+    out += std::format("; protos: {}", unit.protos.size());
+    out += "\n";
+    if (!unit.globals.empty()) {
+        std::vector<std::string> names;
+        names.reserve(unit.globals.size());
+        for (const auto &[name, value]: unit.globals) {
+            (void) value;
+            names.emplace_back(name);
+        }
+        std::sort(names.begin(), names.end());
+        out += "; file-level locals:";
+        for (const auto &n: names) {
+            out += " " + n;
+        }
+        out.push_back('\n');
+    }
+    out.push_back('\n');
+    for (size_t i = 0; i < unit.protos.size(); ++i) {
+        if (unit.protos[i]) {
+            DumpProto(out, unit, i, *unit.protos[i]);
+        }
+    }
+    return out;
+}
+
+// Compile on the given state with only the interpreter backend enabled and
+// return the compiled unit through the registered __fakelua_init handle.
+bool TryCompileBytecode(fakelua::State *s, const std::string &code, std::string &listing_out,
+                        std::string &error_out) {
+    fakelua::CompileConfig cfg;
+    cfg.debug_mode = false;
+    cfg.disable_jit[fakelua::JIT_TCC] = true;
+    cfg.disable_jit[fakelua::JIT_GCC] = true;
+    cfg.disable_jit[fakelua::JIT_WASM] = true;
+    try {
+        fakelua::CompileString(s, code, cfg);
+    } catch (const std::exception &e) {
+        error_out = e.what();
+        return false;
+    } catch (...) {
+        error_out = "unknown C++ exception";
+        return false;
+    }
+    const fakelua::VmFunction init = s->GetVM().GetFunction(fakelua::kInitFunctionName);
+    const fakelua::JITHandlePtr handle = init.GetHandle(fakelua::JIT_INTERP);
+    const auto *unit = dynamic_cast<const fakelua::InterpUnit *>(handle.get());
+    if (unit == nullptr) {
+        error_out = "interpreter bytecode unit not found after compilation";
+        return false;
+    }
+    listing_out = DumpUnit(*unit);
+    return true;
 }
 
 } // namespace
@@ -423,6 +760,67 @@ const char *flweb_call_jit_i64(const char *name, long long a, long long b) {
         g_output += "[error] unknown C++ exception during JIT call\n";
         return g_output.c_str();
     }
+}
+
+// Bytecode listing: compile Lua to interpreter bytecode on a private temporary
+// State and return a text disassembly ("OK\n<listing>" / "ERROR\n<msg>").
+// The temporary State is destroyed before returning, so generating bytecode
+// never registers globals or runs chunk initializers on the page's runtime
+// state. The pointer is valid until the next call to this function.
+EMSCRIPTEN_KEEPALIVE
+const char *flweb_generate_bytecode(const char *source) {
+    g_bc_result.clear();
+    if (source == nullptr) {
+        g_bc_result = "ERROR\nnull source\n";
+        return g_bc_result.c_str();
+    }
+
+    fakelua::StateConfig state_cfg;
+    state_cfg.log_level = fakelua::LogLevel::Off;
+    fakelua::State *tmp = fakelua::FakeluaNewState(state_cfg);
+    if (tmp != nullptr) {
+        // Chunk initializers run during compilation; route their print calls
+        // into the discarded capture buffer instead of the process stdout.
+        fakelua::RegisterNativeFunction(tmp, "print", 0, /*is_vararg=*/true, &WebPrint);
+    }
+    if (tmp == nullptr) {
+        g_bc_result = "ERROR\ncannot create temporary state\n";
+        return g_bc_result.c_str();
+    }
+
+    const std::string attempts[3] = {
+        source,
+        WrapInIife(RewriteLineLeadingNamedFunctions(source)),
+        WrapInIife(source),
+    };
+
+    std::string first_error;
+    std::string wrapped_error;
+    bool ok = false;
+    for (size_t i = 0; i < 3 && !ok; ++i) {
+        std::string listing;
+        std::string attempt_error;
+        if (TryCompileBytecode(tmp, attempts[i], listing, attempt_error)) {
+            g_bc_result = "OK\n";
+            if (i != 0) {
+                g_bc_result += "; note: snippet compiled inside an implicit wrapper function\n";
+            }
+            g_bc_result += listing;
+            ok = true;
+        } else if (i == 0) {
+            first_error = attempt_error;
+        } else if (i == 1) {
+            wrapped_error = attempt_error;
+        }
+    }
+    fakelua::FakeluaDeleteState(tmp);
+
+    if (!ok) {
+        g_bc_result = "ERROR\n";
+        g_bc_result += SelectReportedError(first_error, wrapped_error);
+        g_bc_result.push_back('\n');
+    }
+    return g_bc_result.c_str();
 }
 
 // Drop the whole Lua state (clear all globals) and recreate it lazily.

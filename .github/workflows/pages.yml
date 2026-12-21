@@ -1,0 +1,75 @@
+name: Pages
+
+on:
+  push:
+    branches: [ "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache CPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/CPM
+          key: cpm-${{ runner.os }}-wasm-${{ hashFiles('**/CMakeLists.txt', 'cmake/*.cmake') }}
+          restore-keys: |
+            cpm-${{ runner.os }}-wasm-
+            cpm-${{ runner.os }}-
+
+      - name: Setup emsdk
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.5
+
+      - name: Configure
+        run: |
+          export CPM_SOURCE_CACHE=$HOME/.cache/CPM
+          emcmake cmake -S . -B build-web -DFAKELUA_BUILD_WEB=ON \
+            -DFAKELUA_BUILD_TESTS=OFF -DFAKELUA_BUILD_BENCHMARKS=OFF \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build fakelua_web
+        run: cmake --build build-web --target fakelua_web -j$(nproc)
+
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp build-web/web/fakelua_web.html _site/index.html
+          cp build-web/web/fakelua_web.js _site/fakelua_web.js
+          cp build-web/web/fakelua_web.wasm _site/fakelua_web.wasm
+          touch _site/.nojekyll
+          ls -la _site
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -3,126 +3,303 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FakeLua · WebAssembly</title>
+<title>FakeLua Playground · WebAssembly</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   body {
-    margin: 0; min-height: 100vh; padding: 22px 18px 30px;
+    margin: 0; min-height: 100vh; padding: 18px 18px 24px;
     background: radial-gradient(1100px 650px at 50% -10%, #1d2140 0, #0c0f1e 55%, #070812 100%);
     color: #e7e9f7;
     font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
     display: flex; flex-direction: column; align-items: center;
   }
-  header { width: 100%; max-width: 1080px; display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+  header { width: 100%; max-width: 1240px; display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
   header h1 { font-size: 18px; margin: 0; letter-spacing: .5px; }
+  header a { color: #c3a6ff; text-decoration: none; font-size: 12px; }
+  header a:hover { text-decoration: underline; }
   .tag { font-size: 12px; color: #c3a6ff; border: 1px solid rgba(195,166,255,.38); padding: 1px 9px; border-radius: 999px; }
   .spacer { flex: 1; }
   #status { font-size: 12px; color: #9aa3c7; min-height: 18px; }
   #status.ok { color: #7ee0b0; }
   #status.err { color: #ff9a9a; }
-  main { width: 100%; max-width: 1080px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
-  .panel { background: rgba(15, 19, 38, .82); border: 1px solid rgba(150, 160, 220, .16); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; min-height: 420px; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
-  .panel-bar { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid rgba(150,160,220,.13); background: rgba(255,255,255,.02); }
+  .toolbar {
+    width: 100%; max-width: 1240px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 10px; padding: 8px 10px; border-radius: 12px;
+    background: rgba(15, 19, 38, .7); border: 1px solid rgba(150, 160, 220, .14);
+  }
+  .toolbar label { font-size: 12px; color: #9aa3c7; }
+  select {
+    font: inherit; font-size: 13px; color: #ecebff; background: #171b33;
+    border: 1px solid rgba(150,160,220,.25); border-radius: 8px; padding: 5px 8px; max-width: 320px;
+  }
+  main { width: 100%; max-width: 1240px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: rgba(15, 19, 38, .82); border: 1px solid rgba(150, 160, 220, .16); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; min-height: 520px; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+  .panel-bar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid rgba(150,160,220,.13); background: rgba(255,255,255,.02); flex-wrap: wrap; }
   .panel-bar .name { font-size: 12px; color: #9aa3c7; letter-spacing: .4px; text-transform: uppercase; }
   button {
     font: inherit; font-size: 13px; color: #ecebff; cursor: pointer;
     background: linear-gradient(180deg, #6d5df0, #5746d8); border: 1px solid rgba(255,255,255,.14);
-    padding: 6px 16px; border-radius: 9px; transition: filter .15s, transform .05s;
+    padding: 5px 13px; border-radius: 9px; transition: filter .15s, transform .05s;
   }
+  button.jit { background: linear-gradient(180deg, #1f9d7a, #167a5f); }
   button:hover:not(:disabled) { filter: brightness(1.12); }
   button:active:not(:disabled) { transform: translateY(1px); }
   button.ghost { background: rgba(255,255,255,.06); }
+  button.small { font-size: 12px; padding: 3px 10px; }
   button:disabled { opacity: .45; cursor: wait; }
   .hint { font-size: 11px; color: #6f789c; margin-left: auto; }
+  .editor { flex: 1; display: flex; min-height: 460px; position: relative; }
+  #gutter {
+    flex: 0 0 auto; min-width: 44px; margin: 0; padding: 14px 8px 14px 10px; overflow: hidden;
+    text-align: right; color: #56608a; background: rgba(255,255,255,.025);
+    border-right: 1px solid rgba(150,160,220,.1);
+    font: 12.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre; user-select: none;
+  }
   textarea {
-    flex: 1; width: 100%; resize: vertical; min-height: 380px; border: 0; outline: 0;
+    flex: 1; width: 100%; resize: none; min-height: 460px; border: 0; outline: 0;
     background: transparent; color: #d9defc; padding: 14px;
     font: 12.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    tab-size: 2;
+    tab-size: 2; white-space: pre; overflow: auto;
   }
-  #output {
-    flex: 1; margin: 0; padding: 14px; overflow: auto; min-height: 380px;
+  .tabs { display: flex; gap: 4px; }
+  .tab {
+    background: transparent; border: 1px solid transparent; color: #9aa3c7; font-size: 12.5px; padding: 4px 11px;
+  }
+  .tab.active { color: #ecebff; background: rgba(109,93,240,.28); border-color: rgba(150,160,220,.25); }
+  .view {
+    flex: 1; margin: 0; padding: 14px; overflow: auto; min-height: 460px;
     font: 12.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    color: #b9f0d6; white-space: pre-wrap; word-break: break-word;
+    color: #b9f0d6; white-space: pre; tab-size: 2;
   }
-  #output .err { color: #ff9a9a; }
-  #output .sys { color: #8f98c4; }
-  footer { width: 100%; max-width: 1080px; margin-top: 12px; color: #6f789c; font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .view.wrap { white-space: pre-wrap; word-break: break-word; }
+  .view[hidden] { display: none; }
+  #output .err, .view .err { color: #ff9a9a; }
+  #output .sys, .view .sys { color: #8f98c4; }
+  #jit-progress {
+    display: none; padding: 8px 12px; border-bottom: 1px solid rgba(150,160,220,.13);
+    font-size: 12px; color: #9aa3c7;
+  }
+  #jit-progress.show { display: block; }
+  .bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; margin-top: 5px; }
+  .bar > i { display: block; height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, #6d5df0, #3fd0a4); transition: width .15s; }
+  .bar.indet > i { width: 35% !important; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+  footer { width: 100%; max-width: 1240px; margin-top: 12px; color: #6f789c; font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   code { color: #c3a6ff; }
-  #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 14px; background: #070812; color: #9aa3c7; font-size: 14px; z-index: 10; transition: opacity .3s; }
+  #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; background: #070812; color: #9aa3c7; font-size: 14px; z-index: 10; transition: opacity .3s; }
+  #loading .box { width: min(420px, 80vw); text-align: center; }
+  #loading .bar { height: 9px; margin-top: 10px; }
+  #loading-detail { font-size: 12px; color: #6f789c; margin-top: 6px; min-height: 18px; }
   .spinner { width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(195,166,255,.18); border-top-color: #c3a6ff; animation: spin .9s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
-<div id="loading"><div class="spinner"></div><div id="loading-text">正在编译/加载 fakelua.wasm…</div></div>
+<div id="loading"><div class="spinner"></div><div class="box">
+  <div id="loading-text">正在加载 FakeLua 引擎 fakelua_web.wasm…</div>
+  <div class="bar indet" id="engine-bar"><i id="engine-bar-fill"></i></div>
+  <div id="loading-detail"></div>
+</div></div>
 
 <header>
-  <h1>FakeLua engine</h1>
-  <span class="tag">WebAssembly JIT · Lua → C → clang.wasm → WASM</span>
+  <h1>FakeLua Playground</h1>
+  <span class="tag">WebAssembly · 字节码解释器 + clang.wasm JIT</span>
+  <a href="https://github.com/esrrhs/fakelua" target="_blank" rel="noopener">GitHub · esrrhs/fakelua</a>
   <span class="spacer"></span>
-  <span id="status">正在加载 wasm…</span>
+  <span id="status">正在加载引擎…</span>
 </header>
+
+<div class="toolbar">
+  <label for="examples">示例代码</label>
+  <select id="examples"><option value="">— 选择示例 —</option></select>
+  <button id="run-interp" disabled>解释器运行</button>
+  <button id="run-jit" class="jit" disabled>JIT 运行</button>
+  <button id="gen-bc" class="ghost" disabled>生成字节码</button>
+  <button id="gen-c" class="ghost" disabled>生成 C 代码</button>
+  <button id="reset" class="ghost" disabled>重置状态</button>
+  <span class="hint"><code>Ctrl/⌘ + Enter</code> 解释器运行 · <code>Tab</code> 缩进</span>
+</div>
 
 <main>
   <section class="panel">
     <div class="panel-bar">
       <span class="name">Lua 源码</span>
-      <span class="hint"><code>Ctrl/⌘ + Enter</code> 运行</span>
+      <span class="spacer"></span>
+      <span class="hint" id="editor-info"></span>
     </div>
-    <textarea id="code" spellcheck="false" autocomplete="off">-- FakeLua 浏览器 JIT：Lua 编译成 C，再由浏览器内 clang.wasm + wasm-ld
--- 现场编译成 wasm，与引擎共享 memory/table 后以 JIT 方式执行。
-local function fib(n)
-  if n < 2 then return n end
-  return fib(n - 1) + fib(n - 2)
-end
-
-print("hello from FakeLua wasm")
-print("fib(15) =", fib(15))
-
-local langs = { "lua", "c++", "wasm" }
-for i, v in ipairs(langs) do
-  print("lang", i, v)
-end
-
-local sum = 0
-for i = 1, 100 do sum = sum + i end
-print("sum 1..100 =", sum)
-
-local t = { x = 10, y = 20 }
-print("table:", t.x, t.y, t.x + t.y)
-</textarea>
+    <div class="editor">
+      <pre id="gutter" aria-hidden="true"></pre>
+      <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+    </div>
   </section>
 
   <section class="panel">
     <div class="panel-bar">
-      <span class="name">输出</span>
-      <button id="run" disabled>运行</button>
-      <button id="reset" class="ghost" disabled>重置状态</button>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="output" role="tab">运行输出</button>
+        <button class="tab" data-tab="bytecode" role="tab">字节码</button>
+        <button class="tab" data-tab="ccode" role="tab">生成 C 代码</button>
+      </div>
+      <span class="spacer"></span>
+      <button id="copy" class="ghost small">复制</button>
+      <button id="clear" class="ghost small">清空</button>
     </div>
-    <pre id="output"><span class="sys">-- 点击「运行」执行左侧 Lua…</span></pre>
+    <div id="jit-progress">
+      <span id="jit-progress-text">正在加载 clang.wasm 工具链…</span>
+      <div class="bar" id="jit-bar"><i id="jit-bar-fill"></i></div>
+    </div>
+    <pre id="output" class="view wrap"><span class="sys">-- 选择示例或输入代码，然后点击上方按钮…</span></pre>
+    <pre id="bytecode" class="view" hidden><span class="sys">-- 点击「生成字节码」查看 JIT_INTERP 字节码反汇编</span></pre>
+    <pre id="ccode" class="view" hidden><span class="sys">-- 点击「生成 C 代码」查看编译生成的 C 翻译单元</span></pre>
   </section>
 </main>
 
 <footer>
-  <span>整条链路都在浏览器本地完成：引擎与 Lua 状态在 fakelua.wasm，生成的 C 由懒加载的 clang 22/wasm-ld（约 28MB gz 资产，CDN 固定版本）在 Web Worker 中编译为 guest wasm，共享同一块 memory 与 indirect table 后 JIT 执行；<code>print</code> 输出捕获到右侧。</span>
-  <span id="build-info">fakelua web · clang.wasm JIT + wasm 原生异常 · 无外部原生模块</span>
+  <span>整条链路都在浏览器本地完成：引擎与 Lua 状态在 fakelua_web.wasm；「解释器运行」执行字节码，「JIT 运行」把生成的 C 交给懒加载的 clang 22/wasm-ld（约 29MB 资产，CDN 固定版本）在 Web Worker 中编译为 guest wasm，共享 memory 与 indirect table 后执行。<code>print</code> 输出显示在「运行输出」。</span>
+  <span id="build-info">fakelua playground · wasm 原生异常 · 无外部原生模块</span>
 </footer>
+
+<script id="examples-data" type="application/json">
+[
+ {
+  "name": "1. 基础入门：Hello 与基本语法",
+  "code": "-- 基础入门：变量、函数、循环与表\nlocal function greet(name)\n  return \"Hello, \" .. name .. \"!\"\nend\n\nprint(greet(\"FakeLua\"))\n\nlocal langs = { \"Lua\", \"C\", \"WebAssembly\" }\nfor i, v in ipairs(langs) do\n  print(i, v)\nend\n\nlocal sum = 0\nfor i = 1, 100 do\n  sum = sum + i\nend\nprint(\"sum 1..100 =\", sum)\n\nlocal point = { x = 10, y = 20 }\nprint(\"point:\", point.x, point.y, point.x + point.y)\nprint(string.format(\"pi ~= %.4f\", 3.14159265))\n"
+ },
+ {
+  "name": "2. 递归斐波那契（对比解释器 / JIT 速度）",
+  "code": "-- 递归斐波那契：可分别用「解释器运行」和「JIT 运行」对比耗时\nlocal function fib(n)\n  if n \u003c 2 then\n    return n\n  end\n  return fib(n - 1) + fib(n - 2)\nend\n\nfor n = 10, 30, 5 do\n  print(\"fib(\" .. n .. \") =\", fib(n))\nend\n"
+ },
+ {
+  "name": "3. 循环数值计算（热点循环）",
+  "code": "-- 循环数值计算：整数热点循环\nlocal n = 1000000\nlocal sum = 0\nfor i = 1, n do\n  sum = sum + i\nend\nprint(\"sum 1..\" .. n .. \" =\", sum)\n\nlocal squares = 0\nfor i = 1, 1000 do\n  squares = squares + i * i\nend\nprint(\"sum of squares 1..1000 =\", squares)\n\nlocal function is_prime(k)\n  if k \u003c 2 then return false end\n  local d = 2\n  while d * d \u003c= k do\n    if k % d == 0 then return false end\n    d = d + 1\n  end\n  return true\nend\n\nlocal primes = 0\nfor k = 2, 10000 do\n  if is_prime(k) then primes = primes + 1 end\nend\nprint(\"primes below 10000:\", primes)\n"
+ },
+ {
+  "name": "4. Table 结构体与数组操作",
+  "code": "-- Table：结构体风格字段与数组操作\nlocal player = { name = \"昕\", level = 3, hp = 100 }\nplayer.level = player.level + 1\nplayer.hp = player.hp - 25\nprint(string.format(\"%s lv.%d hp=%d\", player.name, player.level, player.hp))\n\nlocal nums = { 5, 3, 9, 1, 7 }\ntable.insert(nums, 4)\ntable.sort(nums)\nprint(\"sorted:\", table.concat(nums, \", \"))\nprint(\"removed:\", table.remove(nums))\n\nlocal total = 0\nfor _, v in ipairs(nums) do\n  total = total + v\nend\nprint(\"count =\", #nums, \"total =\", total)\n\nlocal scores = { alice = 90, bob = 75, carol = 82 }\nlocal best, best_name = -1, \"\"\nfor k, v in pairs(scores) do\n  if v > best or (v == best and k \u003c best_name) then\n    best = v\n    best_name = k\n  end\nend\nprint(\"best:\", best_name, best)\n"
+ },
+ {
+  "name": "5. 闭包与高阶函数",
+  "code": "-- 闭包与高阶函数\nlocal function counter(start)\n  local n = start\n  return function()\n    n = n + 1\n    return n\n  end\nend\n\nlocal next_id = counter(100)\nprint(next_id(), next_id(), next_id())\n\nlocal function map(list, f)\n  local out = {}\n  for i, v in ipairs(list) do\n    out[i] = f(v)\n  end\n  return out\nend\n\nlocal function reduce(list, f, init)\n  local acc = init\n  for _, v in ipairs(list) do\n    acc = f(acc, v)\n  end\n  return acc\nend\n\nlocal nums = { 1, 2, 3, 4, 5 }\nlocal doubled = map(nums, function(x) return x * 2 end)\nprint(\"doubled:\", table.concat(doubled, \" \"))\nprint(\"sum:\", reduce(nums, function(a, b) return a + b end, 0))\nprint(\"product:\", reduce(nums, function(a, b) return a * b end, 1))\n\nlocal function adder(x)\n  return function(y) return x + y end\nend\nlocal add10 = adder(10)\nprint(\"add10(5) =\", add10(5))\n"
+ },
+ {
+  "name": "6. 标准库：JSON 与字符串模式匹配",
+  "code": "-- 标准库：JSON 与字符串模式匹配\nlocal text = '{\"name\":\"fakelua\",\"version\":2,\"tags\":[\"lua\",\"c\",\"wasm\"],\"fast\":true}'\nlocal doc = json.decode(text)\nprint(\"name =\", doc.name, \"version =\", doc.version, \"fast =\", tostring(doc.fast))\nprint(\"tags =\", table.concat(doc.tags, \"/\"))\n\nlocal encoded = json.encode({ lang = \"FakeLua\", backends = { \"INTERP\", \"WASM\" }, ok = true })\nprint(\"encoded =\", encoded)\n\nlocal date = \"released on 2026-12-21 by esrrhs\"\nlocal y, m, d = string.match(date, \"(%d+)-(%d+)-(%d+)\")\nprint(\"year =\", y, \"month =\", m, \"day =\", d)\n\nlocal words = {}\nfor w in string.gmatch(\"alpha, beta;gamma  delta\", \"[%a]+\") do\n  words[#words + 1] = string.upper(w)\nend\nprint(\"words:\", table.concat(words, \" | \"))\nprint(string.gsub(\"one two two three\", \"two\", \"2\"))\n"
+ }
+]
+</script>
 
 <script id="jit-worker-src" type="javascript/worker">
 // 该脚本不会直接在页面执行，而是由主线程取出文本包成 Blob Worker。
-// Worker 内 importScripts 固定版本的 clang-wasm IIFE，长驻工具链并串行处理
+// Worker 内加载固定版本的 clang-wasm IIFE，长驻工具链并串行处理
 // 编译请求；只把最终 guest wasm 字节 transfer 回主线程做共享实例化/attach。
+// 首次加载时按真实下载字节统计工具链资产进度并回报主线程。
 let tcPromise = null;
 
+// 已知压缩资产大小（@live-codes/clang-wasm 0.3.0），响应没有 Content-Length 时兜底。
+const KNOWN_ASSET_BYTES = {
+  'clang.wasm.gz': 15721977,
+  'lld.wasm.gz': 7837837,
+  'sysroot.tar.gz': 5401380,
+  'memfs.wasm.gz': 38702
+};
+const assetProgress = {}; // name -> { loaded, total, done }
+let progressPost = null;
+let lastProgressAt = 0;
+
+function assetNameOf(url) {
+  const path = String(url || '').split(/[?#]/)[0];
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  return Object.prototype.hasOwnProperty.call(KNOWN_ASSET_BYTES, base) ? base : null;
+}
+
+function reportProgress(stage, force) {
+  if (!progressPost) return;
+  const now = Date.now();
+  if (!force && now - lastProgressAt < 60) return;
+  lastProgressAt = now;
+  let loaded = 0;
+  let total = 0;
+  const parts = [];
+  for (const name of Object.keys(KNOWN_ASSET_BYTES)) {
+    const p = assetProgress[name];
+    const t = p ? p.total : KNOWN_ASSET_BYTES[name];
+    const l = p ? p.loaded : 0;
+    loaded += l;
+    total += t;
+    if (p) parts.push(name.replace('.gz', '').replace('.tar', '') + ' ' + Math.min(100, Math.floor(l * 100 / Math.max(1, t))) + '%');
+  }
+  progressPost({ type: 'progress', loaded, total, stage, detail: parts.join(' · ') });
+}
+
+// 包装 self.fetch：对四个工具链资产按流读取字节数，再把同样的字节交还给工具链。
+function installFetchProgress() {
+  if (typeof self.fetch !== 'function' || self.__flFetchWrapped) return;
+  self.__flFetchWrapped = true;
+  const origFetch = self.fetch.bind(self);
+  self.fetch = async function (input, init) {
+    const url = (typeof input === 'string') ? input : (input && input.url) ? input.url : String(input);
+    const name = assetNameOf(url);
+    const resp = await origFetch(input, init);
+    if (!name || !resp.ok || !resp.body || typeof resp.body.getReader !== 'function') return resp;
+    const cl = Number(resp.headers.get('Content-Length'));
+    const entry = { loaded: 0, total: (cl > 0 ? cl : KNOWN_ASSET_BYTES[name]), done: false };
+    assetProgress[name] = entry;
+    const reader = resp.body.getReader();
+    const stream = new ReadableStream({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            entry.done = true;
+            if (!(cl > 0)) entry.total = entry.loaded;
+            reportProgress('download', true);
+            controller.close();
+            return;
+          }
+          entry.loaded += value.byteLength;
+          reportProgress('download', false);
+          controller.enqueue(value);
+        } catch (e) {
+          controller.error(e);
+        }
+      },
+      cancel(reason) { return reader.cancel(reason); }
+    });
+    return new Response(stream, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+  };
+}
+
+// 先用 fetch 取工具链脚本（可读进度、失败信息更明确），再通过 Blob URL importScripts。
+async function loadToolchainScript(toolchainUrl) {
+  try {
+    const resp = await fetch(toolchainUrl);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const blob = await resp.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    try {
+      importScripts(blobUrl);
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+  } catch (e) {
+    // 兜底：直接 importScripts（例如 Blob URL 被 CSP 拒绝时）。
+    importScripts(toolchainUrl);
+  }
+}
+
 async function bootToolchain(toolchainUrl, baseUrl, post) {
-  post({ type: 'log', message: '加载 clang.wasm 工具链脚本与资产（首次约 28MB gz）…' });
-  importScripts(toolchainUrl);
+  progressPost = post;
+  post({ type: 'log', message: '加载 clang.wasm 工具链脚本与资产（首次约 29MB）…' });
+  reportProgress('script', true);
+  installFetchProgress();
+  await loadToolchainScript(toolchainUrl);
   if (!self.clangWasmToolchain) throw new Error('clang-wasm IIFE 未注册全局 clangWasmToolchain');
   const t0 = Date.now();
   const tc = await self.clangWasmToolchain.createToolchain({ baseUrl });
+  reportProgress('ready', true);
   post({ type: 'log', message: '工具链就绪（' + ((Date.now() - t0) / 1000).toFixed(1) + 's）' });
   return tc;
 }
@@ -131,7 +308,12 @@ self.onmessage = async (ev) => {
   const d = ev.data;
   const post = (patch) => self.postMessage(Object.assign({ id: d.id }, patch));
   try {
-    if (!tcPromise) tcPromise = bootToolchain(d.toolchainUrl, d.baseUrl, post);
+    if (!tcPromise) {
+      tcPromise = bootToolchain(d.toolchainUrl, d.baseUrl, post).catch((e) => {
+        tcPromise = null; // 允许下次重试加载
+        throw e;
+      });
+    }
     const tc = await tcPromise;
     const rt = tc.runtime;
     const tag = 'jit_' + d.id;
@@ -180,28 +362,100 @@ self.onmessage = async (ev) => {
   // 必须是 var：Emscripten glue 首行是 `var Module = typeof Module !== ...`，
   // 顶层 const Module 会造成重复声明 SyntaxError。模板 script 标记在本文件
   // 末尾由 Emscripten 注入，切勿在注释里书写该标记，否则会被模板替换。
+  function fmtMB(n) { return (n / 1048576).toFixed(2) + ' MB'; }
+
+  function setEngineProgress(loaded, total, encoded) {
+    const bar = document.getElementById('engine-bar');
+    const fill = document.getElementById('engine-bar-fill');
+    const detail = document.getElementById('loading-detail');
+    if (!bar) return;
+    if (total > 0 && !encoded && loaded <= total) {
+      bar.classList.remove('indet');
+      const pct = Math.min(100, loaded * 100 / total);
+      fill.style.width = pct.toFixed(1) + '%';
+      detail.textContent = fmtMB(loaded) + ' / ' + fmtMB(total) + '（' + pct.toFixed(0) + '%）';
+    } else {
+      // 响应带 Content-Encoding 或缺少 Content-Length 时，已读字节与声明大小不可比。
+      bar.classList.add('indet');
+      detail.textContent = '已下载 ' + fmtMB(loaded);
+    }
+  }
+
+  // 阶段 1：按字节流式下载 fakelua_web.wasm 并显示真实进度，然后实例化。
+  async function fetchEngineWasm(url, imports, successCallback) {
+    const detail = document.getElementById('loading-detail');
+    try {
+      const resp = await fetch(url, { credentials: 'same-origin' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' ' + url);
+      const encoded = !!resp.headers.get('Content-Encoding');
+      const total = Number(resp.headers.get('Content-Length')) || 0;
+      let bytes;
+      if (resp.body && typeof resp.body.getReader === 'function') {
+        const reader = resp.body.getReader();
+        const chunks = [];
+        let loaded = 0;
+        setEngineProgress(0, total, encoded);
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          loaded += value.byteLength;
+          setEngineProgress(loaded, total, encoded);
+        }
+        bytes = new Uint8Array(loaded);
+        let off = 0;
+        for (const c of chunks) { bytes.set(c, off); off += c.byteLength; }
+      } else {
+        bytes = new Uint8Array(await resp.arrayBuffer());
+      }
+      const lt = document.getElementById('loading-text');
+      if (lt) lt.textContent = '正在编译/实例化 FakeLua 引擎…';
+      if (detail) detail.textContent = '已下载 ' + fmtMB(bytes.byteLength) + '，正在编译…';
+      const result = await WebAssembly.instantiate(bytes, imports);
+      successCallback(result.instance, result.module);
+    } catch (e) {
+      const lt = document.getElementById('loading-text');
+      if (lt) lt.textContent = '引擎加载失败：' + ((e && e.message) || e);
+      const status = document.getElementById('status');
+      if (status) { status.textContent = '加载失败'; status.className = 'err'; }
+      throw e;
+    }
+  }
+
   var Module = {
-    // Lua 的 print 由原生回调直接捕获进右侧输出面板，并不走 stdio；
+    // Lua 的 print 由原生回调直接捕获进输出面板，并不走 stdio；
     // 这里收到的只是引擎自身的诊断日志（探测性直编会产生预期内的语义
     // 错误）。默认不污染控制台；需要排查时在 DevTools 执行
     // window.FAKELUA_WEB_DEBUG = true 后刷新即可恢复日志。
     print: (...a) => { if (window.FAKELUA_WEB_DEBUG) console.log('[fakelua]', ...a); },
     printErr: (...a) => { if (window.FAKELUA_WEB_DEBUG) console.warn('[fakelua]', ...a); },
+    instantiateWasm: (imports, successCallback) => {
+      const url = (typeof Module.locateFile === 'function')
+        ? Module.locateFile('fakelua_web.wasm', '')
+        : 'fakelua_web.wasm';
+      fetchEngineWasm(url, imports, successCallback);
+      return {};
+    },
     onRuntimeInitialized: () => {
       const loading = document.getElementById('loading');
       loading.style.opacity = '0';
       setTimeout(() => { loading.style.display = 'none'; }, 320);
       const status = document.getElementById('status');
-      status.textContent = '运行中 · wasm 已就绪';
+      status.textContent = '就绪 · 引擎已加载';
       status.className = 'ok';
-      document.getElementById('run').disabled = false;
-      document.getElementById('reset').disabled = false;
+      ['run-interp', 'run-jit', 'gen-bc', 'gen-c', 'reset'].forEach((id) => {
+        document.getElementById(id).disabled = false;
+      });
+      engineReady = true;
     }
   };
 
+  var engineReady = false;
+  var busy = false;
+
   // clang.wasm 固定版本的 CDN 资产（IIFE 启动脚本 + baseUrl 下的
-  // bin/{clang,lld,memfs,sysroot} 约 28MB gz）。可用 URL 参数覆盖为自托管：
-  //   fakelua_web.html?clangBase=/clang/[&clangScript=/clang/toolchain.js]
+  // bin/{clang,lld,memfs,sysroot} 约 29MB）。可用 URL 参数覆盖为自托管：
+  //   index.html?clangBase=/clang/[&clangScript=/clang/toolchain.js]
   var CLANG_WASM_VERSION = '0.3.0';
   var CLANG_TOOLCHAIN_URL_DEFAULT =
     'https://cdn.jsdelivr.net/npm/@live-codes/clang-wasm@' + CLANG_WASM_VERSION +
@@ -233,15 +487,28 @@ self.onmessage = async (ev) => {
     clangOverrideError += '已拒绝 ?' + paramName + '=' + rawValue + '：只允许同源路径或 ' + CLANG_TRUSTED_CDN_ORIGIN + '/\n';
     return defaultUrl;
   }
-  // Worker 是 blob: URL，其内部相对地址会按 blob 解析，因此两个地址都必须
-  // 在主线程先用页面 location 转成绝对 URL（默认 CDN 本身已是绝对地址）。
   var CLANG_TOOLCHAIN_URL = resolveClangOverride('clangScript', pageQuery.get('clangScript'), CLANG_TOOLCHAIN_URL_DEFAULT);
   var CLANG_BASE_URL = resolveClangOverride('clangBase', pageQuery.get('clangBase'), CLANG_BASE_URL_DEFAULT);
 
-  var jitWorker = null;
-  var jitSeq = 0;
-  var jitPending = new Map();
-  var jitRunning = false;
+  // ── 示例代码 ──
+  var EXAMPLES = [];
+  try {
+    EXAMPLES = JSON.parse(document.getElementById('examples-data').textContent);
+  } catch (e) {
+    EXAMPLES = [];
+  }
+
+  // ── 输出面板与标签页 ──
+  var activeTab = 'output';
+  function showTab(name) {
+    activeTab = name;
+    ['output', 'bytecode', 'ccode'].forEach((id) => {
+      document.getElementById(id).hidden = id !== name;
+    });
+    document.querySelectorAll('.tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === name);
+    });
+  }
 
   function appendOutput(text, cls) {
     const out = document.getElementById('output');
@@ -250,6 +517,70 @@ self.onmessage = async (ev) => {
     span.textContent = text;
     out.appendChild(span);
     out.scrollTop = out.scrollHeight;
+  }
+
+  function setViewText(id, text, cls) {
+    const el = document.getElementById(id);
+    el.textContent = '';
+    const span = document.createElement('span');
+    if (cls) span.className = cls;
+    span.textContent = text;
+    el.appendChild(span);
+    el.scrollTop = 0;
+  }
+
+  function setStatus(text, cls) {
+    const status = document.getElementById('status');
+    status.textContent = text;
+    status.className = cls || '';
+  }
+
+  function setBusy(b) {
+    busy = b;
+    if (!engineReady) return;
+    ['run-interp', 'run-jit', 'gen-bc', 'gen-c', 'reset'].forEach((id) => {
+      document.getElementById(id).disabled = b;
+    });
+  }
+
+  function sourceText() {
+    return document.getElementById('code').value;
+  }
+
+  function fmtMs(ms) {
+    return ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : ms.toFixed(1) + ' ms';
+  }
+
+  // ── JIT Worker ──
+  var jitWorker = null;
+  var jitSeq = 0;
+  var jitPending = new Map();
+  var toolchainReady = false;
+
+  function showJitProgress(show) {
+    document.getElementById('jit-progress').classList.toggle('show', !!show);
+  }
+
+  function updateJitProgress(p) {
+    const text = document.getElementById('jit-progress-text');
+    const bar = document.getElementById('jit-bar');
+    const fill = document.getElementById('jit-bar-fill');
+    if (p.stage === 'ready') {
+      fill.style.width = '100%';
+      text.textContent = 'clang.wasm 工具链已就绪';
+      return;
+    }
+    const pct = p.total > 0 ? Math.min(100, p.loaded * 100 / p.total) : 0;
+    fill.style.width = pct.toFixed(1) + '%';
+    if (p.loaded > 0 && pct >= 99.5) {
+      bar.classList.add('indet');
+      text.textContent = '工具链资产已下载 ' + fmtMB(p.loaded) + '，正在解压/初始化…';
+    } else {
+      bar.classList.remove('indet');
+      text.textContent = (p.stage === 'script' ? '正在下载 clang.wasm 工具链脚本… ' : '正在下载 clang.wasm 工具链资产 ') +
+        fmtMB(p.loaded) + ' / ' + fmtMB(p.total) + '（' + pct.toFixed(0) + '%）' +
+        (p.detail ? ' · ' + p.detail : '');
+    }
   }
 
   function getJitWorker() {
@@ -262,6 +593,7 @@ self.onmessage = async (ev) => {
       const p = jitPending.get(d.id);
       if (!p) return;
       if (d.type === 'log') p.onLog(d.message);
+      else if (d.type === 'progress') { if (p.onProgress) p.onProgress(d); }
       else if (d.type === 'done') { jitPending.delete(d.id); p.resolve(d.bytes); }
       else { jitPending.delete(d.id); p.reject(new Error(d.message || 'clang worker 错误')); }
     };
@@ -276,10 +608,10 @@ self.onmessage = async (ev) => {
 
   // 在 Worker 中懒加载 clang.wasm 工具链（长驻、串行复用），把生成的 C TU
   // 编译+链接为 dylink 形态的 guest wasm 字节。
-  function compileInWorker(cText, onLog) {
+  function compileInWorker(cText, onLog, onProgress) {
     const id = ++jitSeq;
     return new Promise((resolve, reject) => {
-      jitPending.set(id, { resolve, reject, onLog });
+      jitPending.set(id, { resolve, reject, onLog, onProgress });
       getJitWorker().postMessage({
         id, cText,
         toolchainUrl: CLANG_TOOLCHAIN_URL,
@@ -469,92 +801,252 @@ self.onmessage = async (ev) => {
 
     return Module.ccall('flweb_attach_jit', 'string',
       ['number', 'number', 'number'], [bindSlot, manifestPtr, manifest.count]);
+
   }
 
-  async function runCode() {
-    if (jitRunning) return;
-    const code = document.getElementById('code').value;
-    const runBtn = document.getElementById('run');
-    const status = document.getElementById('status');
+  // ── 操作 ──
+  function runInterp() {
+    if (busy || !engineReady) return;
+    showTab('output');
+    setBusy(true);
+    setStatus('解释器运行中…');
+    appendOutput('\n── 解释器运行（JIT_INTERP） · ' + new Date().toLocaleTimeString() + ' ──\n', 'sys');
+    setTimeout(() => {
+      try {
+        const t0 = performance.now();
+        const out = Module.ccall('flweb_eval', 'string', ['string'], [sourceText()]) || '';
+        const dt = performance.now() - t0;
+        if (out.length) appendOutput(out, out.indexOf('[error]') === 0 ? 'err' : null);
+        else appendOutput('(no output)\n', 'sys');
+        const failed = out.indexOf('[error]') === 0;
+        appendOutput('解释器耗时 ' + fmtMs(dt) + '\n', 'sys');
+        setStatus(failed ? '解释器运行出错' : '解释器运行完成 · ' + fmtMs(dt), failed ? 'err' : 'ok');
+      } catch (e) {
+        appendOutput('[interp] ' + ((e && e.stack) ? e.stack : String(e)) + '\n', 'err');
+        setStatus('解释器运行失败', 'err');
+      } finally {
+        setBusy(false);
+      }
+    }, 10);
+  }
+
+  function generateListing(fnName, tab, label) {
+    if (busy || !engineReady) return;
+    showTab(tab);
+    setBusy(true);
+    setStatus(label + '生成中…');
+    setTimeout(() => {
+      try {
+        const t0 = performance.now();
+        const res = Module.ccall(fnName, 'string', ['string'], [sourceText()]) || '';
+        const dt = performance.now() - t0;
+        if (res.indexOf('OK\n') === 0) {
+          setViewText(tab, res.slice(3));
+          setStatus(label + '已生成 · ' + fmtMs(dt), 'ok');
+        } else {
+          setViewText(tab, res.indexOf('ERROR\n') === 0 ? res.slice(6) : (res || label + '生成失败'), 'err');
+          setStatus(label + '生成失败', 'err');
+        }
+      } catch (e) {
+        setViewText(tab, (e && e.stack) ? e.stack : String(e), 'err');
+        setStatus(label + '生成失败', 'err');
+      } finally {
+        setBusy(false);
+      }
+    }, 10);
+  }
+
+  async function runJit() {
+    if (busy || !engineReady) return;
+    showTab('output');
     if (clangOverrideError) {
       appendOutput('\n[jit] ' + clangOverrideError, 'err');
-      status.textContent = 'JIT 配置被拒绝';
-      status.className = 'err';
+      setStatus('JIT 配置被拒绝', 'err');
       return;
     }
-    jitRunning = true;
-    runBtn.disabled = true;
-    status.textContent = 'JIT 编译执行中…';
-    status.className = '';
+    setBusy(true);
+    setStatus('JIT 编译执行中…');
     const t0 = performance.now();
     try {
-      appendOutput('\n── Lua → C → clang.wasm → WASM JIT · ' +
+      appendOutput('\n── JIT 运行（Lua → C → clang.wasm → WASM） · ' +
         new Date().toLocaleTimeString() + ' ──\n', 'sys');
 
-      const gen = Module.ccall('flweb_generate_c', 'string', ['string'], [code]);
+      let t = performance.now();
+      const gen = Module.ccall('flweb_generate_c', 'string', ['string'], [sourceText()]);
+      const genMs = performance.now() - t;
       if (!gen || gen.indexOf('OK\n') !== 0) {
         appendOutput((gen || '生成 C 失败') + '\n', 'err');
-        status.textContent = 'C 生成失败';
-        status.className = 'err';
+        setStatus('C 生成失败', 'err');
         return;
       }
       const cText = gen.slice(3);
       const manifest = parseAotManifest(cText);
       appendOutput('[1/3] Lua→C：' + cText.length + ' 字节，manifest ' +
-        manifest.count + ' 项\n', 'sys');
+        manifest.count + ' 项，' + fmtMs(genMs) + '\n', 'sys');
 
-      const bytes = await compileInWorker(cText, (m) => appendOutput('      ' + m + '\n', 'sys'));
-      appendOutput('[2/3] guest wasm ' + bytes.length + ' 字节，接入共享 memory/table…\n', 'sys');
+      const firstLoad = !toolchainReady;
+      if (firstLoad) {
+        showJitProgress(true);
+        updateJitProgress({ loaded: 0, total: 29001696, stage: 'script', detail: '' });
+      }
+      t = performance.now();
+      const bytes = await compileInWorker(cText,
+        (m) => appendOutput('      ' + m + '\n', 'sys'),
+        (p) => { if (!toolchainReady) updateJitProgress(p); });
+      const compileMs = performance.now() - t;
+      toolchainReady = true;
+      if (firstLoad) setTimeout(() => showJitProgress(false), 800);
+      appendOutput('[2/3] guest wasm ' + bytes.length + ' 字节，clang 编译/链接 ' + fmtMs(compileMs) +
+        '，接入共享 memory/table…\n', 'sys');
 
+      t = performance.now();
       const out = instantiateAndAttach(bytes, manifest);
-      appendOutput('[3/3] attach 并执行 chunk：\n', 'sys');
+      const runMs = performance.now() - t;
+      appendOutput('[3/3] attach 并执行：\n', 'sys');
       if (out && out.length) {
         appendOutput(out, out.indexOf('[error]') === 0 ? 'err' : null);
       } else {
         appendOutput('(no output)\n', 'sys');
       }
-
-      appendOutput('完成，总耗时 ' + ((performance.now() - t0) / 1000).toFixed(1) +
-        's（首次含 clang 资产下载/解压，后续编译秒级）\n', 'sys');
-      status.textContent = '运行中 · JIT 就绪';
-      status.className = 'ok';
+      const failed = !!out && out.indexOf('[error]') === 0;
+      appendOutput('JIT 编译耗时 ' + fmtMs(genMs + compileMs) + '（Lua→C ' + fmtMs(genMs) +
+        '，clang/wasm-ld ' + fmtMs(compileMs) + '），attach+运行耗时 ' + fmtMs(runMs) +
+        '，总耗时 ' + fmtMs(performance.now() - t0) +
+        (firstLoad ? '（首次含 clang 资产下载/解压）' : '') + '\n', 'sys');
+      setStatus(failed ? 'JIT 运行出错' : 'JIT 运行完成 · ' + fmtMs(runMs), failed ? 'err' : 'ok');
     } catch (e) {
+      showJitProgress(false);
       appendOutput('[jit] ' + ((e && e.stack) ? e.stack : String(e)) + '\n', 'err');
       appendOutput('若为 clang 资产加载失败，可自托管 @live-codes/clang-wasm 的 dist/assets，' +
         '再用 ?clangBase=/clang/[&clangScript=...] 指向。\n', 'sys');
-      status.textContent = 'JIT 运行失败';
-      status.className = 'err';
+      setStatus('JIT 运行失败', 'err');
     } finally {
-      jitRunning = false;
-      runBtn.disabled = false;
+      setBusy(false);
+    }
+  }
+
+  function resetState() {
+    if (busy || !engineReady) return;
+    Module.ccall('flweb_reset', null, [], []);
+    // Lua state 已销毁，先前 guest 注册的函数不再可达，此时才能安全回收。
+    releaseGuestPool();
+    showTab('output');
+    document.getElementById('output').textContent = '';
+    appendOutput('-- Lua state 已重置（全局变量与已注册 guest 函数清空；clang 工具链保留缓存）\n', 'sys');
+    setStatus('已重置 · 引擎就绪', 'ok');
+  }
+
+  // ── 编辑器：行号、Tab 缩进、快捷键 ──
+  function updateGutter() {
+    const code = document.getElementById('code');
+    const gutter = document.getElementById('gutter');
+    const n = code.value.split('\n').length;
+    let s = '';
+    for (let i = 1; i <= n; i++) s += i + '\n';
+    if (gutter.textContent !== s) gutter.textContent = s;
+    gutter.scrollTop = code.scrollTop;
+    document.getElementById('editor-info').textContent = n + ' 行';
+  }
+
+  function setupEditor() {
+    const code = document.getElementById('code');
+    code.addEventListener('input', updateGutter);
+    code.addEventListener('scroll', () => {
+      document.getElementById('gutter').scrollTop = code.scrollTop;
+    });
+    code.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        runInterp();
+        return;
+      }
+      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        const start = code.selectionStart;
+        const end = code.selectionEnd;
+        const value = code.value;
+        if (e.shiftKey) {
+          // 反缩进：去掉选中各行行首最多两个空格。
+          const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+          const block = value.slice(lineStart, end);
+          const replaced = block.replace(/^( {1,2}|\t)/gm, '');
+          code.setRangeText(replaced, lineStart, end, 'select');
+        } else if (start !== end && value.slice(start, end).indexOf('\n') >= 0) {
+          const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+          const block = value.slice(lineStart, end);
+          const replaced = block.replace(/^/gm, '  ');
+          code.setRangeText(replaced, lineStart, end, 'select');
+        } else {
+          code.setRangeText('  ', start, end, 'end');
+        }
+        updateGutter();
+      }
+    });
+    updateGutter();
+  }
+
+  function setupExamples() {
+    const sel = document.getElementById('examples');
+    const code = document.getElementById('code');
+    EXAMPLES.forEach((ex, i) => {
+      const opt = document.createElement('option');
+      opt.value = String(i);
+      opt.textContent = ex.name;
+      sel.appendChild(opt);
+    });
+    if (EXAMPLES.length) {
+      code.value = EXAMPLES[0].code;
+      sel.value = '0';
+    }
+    sel.addEventListener('change', () => {
+      const i = Number(sel.value);
+      if (sel.value === '' || !EXAMPLES[i]) return;
+      code.value = EXAMPLES[i].code;
+      updateGutter();
+      code.focus();
+    });
+    updateGutter();
+  }
+
+  async function copyActive() {
+    const text = document.getElementById(activeTab).textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus('已复制「' + ({ output: '运行输出', bytecode: '字节码', ccode: '生成 C 代码' })[activeTab] + '」', 'ok');
+    } catch (e) {
+      // 退回：选中文本，交给用户手动复制。
+      const range = document.createRange();
+      range.selectNodeContents(document.getElementById(activeTab));
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      setStatus('无法自动复制，已选中内容，请按 Ctrl/⌘+C', 'err');
     }
   }
 
   window.addEventListener('DOMContentLoaded', () => {
-    document.getElementById('run').addEventListener('click', runCode);
-    document.getElementById('reset').addEventListener('click', () => {
-      if (jitRunning) return;
-      Module.ccall('flweb_reset', null, [], []);
-      // Lua state 已销毁，先前 guest 注册的函数不再可达，此时才能安全回收。
-      releaseGuestPool();
-      document.getElementById('output').textContent = '';
-      appendOutput('-- Lua state 已重置（全局变量与已注册 guest 函数清空；clang 工具链保留缓存）\n', 'sys');
+    setupExamples();
+    setupEditor();
+    document.getElementById('run-interp').addEventListener('click', runInterp);
+    document.getElementById('run-jit').addEventListener('click', runJit);
+    document.getElementById('gen-bc').addEventListener('click', () => generateListing('flweb_generate_bytecode', 'bytecode', '字节码'));
+    document.getElementById('gen-c').addEventListener('click', () => generateListing('flweb_generate_c', 'ccode', 'C 代码'));
+    document.getElementById('reset').addEventListener('click', resetState);
+    document.getElementById('copy').addEventListener('click', copyActive);
+    document.getElementById('clear').addEventListener('click', () => {
+      document.getElementById(activeTab).textContent = '';
     });
-    document.getElementById('code').addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        e.preventDefault();
-        if (!document.getElementById('run').disabled) runCode();
-      }
+    document.querySelectorAll('.tab').forEach((b) => {
+      b.addEventListener('click', () => showTab(b.dataset.tab));
     });
   });
 
   window.addEventListener('error', (e) => {
     const lt = document.getElementById('loading-text');
-    if (lt) lt.textContent = '运行出错：' + (e.message || e.type);
-    const status = document.getElementById('status');
-    status.textContent = '加载失败';
-    status.className = 'err';
+    if (lt && !engineReady) lt.textContent = '运行出错：' + (e.message || e.type);
+    if (!engineReady) setStatus('加载失败', 'err');
   });
+
 </script>
 {{{ SCRIPT }}}
 </body>
