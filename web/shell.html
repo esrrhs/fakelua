@@ -44,6 +44,9 @@
     --tk-type: #0550ae;
     --tk-const: #0550ae;
     --tk-op: #1f2328;
+    --time-bg: #dafbe1;
+    --time-border: #aceebb;
+    --time-fg: #116329;
   }
   html[data-theme="dark"] {
     color-scheme: dark;
@@ -76,6 +79,9 @@
     --tk-type: #ffa657;
     --tk-const: #79c0ff;
     --tk-op: #e6edf3;
+    --time-bg: rgba(46, 160, 67, .16);
+    --time-border: rgba(63, 185, 80, .45);
+    --time-fg: #56d364;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
@@ -202,6 +208,35 @@
   .view[hidden] { display: none; }
   #output .err, .view .err { color: var(--err); }
   #output .sys, .view .sys { color: var(--muted); }
+  /* 运行耗时：输出区顶部的高亮耗时条，纯运行耗时用醒目的徽章，其余阶段为次要灰色说明。 */
+  #timing {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 5px 10px; min-height: 32px; border-bottom: 1px solid var(--border); background: var(--chrome);
+  }
+  #timing[hidden] { display: none; }
+  .timing-pill {
+    display: inline-flex; align-items: baseline; gap: 7px; padding: 1px 10px; border-radius: 12px;
+    border: 1px solid var(--time-border); background: var(--time-bg); color: var(--time-fg);
+    font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap;
+  }
+  .timing-pill b { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .timing-pill.err { border-color: var(--err); background: transparent; color: var(--err); }
+  #timing-detail {
+    color: var(--muted); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  /* 右侧字节码 / 生成 C 代码：行号栏 + 代码区，样式与左侧 Lua 源码行号栏一致。 */
+  .listing { flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; overflow: hidden; }
+  .listing[hidden] { display: none; }
+  .view-gutter {
+    flex: 0 0 auto; min-width: 42px; margin: 0; padding: 10px 8px 10px 8px; overflow: hidden;
+    text-align: right; color: var(--muted); background: var(--pane);
+    border-right: 1px solid var(--border-muted);
+    font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre; user-select: none;
+  }
+  .view-gutter[hidden] { display: none; }
+  .listing > .view { min-width: 0; }
   #jit-progress {
     display: none; padding: 6px 10px; border-bottom: 1px solid var(--border);
     font-size: 12px; color: var(--muted); background: var(--chrome);
@@ -242,8 +277,6 @@
   <select id="examples"><option value="">— 选择示例 —</option></select>
   <button id="run-interp" class="primary" disabled title="Ctrl/⌘ + Enter">解释器运行</button>
   <button id="run-jit" class="primary" disabled>JIT 运行</button>
-  <button id="gen-bc" disabled>生成字节码</button>
-  <button id="gen-c" disabled>生成 C 代码</button>
   <button id="reset" disabled>重置状态</button>
   <span class="spacer"></span>
   <span id="status">正在加载引擎…</span>
@@ -281,8 +314,15 @@
       <span id="jit-progress-text">正在加载 clang.wasm 工具链…</span>
       <div class="bar" id="jit-bar"><i id="jit-bar-fill"></i></div>
     </div>
-    <pre id="output" class="view wrap"><span class="sys">-- 选择示例或输入代码，然后点击上方按钮…</span></pre>
-    <pre id="bytecode" class="view" hidden><span class="sys">-- 点击「生成字节码」查看 JIT_INTERP 字节码反汇编</span></pre>
+    <div id="timing" hidden>
+      <span class="timing-pill" id="timing-pill"><span id="timing-label">运行耗时</span><b id="timing-value"></b></span>
+      <span id="timing-detail"></span>
+    </div>
+    <pre id="output" class="view wrap"><span class="sys">-- 选择示例或输入代码，然后点击「解释器运行」或「JIT 运行」…</span></pre>
+    <div class="listing" id="bytecode-listing" hidden>
+      <pre class="view-gutter" id="bytecode-gutter" aria-hidden="true" hidden></pre>
+      <pre id="bytecode" class="view"><span class="sys">-- 点击「解释器运行」或「JIT 运行」后自动生成 JIT_INTERP 字节码反汇编</span></pre>
+    </div>
     <div id="c-split" hidden>
       <div class="seg" role="group" aria-label="生成 C 代码的显示范围">
         <button type="button" data-cview="body" class="active" aria-pressed="true">函数体 (Body)</button>
@@ -291,7 +331,10 @@
       </div>
       <span id="c-split-note"></span>
     </div>
-    <pre id="ccode" class="view" hidden><span class="sys">-- 点击「生成 C 代码」查看编译生成的 C 翻译单元</span></pre>
+    <div class="listing" id="ccode-listing" hidden>
+      <pre class="view-gutter" id="ccode-gutter" aria-hidden="true" hidden></pre>
+      <pre id="ccode" class="view"><span class="sys">-- 点击「解释器运行」或「JIT 运行」后自动生成 C 翻译单元</span></pre>
+    </div>
   </section>
 </main>
 <script id="examples-data" type="application/json">
@@ -611,7 +654,7 @@ self.onmessage = async (ev) => {
       const status = document.getElementById('status');
       status.textContent = '就绪 · 引擎已加载';
       status.className = 'ok';
-      ['run-interp', 'run-jit', 'gen-bc', 'gen-c', 'reset'].forEach((id) => {
+      ['run-interp', 'run-jit', 'reset'].forEach((id) => {
         document.getElementById(id).disabled = false;
       });
       engineReady = true;
@@ -864,11 +907,16 @@ self.onmessage = async (ev) => {
 
   // ── 输出面板与标签页 ──
   var activeTab = 'output';
+  var listingIds = { bytecode: 'bytecode-listing', ccode: 'ccode-listing' };
   function showTab(name) {
     activeTab = name;
-    ['output', 'bytecode', 'ccode'].forEach((id) => {
-      document.getElementById(id).hidden = id !== name;
+    document.getElementById('output').hidden = name !== 'output';
+    ['bytecode', 'ccode'].forEach((id) => {
+      document.getElementById(listingIds[id]).hidden = id !== name;
     });
+    document.getElementById('timing').hidden = name !== 'output' || !timingShown;
+    // 面板隐藏时无法测量横向滚动条高度，显示后再同步一次行号栏。
+    if (name === 'bytecode' || name === 'ccode') updateListingGutter(name);
     document.querySelectorAll('.tab').forEach((b) => {
       b.classList.toggle('active', b.dataset.tab === name);
     });
@@ -915,6 +963,41 @@ self.onmessage = async (ev) => {
     return cParts[cView];
   }
 
+  // ── 右侧面板行号栏：与左侧 Lua 源码行号栏同样式、同步纵向滚动 ──
+  // 记录每个面板当前展示的原文；空串 / 占位 / 提示文本不显示行号。
+  var listingText = { bytecode: '', ccode: '' };
+
+  function updateListingGutter(id) {
+    const view = document.getElementById(id);
+    const gutter = document.getElementById(id + '-gutter');
+    const text = listingText[id];
+    if (!text) {
+      gutter.hidden = true;
+      gutter.textContent = '';
+      return;
+    }
+    gutter.hidden = false;
+    // <pre> 末尾的换行不会多渲染一行，按实际渲染行数计（与分段按钮上的「N 行」一致）。
+    const n = countLines(text);
+    let s = '';
+    for (let i = 1; i <= n; i++) s += i + '\n';
+    if (gutter.textContent !== s) gutter.textContent = s;
+    syncListingScroll(id);
+  }
+
+  function syncListingScroll(id) {
+    const view = document.getElementById(id);
+    const gutter = document.getElementById(id + '-gutter');
+    // 代码区出现横向滚动条时可视高度变小，行号栏底部补同样高度，滚到底时仍对齐。
+    gutter.style.paddingBottom = (10 + (view.offsetHeight - view.clientHeight)) + 'px';
+    gutter.scrollTop = view.scrollTop;
+  }
+
+  function setListingText(id, text) {
+    listingText[id] = text || '';
+    updateListingGutter(id);
+  }
+
   function renderCView() {
     const el = document.getElementById('ccode');
     if (!cParts) return;
@@ -924,8 +1007,10 @@ self.onmessage = async (ev) => {
       span.className = 'sys';
       span.textContent = '-- 未找到运行时头文件与函数体的分界标记，头文件为空；请切换到「函数体」或「完整 C」查看全部内容。';
       el.appendChild(span);
+      setListingText('ccode', '');
     } else {
       el.innerHTML = highlightC(cParts[cView]);
+      setListingText('ccode', cParts[cView]);
     }
     el.scrollTop = 0;
     el.scrollLeft = 0;
@@ -965,6 +1050,7 @@ self.onmessage = async (ev) => {
       span.className = 'err';
       span.textContent = text;
       el.appendChild(span);
+      setListingText('ccode', text);
     } else {
       cParts = splitGeneratedC(text);
       cView = 'body';
@@ -989,6 +1075,7 @@ self.onmessage = async (ev) => {
     }
     el.scrollTop = 0;
     el.scrollLeft = 0;
+    if (id === 'bytecode' || id === 'ccode') setListingText(id, cls === 'sys' ? '' : text);
   }
 
   function clearOutput() {
@@ -1005,7 +1092,7 @@ self.onmessage = async (ev) => {
   function setBusy(b) {
     busy = b;
     if (!engineReady) return;
-    ['run-interp', 'run-jit', 'gen-bc', 'gen-c', 'reset'].forEach((id) => {
+    ['run-interp', 'run-jit', 'reset'].forEach((id) => {
       document.getElementById(id).disabled = b;
     });
   }
@@ -1276,6 +1363,7 @@ self.onmessage = async (ev) => {
     if (busy || !engineReady) return;
     showTab('output');
     clearOutput();
+    hideTiming();
     setBusy(true);
     setStatus('解释器运行中…');
     appendOutput('\n── 解释器运行（JIT_INTERP） · ' + new Date().toLocaleTimeString() + ' ──\n', 'sys');
@@ -1287,52 +1375,68 @@ self.onmessage = async (ev) => {
         if (out.length) appendOutput(out, out.indexOf('[error]') === 0 ? 'err' : null);
         else appendOutput('(no output)\n', 'sys');
         const failed = out.indexOf('[error]') === 0;
-        appendOutput('解释器耗时 ' + fmtMs(dt) + '\n', 'sys');
-        setStatus(failed ? '解释器运行出错' : '解释器运行完成 · ' + fmtMs(dt), failed ? 'err' : 'ok');
+        // 纯解释器执行耗时：只统计 flweb_eval，不含随后的字节码 / C 代码生成。
+        showTiming('运行耗时', fmtMs(dt), '解释器（JIT_INTERP）' + (failed ? ' · 运行出错' : ''), failed);
+        setStatus(failed ? '解释器运行出错' : '解释器运行完成 · 运行耗时 ' + fmtMs(dt), failed ? 'err' : 'ok');
       } catch (e) {
         appendOutput('[interp] ' + ((e && e.stack) ? e.stack : String(e)) + '\n', 'err');
+        hideTiming();
         setStatus('解释器运行失败', 'err');
-      } finally {
-        setBusy(false);
       }
+      // 运行结果已渲染后再自动生成两个面板的内容。
+      setTimeout(() => {
+        try {
+          autoGenerateBytecode();
+          autoGenerateC();
+        } finally {
+          setBusy(false);
+        }
+      }, 0);
     }, 10);
   }
 
-  function generateListing(fnName, tab, label) {
-    if (busy || !engineReady) return;
-    showTab(tab);
-    setBusy(true);
-    setStatus(label + '生成中…');
-    setTimeout(() => {
-      try {
-        const t0 = performance.now();
-        const res = Module.ccall(fnName, 'string', ['string'], [sourceText()]) || '';
-        const dt = performance.now() - t0;
-        if (res.indexOf('OK\n') === 0) {
-          if (tab === 'ccode') setCCode(res.slice(3), false);
-          else setViewText(tab, res.slice(3));
-          setStatus(label + '已生成 · ' + fmtMs(dt), 'ok');
-        } else {
-          const msg = res.indexOf('ERROR\n') === 0 ? res.slice(6) : (res || label + '生成失败');
-          if (tab === 'ccode') setCCode(msg, true);
-          else setViewText(tab, msg, 'err');
-          setStatus(label + '生成失败', 'err');
-        }
-      } catch (e) {
-        const emsg = (e && e.stack) ? e.stack : String(e);
-        if (tab === 'ccode') setCCode(emsg, true);
-        else setViewText(tab, emsg, 'err');
-        setStatus(label + '生成失败', 'err');
-      } finally {
-        setBusy(false);
-      }
-    }, 10);
+  // ── 运行耗时高亮条 ──
+  var timingShown = false;
+  function hideTiming() {
+    timingShown = false;
+    document.getElementById('timing').hidden = true;
   }
+  // label/value 为高亮的纯运行耗时；detail 为次要的灰色阶段分解。
+  function showTiming(label, value, detail, isErr) {
+    timingShown = true;
+    document.getElementById('timing-label').textContent = label;
+    document.getElementById('timing-value').textContent = value;
+    document.getElementById('timing-detail').textContent = detail || '';
+    document.getElementById('timing-pill').classList.toggle('err', !!isErr);
+    document.getElementById('timing').hidden = activeTab !== 'output';
+  }
+
+  // ── 运行后自动生成字节码 / C 代码（不切换标签页，不计入运行耗时）──
+  function autoGenerate(fnName, tab) {
+    try {
+      const res = Module.ccall(fnName, 'string', ['string'], [sourceText()]) || '';
+      if (res.indexOf('OK\n') === 0) {
+        if (tab === 'ccode') setCCode(res.slice(3), false);
+        else setViewText(tab, res.slice(3));
+      } else {
+        const msg = res.indexOf('ERROR\n') === 0 ? res.slice(6) : (res || '生成失败');
+        if (tab === 'ccode') setCCode(msg, true);
+        else setViewText(tab, msg, 'err');
+      }
+    } catch (e) {
+      const emsg = (e && e.stack) ? e.stack : String(e);
+      if (tab === 'ccode') setCCode(emsg, true);
+      else setViewText(tab, emsg, 'err');
+    }
+  }
+  function autoGenerateBytecode() { autoGenerate('flweb_generate_bytecode', 'bytecode'); }
+  function autoGenerateC() { autoGenerate('flweb_generate_c', 'ccode'); }
 
   async function runJit() {
     if (busy || !engineReady) return;
     showTab('output');
     clearOutput();
+    hideTiming();
     if (clangOverrideError) {
       appendOutput('\n[jit] ' + clangOverrideError, 'err');
       setStatus('JIT 配置被拒绝', 'err');
@@ -1340,7 +1444,6 @@ self.onmessage = async (ev) => {
     }
     setBusy(true);
     setStatus('JIT 编译执行中…');
-    const t0 = performance.now();
     try {
       appendOutput('\n── JIT 运行（Lua → C → clang.wasm → WASM） · ' +
         new Date().toLocaleTimeString() + ' ──\n', 'sys');
@@ -1350,10 +1453,15 @@ self.onmessage = async (ev) => {
       const genMs = performance.now() - t;
       if (!gen || gen.indexOf('OK\n') !== 0) {
         appendOutput((gen || '生成 C 失败') + '\n', 'err');
+        const gmsg = gen && gen.indexOf('ERROR\n') === 0 ? gen.slice(6) : (gen || '生成 C 失败');
+        setCCode(gmsg, true);
+        autoGenerateBytecode();
         setStatus('C 生成失败', 'err');
         return;
       }
       const cText = gen.slice(3);
+      // JIT 流程本来就会生成 C：直接填充「生成 C 代码」面板。
+      setCCode(cText, false);
       const manifest = parseAotManifest(cText);
       appendOutput('[1/3] Lua→C：' + cText.length + ' 字节，manifest ' +
         manifest.count + ' 项，' + fmtMs(genMs) + '\n', 'sys');
@@ -1364,14 +1472,23 @@ self.onmessage = async (ev) => {
         updateJitProgress({ loaded: 0, total: 29001696, stage: 'script', detail: '' });
       }
       t = performance.now();
+      let toolchainReadyAt = 0;
       const bytes = await compileInWorker(cText,
         (m) => appendOutput('      ' + m + '\n', 'sys'),
-        (p) => { if (!toolchainReady) updateJitProgress(p); });
-      const compileMs = performance.now() - t;
+        (p) => {
+          if (!toolchainReady) updateJitProgress(p);
+          if (p.stage === 'ready' && !toolchainReadyAt) toolchainReadyAt = performance.now();
+        });
+      const workerMs = performance.now() - t;
+      // 首次运行 Worker 内含 clang.wasm 资产下载/解压/初始化，与真正的编译分开计时。
+      const downloaded = firstLoad && toolchainReadyAt > 0;
+      const downloadMs = downloaded ? toolchainReadyAt - t : 0;
+      const compileMs = downloaded ? Math.max(0, workerMs - downloadMs) : workerMs;
       toolchainReady = true;
       if (firstLoad) setTimeout(() => showJitProgress(false), 800);
-      appendOutput('[2/3] guest wasm ' + bytes.length + ' 字节，clang 编译/链接 ' + fmtMs(compileMs) +
-        '，接入共享 memory/table…\n', 'sys');
+      appendOutput('[2/3] guest wasm ' + bytes.length + ' 字节' +
+        (downloaded ? '，clang.wasm 下载/初始化 ' + fmtMs(downloadMs) : '') +
+        '，clang 编译/链接 ' + fmtMs(compileMs) + '，接入共享 memory/table…\n', 'sys');
 
       t = performance.now();
       const out = instantiateAndAttach(bytes, manifest);
@@ -1383,11 +1500,13 @@ self.onmessage = async (ev) => {
         appendOutput('(no output)\n', 'sys');
       }
       const failed = !!out && out.indexOf('[error]') === 0;
-      appendOutput('JIT 编译耗时 ' + fmtMs(genMs + compileMs) + '（Lua→C ' + fmtMs(genMs) +
-        '，clang/wasm-ld ' + fmtMs(compileMs) + '），attach+运行耗时 ' + fmtMs(runMs) +
-        '，总耗时 ' + fmtMs(performance.now() - t0) +
-        (firstLoad ? '（首次含 clang 资产下载/解压）' : '') + '\n', 'sys');
-      setStatus(failed ? 'JIT 运行出错' : 'JIT 运行完成 · ' + fmtMs(runMs), failed ? 'err' : 'ok');
+      // 纯 JIT 运行耗时：只统计 guest wasm 实例化/attach 并执行，不含生成 C、下载与编译。
+      const detail = ['生成 C ' + fmtMs(genMs)];
+      if (downloaded) detail.push('下载 ' + fmtMs(downloadMs));
+      else if (!firstLoad) detail.push('下载 缓存');
+      detail.push('编译 ' + fmtMs(compileMs));
+      showTiming('JIT 运行耗时', fmtMs(runMs), detail.join(' · ') + (failed ? ' · 运行出错' : ''), failed);
+      setStatus(failed ? 'JIT 运行出错' : 'JIT 运行完成 · JIT 运行耗时 ' + fmtMs(runMs), failed ? 'err' : 'ok');
     } catch (e) {
       showJitProgress(false);
       appendOutput('[jit] ' + ((e && e.stack) ? e.stack : String(e)) + '\n', 'err');
@@ -1395,6 +1514,8 @@ self.onmessage = async (ev) => {
         '再用 ?clangBase=/clang/[&clangScript=...] 指向。\n', 'sys');
       setStatus('JIT 运行失败', 'err');
     } finally {
+      // 运行计时结束后再生成字节码，保证两个面板始终是最新内容。
+      autoGenerateBytecode();
       setBusy(false);
     }
   }
@@ -1480,6 +1601,13 @@ self.onmessage = async (ev) => {
       }
     });
     refreshEditor();
+    ['bytecode', 'ccode'].forEach((id) => {
+      const view = document.getElementById(id);
+      view.addEventListener('scroll', () => syncListingScroll(id));
+    });
+    window.addEventListener('resize', () => {
+      ['bytecode', 'ccode'].forEach((id) => updateListingGutter(id));
+    });
   }
 
   function setupExamples() {
@@ -1549,13 +1677,13 @@ self.onmessage = async (ev) => {
     setupEditor();
     document.getElementById('run-interp').addEventListener('click', runInterp);
     document.getElementById('run-jit').addEventListener('click', runJit);
-    document.getElementById('gen-bc').addEventListener('click', () => generateListing('flweb_generate_bytecode', 'bytecode', '字节码'));
-    document.getElementById('gen-c').addEventListener('click', () => generateListing('flweb_generate_c', 'ccode', 'C 代码'));
     document.getElementById('reset').addEventListener('click', resetState);
     document.getElementById('copy').addEventListener('click', copyActive);
     document.getElementById('clear').addEventListener('click', () => {
       document.getElementById(activeTab).textContent = '';
       viewRawText[activeTab] = '';
+      if (activeTab === 'bytecode' || activeTab === 'ccode') setListingText(activeTab, '');
+      if (activeTab === 'output') hideTiming();
       if (activeTab === 'ccode') {
         cParts = null;
         cError = false;
