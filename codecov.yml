@@ -1,0 +1,30 @@
+# Codecov scope for the public badge and dashboard. Keep this aligned with
+# tools/coverage_report.py: Linux/GCC owned executable lines under src/**,
+# include/**, and libs/**. The required 95% gate stays in CI
+# (tools/coverage_report.py --check) and is not replaced or relaxed here.
+# Status checks are informational so a slight difference in how Codecov
+# merges line records cannot override that gate.
+ignore:
+  - "test/**"
+  - "cmd/**"
+  - "tools/**"
+  - "docs/**"
+  - "cmake/**"
+  - "web/**"
+  - "selfhost/**"
+  - "benchmark/**"
+  - "fuzz/**"
+  - ".github/**"
+  - ".deps/**"
+  - "build*/**"
+  - "reports/**"
+  - "dist*/**"
+
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true

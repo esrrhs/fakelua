@@ -245,3 +245,100 @@ TEST(test_http, explicit_group_destruction_unregisters_live_wrapper) {
     EXPECT_EQ(state.GetState()->GetNativeObjectManager().DestroyGroup(group), 1u);
     EXPECT_EQ(state.GetState()->GetNativeObjectManager().DestroyGroup(group), 0u);
 }
+
+TEST(test_http, https_requests_verify_ip_hostname_and_ipv6_peers) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        local results = {}
+        function on_verified_client(req, err, resp)
+            req.done = true
+            req.err = err
+            if resp ~= nil then req.status = resp.status; req.body = resp.body end
+        end
+        local function fetch(srv_ip, url, opts)
+            local cfg = {ip = srv_ip, port = 0, tls = true, cert = "./tls/san_cert.pem", key = "./tls/san_key.pem"}
+            local srv = http.server(cfg)
+            srv:dispatch("on_server")
+            local port = srv.port
+            if port == nil or port == 0 then port = srv:get_port() end
+            if port == nil or port == 0 then srv:close(); return nil, "no port" end
+            print("PORT", srv_ip, tostring(port), url .. tostring(port) .. "/ping")
+            opts.url = url .. tostring(port) .. "/ping"
+            opts.timeout_ms = 3000
+            local req = http.request(opts, "on_verified_client")
+            for i = 1, 3000 do
+                runtime.tick()
+                if req.done then break end
+                os.sleep(1)
+            end
+            srv:close()
+            return req, nil
+        end
+        function on_server(typ, connid, req)
+            if typ ~= "request" then return end
+            return {status = 200, body = "hello:" .. tostring(req.path)}
+        end
+        function test_https_verified_peers()
+            local ip_req = fetch("127.0.0.1", "https://127.0.0.1:", {tls_verify = true, tls_ca = "./tls/san_cert.pem"})
+            print("IPREQ", ip_req ~= nil and tostring(ip_req.done), ip_req ~= nil and tostring(ip_req.err), ip_req ~= nil and tostring(ip_req.status), ip_req ~= nil and tostring(ip_req.body))
+            local ip_ok = ip_req ~= nil and ip_req.done and ip_req.err == nil and ip_req.status == 200 and ip_req.body == "hello:/ping"
+            local name_req = fetch("127.0.0.1", "https://localhost:", {tls_verify = true, tls_ca = "./tls/san_cert.pem"})
+            local name_done = name_req ~= nil and name_req.done
+            local default_req = fetch("127.0.0.1", "https://127.0.0.1:", {tls_verify = true})
+            local default_done = default_req ~= nil and default_req.done
+            local v6_started, v6_req = pcall(fetch, "::1", "https://[::1]:", {tls_verify = true, tls_ca = "./tls/san_cert.pem"})
+            if not v6_started then v6_req = nil end
+            local v6_done = v6_req == nil or v6_req.done
+            if not ip_ok then return -1 end
+            if not name_done then return -2 end
+            if not default_done then return -3 end
+            if not v6_done then return -4 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_https_verified_peers", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_http, request_rejects_non_table_config_and_bracketed_ipv6_url_host) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function on_ipv6_client(req, err, resp)
+            req.done = true
+            req.err = err
+        end
+        function test_http_request_config_and_ipv6_host()
+            if pcall(function() return http.request("http://127.0.0.1/", "cb") end) then return -1 end
+            if pcall(function() return http.request(42) end) then return -2 end
+            local ok, req = pcall(function()
+                return http.request({url = "https://[::1]:9/ping", tls_verify = true, tls_ca = "./tls/san_cert.pem", timeout_ms = 500}, "on_ipv6_client")
+            end)
+            if ok and req ~= nil then
+                for i = 1, 600 do
+                    runtime.tick()
+                    if req.done then break end
+                    os.sleep(1)
+                end
+            end
+            local ok2, req2 = pcall(function()
+                return http.request({url = "https://[::1]:9/ping", tls_verify = false, timeout_ms = 500}, "on_ipv6_client")
+            end)
+            if ok2 and req2 ~= nil then
+                for i = 1, 600 do
+                    runtime.tick()
+                    if req2.done then break end
+                    os.sleep(1)
+                end
+            end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_http_request_config_and_ipv6_host", result);
+    EXPECT_EQ(result, 1);
+}

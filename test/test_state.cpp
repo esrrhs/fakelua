@@ -1,5 +1,8 @@
 #include "compile/compiler.h"
 #include "fakelua.h"
+#include <filesystem>
+#include <fstream>
+#include "native/table/native_table.h"
 #include "jit/vm.h"
 #include "jit/vm_function.h"
 #include "state/const_string.h"
@@ -761,4 +764,92 @@ TEST(state, two_states_same_thread_interleaved_interp_reentry) {
     EXPECT_EQ(s2->GetInterpState().top, 0u);
     EXPECT_EQ(s2->GetInterpState().boxed_frames, 0);
     EXPECT_FALSE(s2->GetInterpState().tail.pending);
+}
+
+TEST(state, program_args_external_modules_and_frame_reset_preserve) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+
+    // SetProgramArgs / GetProgramArgs round-trip
+    SetProgramArgs(s, {"prog", "--flag"});
+    const auto &args = GetProgramArgs(s);
+    ASSERT_EQ(args.size(), 2u);
+    EXPECT_EQ(args[0], "prog");
+    EXPECT_EQ(args[1], "--flag");
+
+    // FakeluaLoadExternalModules idempotent call on already-initialized state
+    EXPECT_TRUE(FakeluaLoadExternalModules(s));
+
+    // PreserveCVarBeforeReset via CallByNameArgs with string/table/multi args and frame reset
+    RegisterNativeFunction(s, "echo_preserved", 3, false, [](State *st, CVar *a, int n) -> CVar {
+        EXPECT_EQ(n, 4);
+        const std::string sv = inter::FakeluaToNative<std::string>(st, a[0]);
+        return inter::NativeToFakeluaString(st, sv);
+    });
+    CVar tbl = table::TableHelper::CreateTable(s);
+    table::TableHelper::SetTableInt(s, tbl, 1, inter::NativeToFakeluaInt(s, 42));
+    CVar multi = inter::AllocMultiCVar(s, 2);
+    inter::SetMultiCVarElement(multi, 0, inter::NativeToFakeluaInt(s, 1));
+    inter::SetMultiCVarElement(multi, 1, inter::NativeToFakeluaInt(s, 2));
+    CVar call_args[] = {inter::NativeToFakeluaString(s, "preserved_str"), tbl, multi};
+    CVar ret = CallByNameArgs(s, JIT_INTERP, "echo_preserved", 3, call_args);
+    EXPECT_EQ(inter::FakeluaToNative<std::string>(s, ret), "preserved_str");
+
+#if !defined(_WIN32)
+    // External module search via FAKELUA_MODULE_PATH (multi-entry with empty segment) and missing-module failure
+    const char *prev_mod = std::getenv("FAKELUA_MODULE_PATH");
+    const std::string saved_mod = prev_mod ? prev_mod : "";
+    ::setenv("FAKELUA_MODULE_PATH", "/tmp/nonexistent_fl_mod_a::/tmp/nonexistent_fl_mod_b", 1);
+    struct ModRestore {
+        const char *prev;
+        std::string saved;
+        ~ModRestore() {
+            if (prev) ::setenv("FAKELUA_MODULE_PATH", saved.c_str(), 1);
+            else ::unsetenv("FAKELUA_MODULE_PATH");
+        }
+    } mrestore{prev_mod, saved_mod};
+
+    // StateConfig with explicit nonexistent module_dir and require_external_modules = false / true
+    StateConfig cfg_opt;
+    cfg_opt.external_module_dirs = {"/tmp/nonexistent_fl_mod_dir"};
+    cfg_opt.strict_external_modules = false;
+    FakeluaStateGuard opt_guard(cfg_opt);
+    EXPECT_NE(opt_guard.GetState(), nullptr);
+
+    // Put a corrupt libfakelua_json.so in a temp dir so OpenLibrary fails under strict mode
+    const auto bad_dir = std::filesystem::temp_directory_path() / ("fakelua_bad_mod_" + std::to_string(::getpid()));
+    std::filesystem::create_directories(bad_dir);
+    {
+        std::ofstream ofs(bad_dir / "libfakelua_json.so");
+        ofs << "not an ELF binary";
+    }
+    StateConfig cfg_strict;
+    cfg_strict.external_module_dirs = {bad_dir.string()};
+    cfg_strict.external_modules = {"json"};
+    cfg_strict.strict_external_modules = true;
+    EXPECT_THROW(FakeluaStateGuard strict_guard(cfg_strict), std::exception);
+    cfg_strict.strict_external_modules = false;
+    {
+        FakeluaStateGuard nonstrict_guard(cfg_strict);
+        EXPECT_FALSE(FakeluaLoadExternalModules(nonstrict_guard.GetState()));
+    }
+    std::filesystem::remove_all(bad_dir);
+#endif
+}
+
+TEST(state, cvar_string_preserve_before_reset_and_const_native_object) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileString(s, R"(
+        package "main"
+        function echo_cvar_str(a, b)
+            return a .. ":" .. tostring(b)
+        end
+    )", {});
+
+    CVar str_arg = inter::NativeToFakeluaString(s, "preserved_payload");
+    CVar int_arg = inter::NativeToFakeluaInt(s, 77);
+    std::string out;
+    Call(s, JIT_TCC, "echo_cvar_str", out, str_arg, int_arg);
+    EXPECT_EQ(out, "preserved_payload:77");
 }

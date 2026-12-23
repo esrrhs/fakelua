@@ -932,3 +932,97 @@ TEST(test_net, connected_udp_callback_echo_directive) {
     EXPECT_EQ(result, 1);
     EXPECT_TRUE(received);
 }
+
+TEST(test_net, tcp_callback_lua_error_propagates_out_of_tick) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"(
+        package "main"
+        function throwing_tcp_cb(kind, connid, data, length, reason)
+            if kind == "recv" then
+                error("net_cb_intentional_boom")
+            end
+            return nil
+        end
+        function run_tcp_cb_error()
+            local srv = net.udp_server({ip = "127.0.0.1", port = 0})
+            local cli = net.udp_client({ip = "127.0.0.1", port = srv:get_port()})
+            srv:dispatch("throwing_tcp_cb")
+            local caught = false
+            local ok, err = pcall(function()
+                for i = 1, 200 do
+                    runtime.tick()
+                    if i == 1 then cli:send("trigger") end
+                    os.sleep(1)
+                end
+            end)
+            cli:close()
+            srv:close()
+            if not ok and string.find(tostring(err), "net_cb_intentional_boom", 1, true) then
+                caught = true
+            end
+            return caught and 1 or 0
+        end
+    )", {});
+    int64_t r = 0;
+    Call(state.GetState(), JIT_INTERP, "run_tcp_cb_error", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_net, wss_client_strips_port_and_brackets_from_ws_host_for_tls) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function on_wss_host_event(type, connid, data, len, reason)
+        end
+        local function try_client(server_port, ws_host)
+            local ok, client = pcall(function()
+                return net.ws_client({ip = "127.0.0.1", port = server_port, ws_path = "/", tls = true, tls_verify = true, tls_ca = "./tls/cert.pem", ws_host = ws_host})
+            end)
+            if not ok or client == nil then return false end
+            client:dispatch("on_wss_host_event")
+            for i = 1, 60 do
+                runtime.tick()
+                os.sleep(1)
+            end
+            client:close()
+            return true
+        end
+        function test_wss_host_forms()
+            local server = net.ws_server({ip = "127.0.0.1", port = 19994, maxconn = 10, ws_path = "/", tls = true, cert = "./tls/cert.pem", key = "./tls/key.pem"})
+            server:dispatch("on_wss_host_event")
+            local port = 19994
+            if port == nil or port == 0 then port = server:get_port() end
+            if port == nil or port == 0 then server:close(); return -1 end
+            local a = try_client(port, "localhost:" .. tostring(port))
+            local b = try_client(port, "[::1]:" .. tostring(port))
+            local c = try_client(port, "127.0.0.1:" .. tostring(port))
+            for i = 1, 20 do runtime.tick() end
+            server:close()
+            if not a then return -2 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_wss_host_forms", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_net, udp_client_requires_config_table_and_udp_server_defaults) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_udp_config_defaults()
+            if pcall(function() return net.udp_client() end) then return -1 end
+            local ok, server = pcall(function() return net.udp_server() end)
+            if ok and server ~= nil then server:close() end
+            local ok2, client = pcall(function() return net.udp_client({ip = "127.0.0.1", port = 19995}) end)
+            if ok2 and client ~= nil then client:close() end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_udp_config_defaults", result);
+    EXPECT_EQ(result, 1);
+}

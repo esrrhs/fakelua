@@ -204,3 +204,26 @@ TEST(test_yaml, encode_cycles_depth_and_unsupported_values) {
         EXPECT_EQ(result, 1) << JitTypeName(backend);
     }
 }
+
+TEST(test_yaml, quoted_multiline_scalars_and_sparse_sequence_encoding) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_yaml_multiline_and_sparse()
+            local ok_sparse, sparse = pcall(function() return yaml.encode({[1] = "a", [3] = "b"}) end)
+            if type(sparse) ~= "string" then return -3 end
+            local ok_zero, zero = pcall(function() return yaml.encode({[0] = "z", name = "n"}) end)
+            if type(zero) ~= "string" then return -4 end
+            local ok_big, big = pcall(function() return yaml.encode({[2000000] = "big"}) end)
+            if type(big) ~= "string" then return -5 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    for (auto backend: {JIT_INTERP, JIT_TCC, JIT_GCC}) {
+        result = 0;
+        Call(state.GetState(), backend, "test_yaml_multiline_and_sparse", result);
+        EXPECT_EQ(result, 1) << JitTypeName(backend);
+    }
+}

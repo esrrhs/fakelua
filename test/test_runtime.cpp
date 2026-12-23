@@ -4,7 +4,9 @@
 #include "interp/runtime.h"
 #include "interp/vm_ops.h"
 #include "jit/vm.h"
+#include "native/runtime/native_runtime.h"
 #include "native/table/native_table.h"
+#include "interp/opcode.h"
 #include "state/const_string.h"
 #include "state/heap.h"
 #include "state/state.h"
@@ -1020,4 +1022,498 @@ TEST(runtime, host_native_call_flattens_nonfinal_multi_and_nested_empty_values) 
     EXPECT_EQ(CallByNameArgs(state.GetState(), JIT_INTERP, "host_multi_pair", 2, args).type_, static_cast<int>(VarType::Nil));
     CVar nested[] = {inter::NativeToFakeluaInt(state.GetState(), 1), args[0]};
     EXPECT_EQ(inter::GetNativeArg(state.GetState(), nested, 2, 1).type_, static_cast<int>(VarType::Nil));
+}
+
+namespace {
+
+struct FlbcWriter {
+    std::string buf;
+
+    void WriteRaw(std::string_view sv) {
+        buf.append(sv.data(), sv.size());
+    }
+    void WriteU8(uint8_t v) {
+        buf.push_back(static_cast<char>(v));
+    }
+    void WriteU16(uint16_t v) {
+        WriteU8(static_cast<uint8_t>(v & 0xff));
+        WriteU8(static_cast<uint8_t>((v >> 8) & 0xff));
+    }
+    void WriteU32(uint32_t v) {
+        for (int i = 0; i < 4; ++i) {
+            WriteU8(static_cast<uint8_t>((v >> (i * 8)) & 0xff));
+        }
+    }
+    void WriteI32(int32_t v) {
+        WriteU32(static_cast<uint32_t>(v));
+    }
+    void WriteI64(int64_t v) {
+        const uint64_t uv = static_cast<uint64_t>(v);
+        for (int i = 0; i < 8; ++i) {
+            WriteU8(static_cast<uint8_t>((uv >> (i * 8)) & 0xff));
+        }
+    }
+    void WriteString(std::string_view s) {
+        WriteU32(static_cast<uint32_t>(s.size()));
+        WriteRaw(s);
+    }
+    void WriteInst(Op op, uint8_t a, uint8_t b, uint8_t c, int32_t sbx, int32_t line = 1) {
+        WriteU8(static_cast<uint8_t>(op));
+        WriteU8(a);
+        WriteU8(b);
+        WriteU8(c);
+        WriteI32(sbx);
+        WriteI32(line);
+    }
+};
+
+std::string MakeReturnIntProtoBlob(const std::string &export_name, int64_t ret_val, bool with_init = false) {
+    FlbcWriter w;
+    w.WriteRaw("FLBC0001");
+    w.WriteU32(1);// 1 global
+    w.WriteString("g_rt_var");
+
+    const uint32_t n_protos = with_init ? 2u : 1u;
+    w.WriteU32(n_protos);
+
+    // Proto 0: export_name() -> return ret_val
+    w.WriteString(export_name);
+    w.WriteU32(0);// param_count
+    w.WriteU8(0); // is_vararg
+    w.WriteU32(8);// max_stack
+    w.WriteU8(0); // uses_boxes
+    w.WriteU32(8);// constants covering all tags: nil, bool, int, float(normal/inf/-inf/nan), string
+    w.WriteU8(0); // tag 0: nil
+    w.WriteU8(1);
+    w.WriteU8(1); // tag 1: bool true
+    w.WriteU8(2);
+    w.WriteI64(ret_val);// tag 2: int
+    w.WriteU8(3);
+    w.WriteString("1.5");
+    w.WriteU8(3);
+    w.WriteString("inf");
+    w.WriteU8(3);
+    w.WriteString("-inf");
+    w.WriteU8(3);
+    w.WriteString("nan");
+    w.WriteU8(4);
+    w.WriteString("hello_bc");
+    w.WriteU32(0);// upvals
+    w.WriteU32(0);// children
+    w.WriteU32(2);// code: LOADK r0, k2; RETURN r0, 1
+    w.WriteInst(Op::LOADK, 0, 0, 0, 2, 10);
+    w.WriteInst(Op::RETURN, 0, 1, 0, 0, 11);
+
+    if (with_init) {
+        // Proto 1: init proto -> just RETURN 0, 0
+        w.WriteString("__fakelua_init");
+        w.WriteU32(0);
+        w.WriteU8(0);
+        w.WriteU32(4);
+        w.WriteU8(0);
+        w.WriteU32(0);// consts
+        w.WriteU32(1);// 1 upval descriptor
+        w.WriteU8(1);
+        w.WriteU16(0);
+        w.WriteU32(1);// 1 child proto (idx 0)
+        w.WriteU32(0);
+        w.WriteU32(1);// code
+        w.WriteInst(Op::RETURN, 0, 0, 0, 0, 1);
+    }
+
+    w.WriteU32(1);// 1 local func
+    w.WriteString("local_helper");
+    w.WriteU32(0);
+    w.WriteU32(1);// 1 export
+    w.WriteString(export_name);
+    w.WriteU32(0);
+    w.WriteI32(with_init ? 1 : -1);// init_idx
+    return w.buf;
+}
+
+std::string MakeCallNativeBlob(const std::string &export_name, const std::string &callee, uint8_t argc, int64_t arg0, int64_t ret_val) {
+    FlbcWriter w;
+    w.WriteRaw("FLBC0001");
+    w.WriteU32(0);// globals
+    w.WriteU32(1);// 1 proto
+    w.WriteString(export_name);
+    w.WriteU32(0);
+    w.WriteU8(0);
+    w.WriteU32(8);
+    w.WriteU8(0);
+    w.WriteU32(3);// consts: k0=callee, k1=arg0, k2=ret_val
+    w.WriteU8(4);
+    w.WriteString(callee);
+    w.WriteU8(2);
+    w.WriteI64(arg0);
+    w.WriteU8(2);
+    w.WriteI64(ret_val);
+    w.WriteU32(0);// upvals
+    w.WriteU32(0);// children
+    w.WriteU32(4);// code: LOADK r1, k1; CALL_NAME r0, k0 (sbx=0), b=1 arg; LOADK r0, k2; RETURN r0, 1
+    w.WriteInst(Op::LOADK, 0, 0, 0, 1, 1);
+    w.WriteInst(Op::CALLNAME, 0, argc, 1, 0, 2);
+    w.WriteInst(Op::LOADK, 0, 0, 0, 2, 3);
+    w.WriteInst(Op::RETURN, 0, 1, 0, 0, 4);
+    w.WriteU32(0);// local funcs
+    w.WriteU32(1);// exports
+    w.WriteString(export_name);
+    w.WriteU32(0);
+    w.WriteI32(-1);
+    return w.buf;
+}
+
+std::string MakeThrowBlob(const std::string &export_name) {
+    FlbcWriter w;
+    w.WriteRaw("FLBC0001");
+    w.WriteU32(0);
+    w.WriteU32(1);
+    w.WriteString(export_name);
+    w.WriteU32(0);
+    w.WriteU8(0);
+    w.WriteU32(8);
+    w.WriteU8(0);
+    w.WriteU32(2);// k0="error", k1="boom"
+    w.WriteU8(4);
+    w.WriteString("error");
+    w.WriteU8(4);
+    w.WriteString("boom");
+    w.WriteU32(0);
+    w.WriteU32(0);
+    w.WriteU32(3);
+    w.WriteInst(Op::LOADK, 0, 0, 0, 1, 1);
+    w.WriteInst(Op::CALLNAME, 0, 1, 1, 0, 2);
+    w.WriteInst(Op::RETURN, 0, 0, 0, 0, 3);
+    w.WriteU32(0);
+    w.WriteU32(1);
+    w.WriteString(export_name);
+    w.WriteU32(0);
+    w.WriteI32(-1);
+    return w.buf;
+}
+
+}// namespace
+
+TEST(runtime, flua_rt_bytecode_loader_constants_and_error_paths) {
+    FakeluaStateGuard host;
+    State *s = host.GetState();
+    runtime::RegisterSelfhostRuntimeApi(s);
+
+    // Direct LoadBytecodeIntoState with all constant tags, upvals, children, local funcs, and init proto
+    {
+        FakeluaStateGuard child;
+        const std::string blob = MakeReturnIntProtoBlob("main.answer", 42, true);
+        runtime::LoadBytecodeIntoState(child.GetState(), blob, "direct_bc.lua");
+        int64_t ans = 0;
+        Call(child.GetState(), JIT_INTERP, "main.answer", ans);
+        EXPECT_EQ(ans, 42);
+    }
+
+    // Error paths on malformed bytecode streams
+    {
+        FakeluaStateGuard child;
+        EXPECT_THROW(runtime::LoadBytecodeIntoState(child.GetState(), "BAD", "bad.lua"), std::exception);
+        EXPECT_THROW(runtime::LoadBytecodeIntoState(child.GetState(), "FLBC0001", "trunc.lua"), std::exception);
+
+        // Unknown constant tag
+        FlbcWriter bad_tag;
+        bad_tag.WriteRaw("FLBC0001");
+        bad_tag.WriteU32(0);
+        bad_tag.WriteU32(1);
+        bad_tag.WriteString("f");
+        bad_tag.WriteU32(0);
+        bad_tag.WriteU8(0);
+        bad_tag.WriteU32(4);
+        bad_tag.WriteU8(0);
+        bad_tag.WriteU32(1);
+        bad_tag.WriteU8(99);
+        EXPECT_THROW(runtime::LoadBytecodeIntoState(child.GetState(), bad_tag.buf, "bad_tag.lua"), std::exception);
+
+        // Invalid opcode
+        FlbcWriter bad_op;
+        bad_op.WriteRaw("FLBC0001");
+        bad_op.WriteU32(0);
+        bad_op.WriteU32(1);
+        bad_op.WriteString("f");
+        bad_op.WriteU32(0);
+        bad_op.WriteU8(0);
+        bad_op.WriteU32(4);
+        bad_op.WriteU8(0);
+        bad_op.WriteU32(0);
+        bad_op.WriteU32(0);
+        bad_op.WriteU32(0);
+        bad_op.WriteU32(1);
+        bad_op.WriteU8(255);
+        EXPECT_THROW(runtime::LoadBytecodeIntoState(child.GetState(), bad_op.buf, "bad_op.lua"), std::exception);
+
+        // Out-of-range child proto index
+        auto make_bad_idx = [](int which) {
+            FlbcWriter w;
+            w.WriteRaw("FLBC0001");
+            w.WriteU32(0);
+            w.WriteU32(1);
+            w.WriteString("f");
+            w.WriteU32(0);
+            w.WriteU8(0);
+            w.WriteU32(4);
+            w.WriteU8(0);
+            w.WriteU32(0);
+            w.WriteU32(0);
+            w.WriteU32(which == 0 ? 1u : 0u);
+            if (which == 0) w.WriteU32(99);
+            w.WriteU32(0);
+            w.WriteU32(which == 1 ? 1u : 0u);
+            if (which == 1) {
+                w.WriteString("lf");
+                w.WriteU32(99);
+            }
+            w.WriteU32(which == 2 ? 1u : 0u);
+            if (which == 2) {
+                w.WriteString("ef");
+                w.WriteU32(99);
+            }
+            w.WriteI32(which == 3 ? 99 : -1);
+            return w.buf;
+        };
+        EXPECT_THROW(runtime::LoadBytecodeIntoState(child.GetState(), make_bad_idx(0), "bad_child.lua"), std::exception);
+        EXPECT_THROW(runtime::LoadBytecodeIntoState(child.GetState(), make_bad_idx(1), "bad_local.lua"), std::exception);
+        EXPECT_THROW(runtime::LoadBytecodeIntoState(child.GetState(), make_bad_idx(2), "bad_export.lua"), std::exception);
+        EXPECT_THROW(runtime::LoadBytecodeIntoState(child.GetState(), make_bad_idx(3), "bad_init.lua"), std::exception);
+    }
+
+    // Via flua_rt.* Lua API: create_vm, set_log_level, load_bc (success + invalid vm_id + bad blob), destroy_vm
+    CompileConfig cfg;
+    cfg.disable_jit[JIT_TCC] = true;
+    cfg.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "rt_bc_test"
+function run_bad_bc()
+    flua_rt.set_log_level(4)
+    local vm = flua_rt.create_vm(4, {"arg1", "arg2"})
+    local ok1, err1 = flua_rt.load_bc(vm, "BADMAGIC", "bad.lua")
+    local ok2, err2 = flua_rt.load_bc(999999, "BADMAGIC", "bad.lua")
+    flua_rt.destroy_vm(vm)
+    flua_rt.destroy_vm(999999)
+    if (not ok1) and err1 ~= nil and (not ok2) and err2 ~= nil then
+        return 1
+    end
+    return 0
+end
+)LUA",
+                  cfg);
+    int64_t ok = 0;
+    Call(s, JIT_INTERP, "rt_bc_test.run_bad_bc", ok);
+    EXPECT_EQ(ok, 1);
+}
+
+TEST(runtime, flua_rt_lifecycle_all_exit_and_error_modes) {
+    FakeluaStateGuard host;
+    State *s = host.GetState();
+    runtime::RegisterSelfhostRuntimeApi(s);
+
+    const std::string bc_init_0 = MakeReturnIntProtoBlob("main.init", 0);
+    const std::string bc_init_5 = MakeReturnIntProtoBlob("main.init", 5);
+    const std::string bc_init_err = MakeThrowBlob("main.init");
+    const std::string bc_init_args = MakeCallNativeBlob("main.init", "flua.args", 0, 0, 0);
+    const std::string bc_upd_exit7 = MakeCallNativeBlob("main.update", "flua.set_exit", 1, 7, 0);
+    const std::string bc_upd_ret3 = MakeReturnIntProtoBlob("main.update", 3);
+    const std::string bc_upd_err = MakeThrowBlob("main.update");
+    const std::string bc_fini_0 = MakeReturnIntProtoBlob("main.fini", 0);
+    const std::string bc_fini_err = MakeThrowBlob("main.fini");
+
+    auto load_and_run = [&](const std::vector<std::string> &blobs, bool once) -> int64_t {
+        CVar args_tbl = table::TableHelper::CreateTable(s);
+        table::TableHelper::SetTableInt(s, args_tbl, 1, inter::NativeToFakeluaString(s, "cli_arg"));
+        CVar create_args[] = {inter::NativeToFakeluaInt(s, 4), args_tbl};
+        const int64_t vm = inter::CVarToInteger(CallByNameArgs(s, JIT_INTERP, "flua_rt.create_vm", 2, create_args));
+        for (const auto &b: blobs) {
+            CVar largs[] = {inter::NativeToFakeluaInt(s, vm), inter::NativeToFakeluaString(s, b), inter::NativeToFakeluaString(s, "m.lua")};
+            (void) CallByNameArgs(s, JIT_INTERP, "flua_rt.load_bc", 3, largs);
+        }
+        CVar rargs[] = {inter::NativeToFakeluaInt(s, vm), inter::NativeToFakeluaInt(s, static_cast<int>(JIT_INTERP)), inter::NativeToFakeluaBool(s, once)};
+        const int64_t rc = inter::CVarToInteger(CallByNameArgs(s, JIT_INTERP, "flua_rt.run_lifecycle", 3, rargs));
+        CVar dargs[] = {inter::NativeToFakeluaInt(s, vm)};
+        (void) CallByNameArgs(s, JIT_INTERP, "flua_rt.destroy_vm", 1, dargs);
+        return rc;
+    };
+
+    // Missing entries
+    EXPECT_EQ(load_and_run({}, true), 1);                        // missing main.init
+    EXPECT_EQ(load_and_run({bc_init_0}, false), 1);              // missing main.update in loop mode
+    EXPECT_EQ(load_and_run({bc_init_0}, true), 1);               // missing main.fini in once mode
+    // Once mode: init=0 + fini=0
+    EXPECT_EQ(load_and_run({bc_init_args, bc_fini_0}, true), 0);
+    // Init returns non-zero
+    EXPECT_EQ(load_and_run({bc_init_5, bc_fini_0}, true), 5);
+    // Init throws
+    EXPECT_EQ(load_and_run({bc_init_err, bc_fini_0}, true), 1);
+    // Loop mode: update calls flua.set_exit(7)
+    EXPECT_EQ(load_and_run({bc_init_0, bc_upd_exit7, bc_fini_0}, false), 7);
+    // Loop mode: update returns non-zero (3)
+    EXPECT_EQ(load_and_run({bc_init_0, bc_upd_ret3, bc_fini_0}, false), 3);
+    // Loop mode: update throws
+    EXPECT_EQ(load_and_run({bc_init_0, bc_upd_err, bc_fini_0}, false), 1);
+    // Fini throws
+    EXPECT_EQ(load_and_run({bc_init_0, bc_fini_err}, true), 1);
+}
+
+#if !defined(__EMSCRIPTEN__)
+TEST(runtime, flua_rt_load_tcc_and_gcc_modules_and_errors) {
+    FakeluaStateGuard host;
+    State *s = host.GetState();
+    runtime::RegisterSelfhostRuntimeApi(s);
+
+    const std::string valid_c = R"C(
+typedef struct { int type_; union { long long i; double f; void *p; } data_; } CVar;
+typedef struct { const char *lua_name; const void *addr; int params_count; int is_vararg; } FlAotFunction;
+static CVar fn_init(void *cl) { (void)cl; CVar r; r.type_ = 2; r.data_.i = 0; return r; }
+static CVar fn_fini(void *cl) { (void)cl; CVar r; r.type_ = 2; r.data_.i = 0; return r; }
+static CVar fn_anon(void *cl) { (void)cl; CVar r; r.type_ = 2; r.data_.i = 1; return r; }
+static CVar fn_mod_init(void *cl) { (void)cl; CVar r; r.type_ = 0; r.data_.i = 0; return r; }
+void *__fakelua_bind(void *a, void *b, void *c, const char *d, void *e, void *f, const void *g, void *h, int *i, const void *j) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i; (void)j;
+    return (void *)0;
+}
+const FlAotFunction __fakelua_aot_manifest[] = {
+    {"main.init", (const void *)&fn_init, 0, 0},
+    {"main.fini", (const void *)&fn_fini, 0, 0},
+    {"__fl_func_0", (const void *)&fn_anon, 0, 0},
+    {"__fakelua_init", (const void *)&fn_mod_init, 0, 0},
+};
+const unsigned int __fakelua_aot_manifest_count = 4;
+)C";
+    const std::string no_manifest_c = "int dummy_sym(void) { return 1; }\n";
+    const std::string broken_c = "int broken( { ;;;\n";
+
+    CVar empty_tbl = table::TableHelper::CreateTable(s);
+    CVar cargs[] = {inter::NativeToFakeluaInt(s, 4), empty_tbl};
+    const int64_t vm = inter::CVarToInteger(CallByNameArgs(s, JIT_INTERP, "flua_rt.create_vm", 2, cargs));
+
+    auto call_load = [&](const char *fn, const std::string &code, bool dbg) -> bool {
+        CVar args[] = {
+            inter::NativeToFakeluaInt(s, vm),
+            inter::NativeToFakeluaString(s, code),
+            inter::NativeToFakeluaString(s, "mod'quote.lua"),
+            inter::NativeToFakeluaBool(s, dbg),
+        };
+        CVar res = CallByNameArgs(s, JIT_INTERP, fn, 4, args);
+        return inter::CVarToBool(inter::GetMultiCVarElement(res, 0), false);
+    };
+
+    // TCC: success + compile error + missing manifest
+    EXPECT_TRUE(call_load("flua_rt.load_tcc", valid_c, true));
+    EXPECT_FALSE(call_load("flua_rt.load_tcc", broken_c, false));
+    EXPECT_FALSE(call_load("flua_rt.load_tcc", no_manifest_c, false));
+    CVar run_tcc[] = {inter::NativeToFakeluaInt(s, vm), inter::NativeToFakeluaInt(s, static_cast<int>(JIT_TCC)), inter::NativeToFakeluaBool(s, true)};
+    EXPECT_EQ(inter::CVarToInteger(CallByNameArgs(s, JIT_INTERP, "flua_rt.run_lifecycle", 3, run_tcc)), 0);
+
+    // GCC: success (debug & release) + compile error + missing manifest
+    EXPECT_TRUE(call_load("flua_rt.load_gcc", valid_c, true));
+    EXPECT_TRUE(call_load("flua_rt.load_gcc", valid_c, false));
+    EXPECT_FALSE(call_load("flua_rt.load_gcc", broken_c, false));
+    EXPECT_FALSE(call_load("flua_rt.load_gcc", no_manifest_c, false));
+    CVar run_gcc[] = {inter::NativeToFakeluaInt(s, vm), inter::NativeToFakeluaInt(s, static_cast<int>(JIT_GCC)), inter::NativeToFakeluaBool(s, true)};
+    EXPECT_EQ(inter::CVarToInteger(CallByNameArgs(s, JIT_INTERP, "flua_rt.run_lifecycle", 3, run_gcc)), 0);
+
+    CVar dargs[] = {inter::NativeToFakeluaInt(s, vm)};
+    (void) CallByNameArgs(s, JIT_INTERP, "flua_rt.destroy_vm", 1, dargs);
+}
+#endif
+
+TEST(runtime, interpreter_string_and_table_method_calls_tail_and_multi) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileConfig cfg;
+    cfg.disable_jit[JIT_TCC] = true;
+    cfg.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "InterpMethod"
+local function pair()
+    return 10, 20
+end
+function combine_multi()
+    return 1, 2, pair()
+end
+function test_combine_sum()
+    local a, b, c, d = combine_multi()
+    return a + b + c + d
+end
+function test_str_method_tail()
+    local str = "abc"
+    return str:upper()
+end
+function test_table_method_same_name_as_string()
+    local obj = {}
+    obj.base = 5
+    obj.upper = function(self, x, y)
+        return self.base + x + y
+    end
+    obj.sub = function(self, ...)
+        local a, b = ...
+        return self.base + a + b
+    end
+    local v1 = obj:upper(pair())
+    local v2 = obj:sub(pair())
+    return v1 + v2
+end
+function test_table_method_tail()
+    local obj = {}
+    obj.base = 7
+    obj.upper = function(self, x)
+        return self.base + x
+    end
+    return obj:upper(3)
+end
+function test_table_method_non_function_error()
+    local obj = {}
+    obj.upper = 123
+    return obj:upper()
+end
+
+)LUA",
+                  cfg);
+
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "InterpMethod.test_combine_sum", r);
+    EXPECT_EQ(r, 33);
+
+    std::string sr;
+    Call(s, JIT_INTERP, "InterpMethod.test_str_method_tail", sr);
+    EXPECT_EQ(sr, "ABC");
+
+    Call(s, JIT_INTERP, "InterpMethod.test_table_method_same_name_as_string", r);
+    EXPECT_EQ(r, 70);
+
+    Call(s, JIT_INTERP, "InterpMethod.test_table_method_tail", r);
+    EXPECT_EQ(r, 10);
+
+    EXPECT_THROW(Call(s, JIT_INTERP, "InterpMethod.test_table_method_non_function_error", r), std::exception);
+
+}
+
+TEST(runtime, interpreter_boxed_upvalue_multi_return_and_named_call) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"(
+        package "main"
+        function interp_pair(a, b)
+            return a + b, a * b
+        end
+        function interp_boxed_multi(x)
+            local captured = x
+            local function bump()
+                captured = captured + 1
+                return captured
+            end
+            bump()
+            return captured, interp_pair(captured, 3)
+        end
+        function interp_named_caller()
+            local a, b, c = interp_boxed_multi(4)
+            local p1, p2 = interp_pair(a, b)
+            return a + b + c + p1 + p2
+        end
+    )", {});
+    int64_t r = 0;
+    Call(state.GetState(), JIT_INTERP, "interp_named_caller", r);
+    EXPECT_EQ(r, 81);
 }

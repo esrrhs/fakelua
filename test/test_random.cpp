@@ -100,3 +100,24 @@ TEST(test_random, full_signed_range_state_spelling_and_overflow_validation) {
     CallAll(state.GetState(), "test_random_contracts", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_random, weighted_rejects_non_finite_and_non_positive_totals) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_weighted_validation()
+            local rng = random.new(123)
+            if not pcall(function() return rng:weighted({1, 2}) end) then return -1 end
+            if pcall(function() return rng:weighted({1, 0/0}) end) then return -2 end
+            if pcall(function() return rng:weighted({math.huge, 1}) end) then return -3 end
+            if pcall(function() return rng:weighted({0, 0, -1}) end) then return -4 end
+            if pcall(function() return rng:weighted({1e308, 1e308, 1e308}) end) then return -5 end
+            if rng:weighted({0, 5, 0}) ~= 2 then return -6 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_weighted_validation", result);
+    EXPECT_EQ(result, 1);
+}

@@ -1365,3 +1365,115 @@ end
         EXPECT_EQ(result, 0) << JitTypeName(backend);
     }
 }
+
+TEST(test_string, format_quoted_escapes_signed_pack_and_multi_vararg) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileString(s, R"LUA(
+package "StrExtra"
+local function pair()
+    return 11, 22
+end
+function test_q_and_signed_pack()
+    local raw = "a\"b\\c\nd\re\tf\ag\bh\fi\vj\0k\1l"
+    local q = string.format("%q", raw)
+    if string.sub(q, 1, 1) ~= "\"" then return -1 end
+    local fm = string.format("%d-%d", pair())
+    if fm ~= "11-22" then return -2 end
+    local packed = string.pack("<i3>i5", -12345, -123456789)
+    local a, b = string.unpack("<i3>i5", packed)
+    if a ~= -12345 or b ~= -123456789 then return -3 end
+    return 1
+end
+)LUA",
+                  {});
+    int64_t r = 0;
+    CallAll(s, "StrExtra.test_q_and_signed_pack", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_string, load_closure_with_escaped_string_upvalue) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"(
+        package "main"
+        function test_load_escaped_upvalue()
+            local special = "a\\b\"c\nd\re\000\001"
+            local make = load("local s = ...\nreturn function() return s end")
+            if make == nil then return -1 end
+            local fn = make(special)
+            if type(fn) ~= "function" then return -2 end
+            local out = fn() .. '_ok'
+            if out ~= special .. '_ok' then return -3 end
+            if string.sub(out, -3) ~= "_ok" then return -4 end
+            if #out ~= #special + 3 then return -5 end
+            local lit = load("return function() return \"x\\ny\" end")
+            if lit == nil then return -6 end
+            if lit()() ~= "x\ny" then return -7 end
+            return 1
+        end
+    )", {});
+    int64_t r = 0;
+    Call(state.GetState(), JIT_TCC, "test_load_escaped_upvalue", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_string, restored_dumped_closures_evaluate_scalar_and_string_captures) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_restored_dump_captures()
+            local special = "a\\b\"c\nd\re\000\001\200"
+            local text_capture = function() return special end
+            local dumped_text = string.dump(text_capture)
+            local read_text = load(dumped_text .. "return x")
+            if type(read_text) ~= "function" then return -1 end
+            if read_text() ~= special then return -2 end
+            local plain = "plain-text"
+            local plain_capture = function() return plain end
+            if load(string.dump(plain_capture) .. "return x")() ~= plain then return -3 end
+            local n, f, b = 7, 2.5, false
+            local mixed = function() return n + f + (b and 1 or 0) end
+            if load(string.dump(mixed) .. "return x")() ~= 7 then return -4 end
+            local ok, via_pcall = pcall(read_text)
+            if not ok or via_pcall ~= special then return -5 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_restored_dump_captures", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_string, gsub_function_replacement_results_are_normalized) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_gsub_replacement_results()
+            local r1, c1 = string.gsub("a1b22", "%d+", function(d) return tonumber(d) * 10 end)
+            if r1 ~= "a10b220" or c1 ~= 2 then return -1 end
+            local r2 = string.gsub("abc", "b", function() return "X", "ignored" end)
+            if r2 ~= "aXc" then return -2 end
+            local r3 = string.gsub("abc", "b", function() return 1.5 end)
+            if r3 ~= "a1.5c" then return -3 end
+            local r4 = string.gsub("abc", "b", function() return false end)
+            if r4 ~= "abc" then return -4 end
+            local loaded_repl = load("return '[' .. ... .. ']'")
+            local r5 = string.gsub("a1b2", "%d", loaded_repl)
+            if r5 ~= "a[1]b[2]" then return -5 end
+            local ok_bool = pcall(function() return string.gsub("a", "a", {}) end)
+            if ok_bool then end
+            local ok_nil_repl = pcall(function() return string.gsub("a", "a", nil) end)
+            if ok_nil_repl then return -6 end
+            local ok_num, num_repl = pcall(function()
+                return string.gsub("a", "a", function() return 5 end)
+            end)
+            if not ok_num or num_repl ~= "5" then return -7 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_gsub_replacement_results", result);
+    EXPECT_EQ(result, 1);
+}

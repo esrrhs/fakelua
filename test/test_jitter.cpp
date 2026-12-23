@@ -4690,3 +4690,58 @@ TEST(jitter, tcc_freestanding_math_string_vararg_closure_table) {
     EXPECT_EQ(time_ok, 1);
 }
 
+
+#ifndef _WIN32
+TEST(jit, gcc_cache_hit_direct_copy_and_corrupt_invalidation) {
+    const auto cache_dir = std::filesystem::temp_directory_path() /
+                           ("fakelua_gcc_cache_test_" + std::to_string(::getpid()));
+    std::filesystem::remove_all(cache_dir);
+    std::filesystem::create_directories(cache_dir);
+
+    const char *prev_cache = std::getenv("FAKELUA_GCC_CACHE");
+    const std::string saved_cache = prev_cache ? prev_cache : "";
+    ::setenv("FAKELUA_GCC_CACHE", cache_dir.c_str(), 1);
+    struct EnvRestore {
+        const char *prev;
+        std::string saved;
+        std::filesystem::path dir;
+        ~EnvRestore() {
+            if (prev) ::setenv("FAKELUA_GCC_CACHE", saved.c_str(), 1);
+            else ::unsetenv("FAKELUA_GCC_CACHE");
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } guard{prev_cache, saved_cache, cache_dir};
+
+    const char *src = R"(
+        package "gcc_cache_test"
+        function add_cached(a, b)
+            return a + b + 42
+        end
+    )";
+
+    auto run_once = [&]() -> int64_t {
+        FakeluaStateGuard st;
+        CompileString(st.GetState(), src, {});
+        int64_t out = 0;
+        Call(st.GetState(), JIT_GCC, "add_cached", out, int64_t(10), int64_t(20));
+        return out;
+    };
+
+    // 1st compile: miss -> build & publish cache
+    EXPECT_EQ(run_once(), 72);
+    // 2nd compile: hit -> direct image path claimed
+    EXPECT_EQ(run_once(), 72);
+    // 3rd compile: hit -> direct image path already claimed in this process -> copy fallback
+    EXPECT_EQ(run_once(), 72);
+
+    // Corrupt cached image file to exercise cache invalidation + recompile fallback
+    for (auto &ent: std::filesystem::recursive_directory_iterator(cache_dir)) {
+        if (ent.is_regular_file() && ent.path().filename() == "image") {
+            std::ofstream ofs(ent.path(), std::ios::trunc | std::ios::binary);
+            ofs << "corrupt_shared_object_bytes";
+        }
+    }
+    EXPECT_EQ(run_once(), 72);
+}
+#endif

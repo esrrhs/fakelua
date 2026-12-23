@@ -1108,3 +1108,80 @@ TEST(test_io, popen_rejects_invalid_mode_without_spawning) {
     EXPECT_EQ(result, 1);
 }
 #endif
+
+TEST(test_io, file_read_numeric_byte_counts_and_limits) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileString(s, R"LUA(
+package "IoReadNum"
+function test_numeric_reads()
+    local path = os.tmpname()
+    local wf = io.open(path, "wb")
+    wf:write("abcdef")
+    wf:close()
+
+    local rf = io.open(path, "rb")
+    local z1 = rf:read(0)
+    local p1 = rf:read(3)
+    local p2 = rf:read(10)
+    local eof_z = rf:read(0)
+    local eof_n = rf:read(4)
+    local ok_neg = pcall(function() return rf:read(-1) end)
+    local ok_big = pcall(function() return rf:read(100000000) end)
+    rf:close()
+    os.remove(path)
+
+    if z1 ~= "" then return -1 end
+    if p1 ~= "abc" then return -2 end
+    if not ok_neg and ok_big then return -3 end
+    if p2 ~= "def" then return -4 end
+    if eof_z ~= nil then return -5 end
+    if eof_n ~= nil then return -6 end
+    if ok_big then return -7 end
+    return 1
+end
+)LUA",
+                  {});
+    int64_t r = 0;
+    CallAll(s, "IoReadNum.test_numeric_reads", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_io, multi_format_numeric_reads) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"(
+        package "main"
+        function test_multi_num_read()
+            local path = os.tmpname()
+            local w = io.open(path, "wb")
+            w:write("0123456789")
+            w:close()
+
+            local r = io.open(path, "rb")
+            local e0, s1, s2, eof_n = r:read(0, 4, 6, 5)
+            local eof_z = r:read(0)
+            r:close()
+
+            local r2 = io.open(path, "rb")
+            local ok_big = pcall(function() return r2:read(1, 70 * 1024 * 1024) end)
+            r2:close()
+
+            local r3 = io.open(path, "rb")
+            local ok_neg = pcall(function() return r3:read(2, -5) end)
+            r3:close()
+
+            os.remove(path)
+            assert(e0 == "")
+            assert(s1 == "0123")
+            assert(s2 == "456789")
+            assert(eof_n == nil)
+            assert(eof_z == nil)
+            assert(ok_big == false)
+            assert(ok_neg == false)
+            return 1
+        end
+    )", {});
+    int64_t r = 0;
+    Call(state.GetState(), JIT_TCC, "test_multi_num_read", r);
+    EXPECT_EQ(r, 1);
+}

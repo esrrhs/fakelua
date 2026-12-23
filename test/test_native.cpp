@@ -1601,3 +1601,4 @@ TEST(test_native, table_sort_and_xpcall_current_jit_and_cross_backend_closures) 
     Call(s, JIT_GCC, "run_gcc_with_tcc_closures", cross_ok);
     EXPECT_EQ(cross_ok, 1);
 }
+

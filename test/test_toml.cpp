@@ -246,3 +246,29 @@ TEST(test_toml, unsupported_fields_are_skipped_and_nested_depth_is_bounded) {
     CallAll(state.GetState(), "test_toml_contracts", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_toml, decode_multiline_strings_escapes_and_comments) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileString(s, R"LUA(
+package "TomlEdge"
+function test_multiline_and_escapes()
+    local src = "# header comment\n"
+        .. "s1 = \"hello \\\"world\\\"\"\n"
+        .. "s2 = '''line1\nline2'''\n"
+        .. "s3 = \"\"\"multi\n\\\"quoted\\\"\"\"\"\n"
+        .. "s4 = 'literal'\n"
+        .. "arr = [1, 2, 3]\n"
+    local t = toml.decode(src)
+    if t.s1 ~= 'hello "world"' then return -1 end
+    if t.s2 ~= "line1\nline2" then return -2 end
+    if t.s4 ~= "literal" then return -3 end
+    if #t.arr ~= 3 then return -4 end
+    return 1
+end
+)LUA",
+                  {});
+    int64_t r = 0;
+    CallAll(s, "TomlEdge.test_multiline_and_escapes", r);
+    EXPECT_EQ(r, 1);
+}

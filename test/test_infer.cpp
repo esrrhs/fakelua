@@ -4792,3 +4792,54 @@ TEST(infer, test_global_const_field_assign_ok) {
         EXPECT_THROW(Call(s, type, "touch", ret), std::exception);
     });
 }
+
+TEST(infer, goto_label_visibility_and_local_function_const_validation) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+
+    // Missing goto label rejected by semantic analysis / codegen
+    EXPECT_THROW(CompileString(s, R"LUA(
+package "GotoErr1"
+function bad_goto()
+    goto missing_label
+end
+)LUA",
+                               {}),
+                 std::exception);
+
+    // Const reassignment inside local function rejected
+    EXPECT_THROW(CompileString(s, R"LUA(
+package "ConstErrLocalFn"
+function outer()
+    local x <const> = 1
+    local function inner()
+        x = 2
+    end
+    return inner()
+end
+)LUA",
+                               {}),
+                 std::exception);
+
+    // Valid forward and backward goto in interpreter + JIT
+    CompileString(s, R"LUA(
+package "GotoValid"
+function run_goto()
+    local sum = 0
+    local i = 1
+    ::loop::
+    if i > 4 then goto done end
+    sum = sum + i
+    i = i + 1
+    goto loop
+    ::done::
+    return sum
+end
+)LUA",
+                  {});
+    for (auto jt : AllJitTypes()) {
+        int64_t r = 0;
+        Call(s, jt, "GotoValid.run_goto", r);
+        EXPECT_EQ(r, 10);
+    }
+}

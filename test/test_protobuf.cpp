@@ -327,3 +327,24 @@ TEST(test_protobuf, scalar_repeated_compatibility_unknown_map_fields_and_nesting
     CallAll(state.GetState(), "test_protobuf_wire_compatibility", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_protobuf, missing_arguments_are_reported_for_each_entry_point) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_protobuf_missing_arguments()
+            if pcall(function() return protobuf.load() end) then return -1 end
+            if pcall(function() return protobuf.encode("Some.Msg") end) then return -2 end
+            if pcall(function() return protobuf.decode("Some.Msg") end) then return -3 end
+            if pcall(function() return protobuf.fields() end) then return -4 end
+            if protobuf.load("syntax = \"proto3\"; message PbMissingArgs { int32 id = 1; }") ~= "ok" then return -5 end
+            local bin = protobuf.encode("PbMissingArgs", {id = 7})
+            if protobuf.decode("PbMissingArgs", bin).id ~= 7 then return -6 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_protobuf_missing_arguments", result);
+    EXPECT_EQ(result, 1);
+}

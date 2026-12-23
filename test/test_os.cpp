@@ -403,3 +403,22 @@ TEST(test_os, execute_reports_shell_termination_signal) {
     }
 }
 #endif
+
+TEST(test_os, tmpname_returns_unique_usable_paths) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileString(s, R"LUA(
+package "OsTmp"
+function test_tmpname()
+    local a = os.tmpname()
+    local b = os.tmpname()
+    if type(a) ~= "string" or #a == 0 then return -1 end
+    if a == b then return -2 end
+    return 1
+end
+)LUA",
+                  {});
+    int64_t r = 0;
+    CallAll(s, "OsTmp.test_tmpname", r);
+    EXPECT_EQ(r, 1);
+}
