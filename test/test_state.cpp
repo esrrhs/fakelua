@@ -816,12 +816,24 @@ TEST(state, program_args_external_modules_and_frame_reset_preserve) {
     FakeluaStateGuard opt_guard(cfg_opt);
     EXPECT_NE(opt_guard.GetState(), nullptr);
 
-    // Put a corrupt libfakelua_json.so in a temp dir so OpenLibrary fails under strict mode
+    // Put a corrupt json plugin shared library in a temp dir so OpenLibrary fails under strict mode
     const auto bad_dir = std::filesystem::temp_directory_path() / ("fakelua_bad_mod_" + std::to_string(::getpid()));
     std::filesystem::create_directories(bad_dir);
+    struct BadDirCleanup {
+        std::filesystem::path dir;
+        ~BadDirCleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } bad_dir_cleanup{bad_dir};
+#if defined(__APPLE__)
+    const char *json_lib_name = "libfakelua_json.dylib";
+#else
+    const char *json_lib_name = "libfakelua_json.so";
+#endif
     {
-        std::ofstream ofs(bad_dir / "libfakelua_json.so");
-        ofs << "not an ELF binary";
+        std::ofstream ofs(bad_dir / json_lib_name);
+        ofs << "not a shared library";
     }
     StateConfig cfg_strict;
     cfg_strict.external_module_dirs = {bad_dir.string()};

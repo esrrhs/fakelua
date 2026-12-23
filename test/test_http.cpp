@@ -7,7 +7,11 @@
 #include "state/state.h"
 #include "test_jit.h"
 #include "gtest/gtest.h"
+#include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <thread>
 
 using namespace fakelua;
@@ -246,10 +250,104 @@ TEST(test_http, explicit_group_destruction_unregisters_live_wrapper) {
     EXPECT_EQ(state.GetState()->GetNativeObjectManager().DestroyGroup(group), 0u);
 }
 
+namespace {
+
+struct TempSanTlsFiles {
+    std::filesystem::path dir;
+    std::string cert_path;
+    std::string key_path;
+
+    TempSanTlsFiles() {
+        static std::atomic<uint64_t> seq{0};
+        const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
+        dir = std::filesystem::temp_directory_path() /
+              ("fakelua_san_tls_" + std::to_string(id) + "_" + std::to_string(seq.fetch_add(1)));
+        std::filesystem::create_directories(dir);
+        const auto cert_file = dir / "san_cert.pem";
+        const auto key_file = dir / "san_key.pem";
+        // Self-signed test cert with SAN: DNS:localhost, IP:127.0.0.1, IP:::1 (valid 2026-2126)
+        static const char kSanCertPem[] = R"PEM(
+-----BEGIN CERTIFICATE-----
+MIIDOjCCAiKgAwIBAgIUXxMqoRrm/gRrIDIENb3RCXf9HQ8wDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyMzEwNTYwOFoYDzIxMjYx
+MTI5MTA1NjA4WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEB
+AQUAA4IBDwAwggEKAoIBAQCoWFs/LWaJafM5uhz5WDBBUO1PFFpsn1BpjuN6t/98
+2UiJf5+f2GbpCDD/2y88ohHUrOMdO4z00ts8h/H+HW1tCrY/wJNSsPsdc6aghGF/
+8qX9L7GZvqOm4wvu4t+oiOP6XeF7H04Rcqbnp7uEbINcIXPy2avJaLz2P68LaSVU
+74X3ZyV6nsYHVu1ZRTsp6NDxmoOtVDBWDkEQYiylZg5ru9RJmE2O6M246RgDIifO
+/cPOxT5lk0xew1eNitvr2JwkWkrQ5pVHIEZ3MkZHzL+lhhIrgHb4BnwvHityALJI
+WrzwR6tXHIbx42IXD8mWapoNLEol+TKz8qF4JbcuM4uBAgMBAAGjgYEwfzAdBgNV
+HQ4EFgQUiTLCmBma3ifroszsjVVosV45PlYwHwYDVR0jBBgwFoAUiTLCmBma3ifr
+oszsjVVosV45PlYwDwYDVR0TAQH/BAUwAwEB/zAsBgNVHREEJTAjgglsb2NhbGhv
+c3SHBH8AAAGHEAAAAAAAAAAAAAAAAAAAAAEwDQYJKoZIhvcNAQELBQADggEBACRv
+KH0hfciqmy5wslAIzt733VnGSlKcNwrWDWWUoiAW8rrCVoNcCtmI9Jujzn2s1sAq
+lWMO3Bklq0Kqbjw3tGmUJXLVXumoD3tBlgciKmlTNzNTAgJBJc1Zx1yGqkGmq2fa
+x0uLAGfbfMa2YvQhikl2YfIPqsODxA1lK+HOevYcaxDPlhAwfSC16CB3F/DbDugp
+j+BRwaELxogD9Oko6Xt0X94WIwqDnrEbes0zUEeC1zNX4Fyt7aZTy1ABU4uD2jdF
+dNris0TSojUWklkShsMqSMwIiRxipQrYuv2fTUQHNqfxvkNznmiYC6Kd27FRcFQv
+p0Z0mDJ/z+sAXuc/ac8=
+-----END CERTIFICATE-----
+)PEM";
+        static const char kSanKeyPem[] = R"PEM(
+-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCoWFs/LWaJafM5
+uhz5WDBBUO1PFFpsn1BpjuN6t/982UiJf5+f2GbpCDD/2y88ohHUrOMdO4z00ts8
+h/H+HW1tCrY/wJNSsPsdc6aghGF/8qX9L7GZvqOm4wvu4t+oiOP6XeF7H04Rcqbn
+p7uEbINcIXPy2avJaLz2P68LaSVU74X3ZyV6nsYHVu1ZRTsp6NDxmoOtVDBWDkEQ
+YiylZg5ru9RJmE2O6M246RgDIifO/cPOxT5lk0xew1eNitvr2JwkWkrQ5pVHIEZ3
+MkZHzL+lhhIrgHb4BnwvHityALJIWrzwR6tXHIbx42IXD8mWapoNLEol+TKz8qF4
+JbcuM4uBAgMBAAECggEAAJ740TIX7XxWURlyZ2oPnYIQqgjDb6Cj0YvdI3P/zYRY
+q+csXdDUylnFIoB6u2DGq4/qs44nbjTD6cR/nEYcA/m04+XQNU8hUgG99NwgJvJs
+cdNl9pD5NhGi1uH/3LWKj78eaI+cQFy5qGOaQboLvwCBlrz+UPshrU/dU6+y204Y
+V8/cObcJR+6fJQyb+gjRZLnMuTt3s4qXtPJR7SeV/kvZhw6soZ7fIQqBn9SydQ1O
+n6tMvyKDwZq+1Zs1KgChBrJsG9G7A6prT1cSRY5KnxtjNFDjSIW4Qwiilzak65NZ
+pDjcnhZ3/vagoJjMFgD1K198GOzbcICCxEO0GpRo9QKBgQDpyQlXXTzTnHIw10k4
+SmYZFkPvhVYFGl8u6Bb7RUhbFo/EK+0URQzBpzHc9peS9x/tYOg65JYnEBAO5HwI
+b3F7ZMieSMPqo5Qz4c2zcgxr2Tnt7pHCYVDtc7QvOIh0JszJXPPFZcnRDRq0uC1D
+HunsBb2gL2ePQg3Ao2gDMS/KdQKBgQC4V3M1jAetFxM/os62vdeCmTbdMIbX1Otu
+xgxR9wCwBBBzwVOpOXFb2Os1Za6LlBQv72aAQ47ds9PpP2IyTcN9lx50aqe9i4bN
+vgXxvZfmTgI3FWOdH09VR9VWIWUKRlTNpERy1fbCJLgq4gJdYPQvqhTzIC49q6jD
+aySPa2UjXQKBgGdlY31BHlrU0WgqfxanSPqFb2xqwz2kiT5cpXViEfs/QjxX1RXm
+6Bpp0NLSOP1l0LgS6QLLAGGsZ/2+LeEpML6LN3NR6VxIFo7PqkNYCIhWXZmOruaS
+VdF/H8zWqvr8Agx40NOYDicoLYyJ/HK4JGsfqttCvAGPDDgLzT/ELEfVAoGALUzI
+Mgt0Q3PdNhEjLUMft6dBFT/8kwNuy6z9kBLb52VISbnjfj1wfvqial/Pcdt0zobN
+MI3piM/NLo916Ri1BqLhSAiBqhGkkeC1gz9tGZpn7vNhpFXyX+mkImNYehrochSB
+AZtU5Uayv08E97+AoknwlgJ9eog5k7Q7qsbgdr0CgYB+tfMKKd/qTjX5NcPDK0au
+xgi5ZLBGKdNhXIM4TJpuuMETF/Srr+y6HhoDmPkGUMe7fMquBIY/frh2apDSBpYe
+NIapawIWFe0HUuJWcGGWsaX5Ie2gfIRYIryhUbKGShT5EyQVaf27mp0ClRJQh8w8
+1PAARfZovbqCbYXv4VFZ/g==
+-----END PRIVATE KEY-----
+)PEM";
+        {
+            std::ofstream ofs(cert_file, std::ios::binary);
+            ofs << (kSanCertPem + 1);
+        }
+        {
+            std::ofstream ofs(key_file, std::ios::binary);
+            ofs << (kSanKeyPem + 1);
+        }
+        cert_path = cert_file.generic_string();
+        key_path = key_file.generic_string();
+    }
+
+    ~TempSanTlsFiles() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
+} // namespace
+
 TEST(test_http, https_requests_verify_ip_hostname_and_ipv6_peers) {
+    TempSanTlsFiles tls;
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
+    const std::string lua_code =
+        std::string(R"LUA(
         package "main"
+        local CERT_PATH = ")LUA") + tls.cert_path +
+        std::string(R"LUA("
+        local KEY_PATH = ")LUA") + tls.key_path +
+        std::string(R"LUA("
         local results = {}
         function on_verified_client(req, err, resp)
             req.done = true
@@ -257,13 +355,12 @@ TEST(test_http, https_requests_verify_ip_hostname_and_ipv6_peers) {
             if resp ~= nil then req.status = resp.status; req.body = resp.body end
         end
         local function fetch(srv_ip, url, opts)
-            local cfg = {ip = srv_ip, port = 0, tls = true, cert = "./tls/san_cert.pem", key = "./tls/san_key.pem"}
+            local cfg = {ip = srv_ip, port = 0, tls = true, cert = CERT_PATH, key = KEY_PATH}
             local srv = http.server(cfg)
             srv:dispatch("on_server")
             local port = srv.port
             if port == nil or port == 0 then port = srv:get_port() end
             if port == nil or port == 0 then srv:close(); return nil, "no port" end
-            print("PORT", srv_ip, tostring(port), url .. tostring(port) .. "/ping")
             opts.url = url .. tostring(port) .. "/ping"
             opts.timeout_ms = 3000
             local req = http.request(opts, "on_verified_client")
@@ -280,14 +377,13 @@ TEST(test_http, https_requests_verify_ip_hostname_and_ipv6_peers) {
             return {status = 200, body = "hello:" .. tostring(req.path)}
         end
         function test_https_verified_peers()
-            local ip_req = fetch("127.0.0.1", "https://127.0.0.1:", {tls_verify = true, tls_ca = "./tls/san_cert.pem"})
-            print("IPREQ", ip_req ~= nil and tostring(ip_req.done), ip_req ~= nil and tostring(ip_req.err), ip_req ~= nil and tostring(ip_req.status), ip_req ~= nil and tostring(ip_req.body))
+            local ip_req = fetch("127.0.0.1", "https://127.0.0.1:", {tls_verify = true, tls_ca = CERT_PATH})
             local ip_ok = ip_req ~= nil and ip_req.done and ip_req.err == nil and ip_req.status == 200 and ip_req.body == "hello:/ping"
-            local name_req = fetch("127.0.0.1", "https://localhost:", {tls_verify = true, tls_ca = "./tls/san_cert.pem"})
+            local name_req = fetch("127.0.0.1", "https://localhost:", {tls_verify = true, tls_ca = CERT_PATH})
             local name_done = name_req ~= nil and name_req.done
             local default_req = fetch("127.0.0.1", "https://127.0.0.1:", {tls_verify = true})
             local default_done = default_req ~= nil and default_req.done
-            local v6_started, v6_req = pcall(fetch, "::1", "https://[::1]:", {tls_verify = true, tls_ca = "./tls/san_cert.pem"})
+            local v6_started, v6_req = pcall(fetch, "::1", "https://[::1]:", {tls_verify = true, tls_ca = CERT_PATH})
             if not v6_started then v6_req = nil end
             local v6_done = v6_req == nil or v6_req.done
             if not ip_ok then return -1 end
@@ -296,17 +392,21 @@ TEST(test_http, https_requests_verify_ip_hostname_and_ipv6_peers) {
             if not v6_done then return -4 end
             return 1
         end
-    )LUA",
-                  {});
+    )LUA");
+    CompileString(state.GetState(), lua_code, {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_https_verified_peers", result);
     EXPECT_EQ(result, 1);
 }
 
 TEST(test_http, request_rejects_non_table_config_and_bracketed_ipv6_url_host) {
+    TempSanTlsFiles tls;
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
+    const std::string lua_code =
+        std::string(R"LUA(
         package "main"
+        local CERT_PATH = ")LUA") + tls.cert_path +
+        std::string(R"LUA("
         function on_ipv6_client(req, err, resp)
             req.done = true
             req.err = err
@@ -315,7 +415,7 @@ TEST(test_http, request_rejects_non_table_config_and_bracketed_ipv6_url_host) {
             if pcall(function() return http.request("http://127.0.0.1/", "cb") end) then return -1 end
             if pcall(function() return http.request(42) end) then return -2 end
             local ok, req = pcall(function()
-                return http.request({url = "https://[::1]:9/ping", tls_verify = true, tls_ca = "./tls/san_cert.pem", timeout_ms = 500}, "on_ipv6_client")
+                return http.request({url = "https://[::1]:9/ping", tls_verify = true, tls_ca = CERT_PATH, timeout_ms = 500}, "on_ipv6_client")
             end)
             if ok and req ~= nil then
                 for i = 1, 600 do
@@ -336,8 +436,8 @@ TEST(test_http, request_rejects_non_table_config_and_bracketed_ipv6_url_host) {
             end
             return 1
         end
-    )LUA",
-                  {});
+    )LUA");
+    CompileString(state.GetState(), lua_code, {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_http_request_config_and_ipv6_host", result);
     EXPECT_EQ(result, 1);
