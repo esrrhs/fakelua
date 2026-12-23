@@ -465,3 +465,25 @@ TEST(test_compress, lz4_unknown_size_growth_checksum_failure_and_declared_limit)
     ASSERT_FALSE(LZ4F_isError(header_size));
     EXPECT_THROW(compress::Lz4Decompress(header.data(), header_size), std::exception);
 }
+
+TEST(test_compress, non_numeric_level_arguments_fall_back_to_default_levels) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_compress_level_defaults()
+
+            local data = "compress level default payload"
+            if compress.zstd_decompress(compress.zstd_compress(data, "fast")) ~= data then return -1 end
+            if compress.gzip_decompress(compress.gzip_compress(data, true)) ~= data then return -2 end
+            if compress.zlib_decompress(compress.zlib_compress(data, {})) ~= data then return -3 end
+            if compress.lz4_decompress(compress.lz4_compress(data)) ~= data then return -4 end
+            if compress.zstd_decompress(compress.zstd_compress(data, 1e300)) ~= data then return -5 end
+
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_compress_level_defaults", result);
+    EXPECT_EQ(result, 1);
+}

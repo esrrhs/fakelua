@@ -1,4 +1,5 @@
 #include "fakelua.h"
+#include "test_jit.h"
 #include "gtest/gtest.h"
 
 using namespace fakelua;
@@ -226,4 +227,23 @@ TEST(test_yaml, quoted_multiline_scalars_and_sparse_sequence_encoding) {
         Call(state.GetState(), backend, "test_yaml_multiline_and_sparse", result);
         EXPECT_EQ(result, 1) << JitTypeName(backend);
     }
+}
+
+TEST(test_yaml, deep_block_sequence_indentation_is_rejected) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_yaml_deep_block_and_nodes()
+            local dashes = ""
+            for i = 0, 140 do dashes = dashes .. string.rep("  ", i) .. "-\n" end
+            local ok, err = pcall(function() return yaml.decode(dashes) end)
+            if ok or string.find(tostring(err), "nesting too deep", 1, true) == nil then return -1 end
+            if yaml.decode("~") ~= nil then return -4 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_yaml_deep_block_and_nodes", result);
+    EXPECT_EQ(result, 1);
 }

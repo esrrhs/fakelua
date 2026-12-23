@@ -4745,3 +4745,89 @@ TEST(jit, gcc_cache_hit_direct_copy_and_corrupt_invalidation) {
     EXPECT_EQ(run_once(), 72);
 }
 #endif
+
+// RestoreForLoad / TryClaimPublishedImage: direct cached-image claim on the first
+// load of a published image, byte-copy fallback once the path is already claimed,
+// and cache misses for keys that were never published.
+TEST(jitter, gcc_cache_restore_for_load_direct_claim_then_copy_fallback) {
+    CacheArtifactFixture f;
+    auto cfg = f.dir.Config().gcc_config;
+    cfg.cache_max_entries = 4;
+
+    {
+        GccCache missing(cfg, f.compiler, "never published key", false);
+        std::string load_path = "stale";
+        bool is_direct = true;
+        EXPECT_FALSE(missing.RestoreForLoad(f.restored, load_path, is_direct));
+        EXPECT_TRUE(load_path.empty());
+        EXPECT_FALSE(is_direct);
+        EXPECT_TRUE(missing.TryClaimPublishedImage().empty());
+    }
+
+    {
+        GccCache publisher(cfg, f.compiler, "direct claim key", false);
+        publisher.Publish(f.binary, f.deps, f.source);
+        const std::string claimed = publisher.TryClaimPublishedImage();
+        EXPECT_FALSE(claimed.empty());
+        EXPECT_EQ(std::filesystem::path(claimed).filename(), "image");
+        // The published image path can be claimed only once per process.
+        EXPECT_TRUE(publisher.TryClaimPublishedImage().empty());
+    }
+
+    const std::string first_dest = (f.dir.path / "load-first.so").string();
+    const std::string second_dest = (f.dir.path / "load-second.so").string();
+    {
+        GccCache loader(cfg, f.compiler, "direct claim key", false);
+        std::string load_path;
+        bool is_direct = false;
+        ASSERT_TRUE(loader.RestoreForLoad(first_dest, load_path, is_direct));
+        // Already claimed by TryClaimPublishedImage above: falls back to a copy.
+        EXPECT_FALSE(is_direct);
+        EXPECT_EQ(load_path, first_dest);
+        EXPECT_TRUE(std::filesystem::exists(first_dest));
+    }
+
+    f.Publish("fresh claim key", 4);
+    {
+        GccCache loader(cfg, f.compiler, "fresh claim key", false);
+        std::string load_path;
+        bool is_direct = false;
+        bool ensured = false;
+        ASSERT_TRUE(loader.RestoreForLoad(first_dest, load_path, is_direct, [&]() { ensured = true; }));
+        EXPECT_TRUE(is_direct);
+        EXPECT_EQ(std::filesystem::path(load_path).filename(), "image");
+    }
+    {
+        std::string load_path;
+        bool is_direct = false;
+        bool ensured = false;
+        GccCache again(cfg, f.compiler, "fresh claim key", false);
+        ASSERT_TRUE(again.RestoreForLoad(second_dest, load_path, is_direct, [&]() { ensured = true; }));
+        EXPECT_FALSE(is_direct);
+        EXPECT_TRUE(ensured);
+        EXPECT_EQ(load_path, second_dest);
+        EXPECT_TRUE(std::filesystem::exists(second_dest));
+    }
+}
+
+// With an empty cache_directory the cache lives under <tmp>/fakelua/cache[/uid-N].
+TEST(jitter, gcc_cache_empty_directory_uses_default_temp_root) {
+    CacheArtifactFixture f;
+    CacheTestEnvironment env;
+    for (auto name: {"TMPDIR", "TMP", "TEMP"}) env.Set(name, f.dir.path.string());
+    auto cfg = f.dir.Config().gcc_config;
+    cfg.cache_directory.clear();
+    cfg.cache_max_entries = 4;
+    {
+        GccCache cache(cfg, f.compiler, "default root key", false);
+        cache.Publish(f.binary, f.deps, f.source);
+    }
+    GccCache reader(cfg, f.compiler, "default root key", false);
+    EXPECT_TRUE(reader.Restore(f.restored));
+    EXPECT_TRUE(std::filesystem::exists(f.restored));
+    auto root = f.dir.path / "fakelua" / "cache";
+#if !defined(_WIN32)
+    root /= "uid-" + std::to_string(getuid());
+#endif
+    EXPECT_TRUE(std::filesystem::is_directory(root));
+}

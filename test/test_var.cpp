@@ -551,3 +551,20 @@ TEST(var, cvar_to_integer_catch_paths) {
     bad_exp.SetTempString(s, "1.2e");
     EXPECT_EQ(inter::CVarToInteger(reinterpret_cast<const CVar &>(bad_exp), 8), 8);
 }
+
+TEST(test_var, native_obj_conversion_rejects_cyclic_tables_and_maps_null_table_to_nil) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CVar tbl = table::TableHelper::CreateTable(s);
+    CVar inner = table::TableHelper::CreateTable(s);
+    table::TableHelper::SetTable(s, tbl, inter::NativeToFakeluaCstr(s, "child"), inner);
+    table::TableHelper::SetTable(s, inner, inter::NativeToFakeluaCstr(s, "parent"), tbl);
+    EXPECT_THROW(delete inter::FakeluaToNativeObj(s, tbl), std::exception);
+    CVar null_table{};
+    null_table.type_ = static_cast<int>(VarType::Table);
+    null_table.data_.t = nullptr;
+    VarInterface *vi = inter::FakeluaToNativeObj(s, null_table);
+    ASSERT_NE(vi, nullptr);
+    EXPECT_EQ(vi->ViGetType(), VarInterface::Type::NIL);
+    delete vi;
+}

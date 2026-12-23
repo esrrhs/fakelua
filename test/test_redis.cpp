@@ -235,3 +235,81 @@ end
     Call(s, JIT_INTERP, "RedisEdge.run_edge_cases", r);
     EXPECT_EQ(r, 3);
 }
+
+#include "net/net_event.h"
+
+TEST(test_redis, connect_to_silent_peer_times_out) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    net::NetConfig peer_config;
+    peer_config.ip = "127.0.0.1";
+    peer_config.port = 19991;
+    peer_config.framer = net::FramerType::RawStream;
+    net::TcpServer peer(peer_config, s);
+    peer.Start();
+    ASSERT_TRUE(peer.Running());
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "RedisTimeout"
+function on_timeout(conn, err, success)
+    local st = get_global_obj("redis_timeout_st")
+    st.err = tostring(err)
+    if conn ~= nil then pcall(function() conn:close() end) end
+    st.done = true
+end
+function run_timeout()
+    local st = new_global_obj("redis_timeout_st", "state")
+    st.done = false
+    redis.connect({host = "127.0.0.1", port = 19991, timeout_ms = 50}, "RedisTimeout.on_timeout")
+    for i = 1, 3000 do
+        runtime.tick()
+        if st.done then break end
+        os.sleep(1)
+    end
+    print("REDIS TIMEOUT", st.done, st.err)
+    if not st.done then return -1 end
+    if not string.find(st.err, "timeout", 1, true) then return -2 end
+    return 1
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "RedisTimeout.run_timeout", r);
+    peer.Stop();
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_redis, connect_to_unresolvable_hostname_reports_connect_failure) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "RedisBadHost"
+function on_connect(conn, err, success)
+    local st = get_global_obj("redis_bad_host_st")
+    st.err = tostring(err)
+    st.done = true
+end
+function run_bad_host()
+    local st = new_global_obj("redis_bad_host_st", "state")
+    st.done = false
+    redis.connect({host = "256.256.256.256", port = 6379, timeout_ms = 500}, "RedisBadHost.on_connect")
+    for i = 1, 2000 do
+        runtime.tick()
+        if st.done then break end
+        os.sleep(1)
+    end
+    if not st.done then return -1 end
+    if not string.find(st.err, "connect failed", 1, true) then return -2 end
+    return 1
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "RedisBadHost.run_bad_host", r);
+    EXPECT_EQ(r, 1);
+}

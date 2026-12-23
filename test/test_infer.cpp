@@ -1,6 +1,7 @@
 #include "compile/compiler.h"
 #include "fakelua.h"
 #include "var/var.h"
+#include "test_jit.h"
 #include "var/var_string.h"
 #include "gtest/gtest.h"
 
@@ -4842,4 +4843,46 @@ end
         Call(s, jt, "GotoValid.run_goto", r);
         EXPECT_EQ(r, 10);
     }
+}
+
+TEST(infer, c_identifier_collisions_between_reserved_word_aliases_and_user_names) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileString(s, R"LUA(
+package "main"
+function reserved_locals()
+    local int = 1
+    local flua_id_int = 2
+    local int2 = 3
+    return int + flua_id_int + int2
+end
+local double = 4
+local flua_id_double = 5
+function reserved_file_level()
+    return double + flua_id_double
+end
+)LUA",
+                  {});
+    for (auto jit_type: AllJitTypes()) {
+        int64_t r = 0;
+        Call(s, jit_type, "reserved_locals", r);
+        EXPECT_EQ(r, 6);
+        Call(s, jit_type, "reserved_file_level", r);
+        EXPECT_EQ(r, 9);
+    }
+}
+
+TEST(infer, last_generated_c_code_contains_translated_function_after_compile) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.aot_mode = true;
+    CompileString(s, "package \"GenCProbe\"\nfunction add_two(a, b) return a + b end\n", config);
+    const std::string code = GetLastGeneratedCCode(s);
+    EXPECT_FALSE(code.empty());
+    EXPECT_NE(code.find("add_two"), std::string::npos);
+    CompileConfig record;
+    record.record_c_code = true;
+    CompileString(s, "package \"GenCProbe2\"\nfunction sub_two(a, b) return a - b end\n", record);
+    EXPECT_NE(GetLastRecordedCCode(s).find("sub_two"), std::string::npos);
 }

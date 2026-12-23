@@ -176,3 +176,88 @@ TEST(test_timer, delete_expired_timer_still_waiting_in_ready_queue) {
     Call(state.GetState(), JIT_INTERP, "test_delete_ready_timer", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_timer, callbacks_with_fewer_or_more_parameters_than_delivered_arguments) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "TimerArity"
+function no_params()
+    local st = get_global_obj("timer_arity_st")
+    st.none = st.none + 1
+end
+function one_param(id)
+    local st = get_global_obj("timer_arity_st")
+    st.one = st.one + 1
+end
+function four_params(id, a, b, c)
+    local st = get_global_obj("timer_arity_st")
+    if b == nil and c == nil then st.four = st.four + 1 end
+end
+function run_arity()
+    local st = new_global_obj("timer_arity_st", "state")
+    st.none = 0
+    st.one = 0
+    st.four = 0
+    timer.set(1, "TimerArity.no_params")
+    timer.set(1, "TimerArity.one_param")
+    timer.set(1, "TimerArity.four_params")
+    for i = 1, 500 do
+        runtime.tick()
+        if st.none > 0 and st.one > 0 and st.four > 0 then break end
+        os.sleep(1)
+    end
+    print("TIMER ARITY", st.none, st.one, st.four)
+    return st.none + st.one + st.four
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "TimerArity.run_arity", r);
+    EXPECT_EQ(r, 3);
+}
+
+TEST(test_timer, vararg_callbacks_receive_delivered_arguments_packed_as_multi) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "TimerVararg"
+function all_varargs(...)
+    local st = get_global_obj("timer_vararg_st")
+    st.a = select("#", ...)
+    st.done = st.done + 1
+end
+function fixed_then_varargs(id, ...)
+    local st = get_global_obj("timer_vararg_st")
+    st.b = select("#", ...)
+    st.done = st.done + 1
+end
+function run_vararg()
+    local st = new_global_obj("timer_vararg_st", "state")
+    st.done = 0
+    st.a = -1
+    st.b = -1
+    timer.set(1, "TimerVararg.all_varargs")
+    timer.set(1, "TimerVararg.fixed_then_varargs")
+    for i = 1, 500 do
+        runtime.tick()
+        if st.done >= 2 then break end
+        os.sleep(1)
+    end
+    print("TIMER VARARG", st.done, st.a, st.b)
+    if st.done ~= 2 then return -1 end
+    if st.a ~= 2 or st.b ~= 1 then return -2 end
+    return 1
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "TimerVararg.run_vararg", r);
+    EXPECT_EQ(r, 1);
+}

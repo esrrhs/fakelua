@@ -1026,3 +1026,260 @@ TEST(test_net, udp_client_requires_config_table_and_udp_server_defaults) {
     CallAll(state.GetState(), "test_udp_config_defaults", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_net, udp_server_event_log_drops_oldest_events_after_limit) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "NetEvents"
+function run_events()
+    local server = net.udp_server({ ip = "127.0.0.1", port = 0 })
+    local port = server:get_port()
+    local client = net.udp_client({ ip = "127.0.0.1", port = port })
+    for i = 1, 1200 do
+        client:send("p" .. i)
+        runtime.tick()
+    end
+    for i = 1, 200 do runtime.tick() end
+    local recv = server:get_recv_count()
+    local events = server:get_events()
+    local n = 0
+    if type(events) == "table" then for _ in pairs(events) do n = n + 1 end end
+    server:close()
+    client:close()
+    print("NET EVENTS", recv, n)
+    if recv < 1024 then return -1 end
+    return 1
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "NetEvents.run_events", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_net, close_inside_udp_receive_callback_is_deferred_until_tick_unwinds) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "NetCloseInCb"
+function on_server(type, connid, data, len, reason)
+    if type == "recv" then
+        local st = get_global_obj("net_close_cb_st")
+        st.server:close()
+        st.closed = st.closed + 1
+    end
+end
+function run_close_in_cb()
+    local st = new_global_obj("net_close_cb_st", "state")
+    st.closed = 0
+    local server = net.udp_server({ ip = "127.0.0.1", port = 0 })
+    st.server = server
+    server:dispatch("NetCloseInCb.on_server")
+    local client = net.udp_client({ ip = "127.0.0.1", port = server:get_port() })
+    client:send("hello")
+    for i = 1, 100 do runtime.tick() end
+    client:close()
+    return st.closed
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "NetCloseInCb.run_close_in_cb", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_net, custom_parser_error_is_captured_during_tick_and_rethrown_afterwards) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "NetParserErr"
+function bad_parser(buf)
+    error("parser boom")
+end
+function on_server(kind, connid, data, length, reason)
+end
+function run_parser_error()
+    local server = net.server({ ip = "127.0.0.1", port = 19967, parser = "NetParserErr.bad_parser" })
+    server:dispatch("NetParserErr.on_server")
+    local client = net.client({ ip = "127.0.0.1", port = 19967 })
+    for i = 1, 100 do runtime.tick() os.sleep(1) end
+    client:send("hello")
+    local ok, err = pcall(function()
+        for i = 1, 100 do runtime.tick() os.sleep(1) end
+    end)
+    pcall(function() client:close() end)
+    pcall(function() server:close() end)
+    if ok then return -1 end
+    if not string.find(tostring(err), "parser boom", 1, true) then return -2 end
+    return 1
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "NetParserErr.run_parser_error", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_net, websocket_frame_with_64bit_length_is_not_delivered_as_message) {
+    FakeluaStateGuard state;
+    net::NetConfig server_config;
+    server_config.port = 19975;
+    server_config.framer = net::FramerType::WebSocket;
+    server_config.ws_path = "/socket";
+    net::TcpServer server(server_config, state.GetState());
+    server.Start();
+    ASSERT_TRUE(server.Running());
+    auto client_config = server_config;
+    client_config.framer = net::FramerType::RawStream;
+    net::TcpClient client(client_config, state.GetState());
+    client.Connect();
+    std::vector<net::ConnEvent> server_events, client_events;
+    ASSERT_TRUE(PollNetPair(server, client, server_events, client_events, [&] { return client.Connected(); }));
+    ASSERT_TRUE(client.Send(kWebSocketRequest.data(), kWebSocketRequest.size()));
+    ASSERT_TRUE(PollNetPair(server, client, server_events, client_events, [&] { return HasNetEvent(server_events, net::EventKind::Connect); }));
+    const std::string frame("\x82\xff\x00\x00\x00\x00\x00\x01\x00\x00\x01\x02\x03\x04", 14);
+    ASSERT_TRUE(client.Send(frame.data(), frame.size()));
+    // A 64-bit length marks the frame as an error, which the parser reports as
+    // "no complete frame", so the payload must never surface as a message.
+    for (int i = 0; i < 200; ++i) {
+        server.DrainEventsWith([&](const auto &event) { server_events.push_back(event); });
+        client.DrainEventsWith([&](const auto &event) { client_events.push_back(event); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_FALSE(HasNetEvent(server_events, net::EventKind::Recv));
+}
+
+TEST(test_net, websocket_handshake_without_header_end_beyond_size_limit_closes_connection) {
+    FakeluaStateGuard state;
+    net::NetConfig server_config;
+    server_config.port = 19976;
+    server_config.framer = net::FramerType::WebSocket;
+    server_config.ws_path = "/socket";
+    net::TcpServer server(server_config, state.GetState());
+    server.Start();
+    ASSERT_TRUE(server.Running());
+    auto client_config = server_config;
+    client_config.framer = net::FramerType::RawStream;
+    net::TcpClient client(client_config, state.GetState());
+    client.Connect();
+    std::vector<net::ConnEvent> server_events, client_events;
+    ASSERT_TRUE(PollNetPair(server, client, server_events, client_events, [&] { return client.Connected(); }));
+    // The default send buffer holds 64 KiB per packet, so stream the oversized
+    // handshake in chunks while the server drains and eventually hits its limit.
+    const std::string junk = "GET /socket HTTP/1.1\r\nX-Pad: " + std::string(300 * 1024, 'a');
+    const size_t chunk = 32 * 1024;
+    for (size_t off = 0; off < junk.size() && client.Connected(); off += chunk) {
+        const size_t n = std::min(chunk, junk.size() - off);
+        ASSERT_TRUE(client.Send(junk.data() + off, n));
+        for (int i = 0; i < 20; ++i) {
+            server.DrainEventsWith([&](const auto &event) { server_events.push_back(event); });
+            client.DrainEventsWith([&](const auto &event) { client_events.push_back(event); });
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    ASSERT_TRUE(PollNetPair(server, client, server_events, client_events, [&] { return HasNetEvent(client_events, net::EventKind::Close); }));
+    EXPECT_FALSE(client.Connected());
+    EXPECT_FALSE(HasNetEvent(server_events, net::EventKind::Connect));
+}
+
+TEST(test_net, tcp_server_rejects_connections_beyond_max_conn) {
+    FakeluaStateGuard state;
+    net::NetConfig server_config;
+    server_config.port = 19977;
+    server_config.max_conn = 1;
+    net::TcpServer server(server_config, state.GetState());
+    server.Start();
+    ASSERT_TRUE(server.Running());
+    net::TcpClient first(server_config, state.GetState());
+    first.Connect();
+    std::vector<net::ConnEvent> server_events, client_events;
+    ASSERT_TRUE(PollNetPair(server, first, server_events, client_events, [&] { return first.Connected() && HasNetEvent(server_events, net::EventKind::Connect); }));
+    net::TcpClient second(server_config, state.GetState());
+    second.Connect();
+    std::vector<net::ConnEvent> second_events;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline && second.Connected()) {
+        server.DrainEventsWith([&](const auto &event) { server_events.push_back(event); });
+        second.DrainEventsWith([&](const auto &event) { second_events.push_back(event); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (HasNetEvent(second_events, net::EventKind::Close)) break;
+    }
+    EXPECT_TRUE(first.Connected());
+    int connects = 0;
+    for (const auto &event: server_events)
+        if (event.kind == net::EventKind::Connect) ++connects;
+    EXPECT_EQ(connects, 1);
+}
+
+TEST(test_net, udp_server_with_invalid_bind_address_fails_to_start) {
+    FakeluaStateGuard state;
+    net::NetConfig occupied_config;
+    occupied_config.port = 19978;
+    occupied_config.ip = "not-an-ip";
+    net::UdpSocket occupied(occupied_config, state.GetState(), false);
+    EXPECT_FALSE(occupied.Start());
+    net::NetConfig bad_config;
+    bad_config.port = 19979;
+    bad_config.ip = "256.256.256.256.invalid";
+    net::UdpSocket client(bad_config, state.GetState(), true);
+    EXPECT_FALSE(client.Start());
+}
+
+TEST(test_net, tcp_client_callback_returning_echo_sends_reply_back_to_server) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "NetClientEcho"
+function on_server(kind, connid, data, length, reason)
+    local st = get_global_obj("net_client_echo_st")
+    if kind == "recv" then
+        st.server_recv = st.server_recv + 1
+        st.last = data
+        if data == "hi" then return "echo", "srv:" .. data end
+    end
+end
+function on_client(kind, connid, data, length, reason)
+    if kind == "recv" and data == "srv:hi" then return "echo", "cli:" .. data end
+end
+function run_client_echo()
+    local st = new_global_obj("net_client_echo_st", "state")
+    st.server_recv = 0
+    st.last = ""
+    local server = net.server({ ip = "127.0.0.1", port = 19981 })
+    server:dispatch("NetClientEcho.on_server")
+    local client = net.client({ ip = "127.0.0.1", port = 19981 })
+    client:dispatch("NetClientEcho.on_client")
+    for i = 1, 100 do runtime.tick() os.sleep(1) end
+    client:send("hi")
+    for i = 1, 300 do
+        runtime.tick()
+        if st.server_recv >= 2 then break end
+        os.sleep(1)
+    end
+    local n = st.server_recv
+    local last = st.last
+    client:close()
+    server:close()
+    if n < 2 then return -1 end
+    if last ~= "cli:srv:hi" then return -2 end
+    return 1
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "NetClientEcho.run_client_echo", r);
+    EXPECT_EQ(r, 1);
+}

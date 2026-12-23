@@ -272,3 +272,23 @@ end
     CallAll(s, "TomlEdge.test_multiline_and_escapes", r);
     EXPECT_EQ(r, 1);
 }
+
+TEST(test_toml, deeply_nested_arrays_and_inline_tables_are_rejected_on_decode) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_toml_decode_nesting()
+            local arr = "a = " .. string.rep("[", 70) .. string.rep("]", 70)
+            local ok, err = pcall(function() return toml.decode(arr) end)
+            if ok or string.find(tostring(err), "nesting too deep", 1, true) == nil then return -1 end
+            local tbl = "a = " .. string.rep("{k = ", 70) .. "1" .. string.rep("}", 70)
+            ok, err = pcall(function() return toml.decode(tbl) end)
+            if ok or string.find(tostring(err), "nesting too deep", 1, true) == nil then return -2 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_toml_decode_nesting", result);
+    EXPECT_EQ(result, 1);
+}

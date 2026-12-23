@@ -787,3 +787,23 @@ TEST(test_json, object_keys_of_integer_float_and_boolean_types_encode_as_text) {
     CallAll(state.GetState(), "test_json_scalar_object_keys", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_json, encode_rejects_table_used_as_object_key) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_json_table_key()
+            local t = {}
+            t[{}] = 1
+            t.name = "x"
+            local ok, err = pcall(function() return json.encode(t) end)
+            if ok then return -1 end
+            if not string.find(tostring(err), "unsupported object key type", 1, true) then return -2 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_json_table_key", result);
+    EXPECT_EQ(result, 1);
+}

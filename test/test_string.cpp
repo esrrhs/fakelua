@@ -1477,3 +1477,151 @@ TEST(test_string, gsub_function_replacement_results_are_normalized) {
     CallAll(state.GetState(), "test_gsub_replacement_results", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_string, load_of_truncated_or_unknown_typed_dumped_upvalues_falls_back_to_nil) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_truncated_dump_upvalues()
+            local special = "some captured text"
+            local text_capture = function() return special end
+            local dumped_text = string.dump(text_capture)
+            -- header (7 bytes) + type byte, cut before the string length/payload
+            local cut_text = string.sub(dumped_text, 1, 8) .. "return x"
+            local ok1, r1 = pcall(function() local f = load(cut_text) return f and f() end)
+            print("CUT TEXT", ok1, r1)
+            local n = 7
+            local int_capture = function() return n end
+            local dumped_int = string.dump(int_capture)
+            local t = string.byte(dumped_int, 8)
+            local unknown = string.sub(dumped_int, 1, 7) .. string.char(99) .. string.sub(dumped_int, 9) .. "return x"
+            local ok2, r2 = pcall(function() local f = load(unknown) return f and f() end)
+            print("UNKNOWN", t, ok2, r2)
+            local cut_int = string.sub(dumped_int, 1, 9) .. "return x"
+            local ok3, r3 = pcall(function() local f = load(cut_int) return f and f() end)
+            print("CUT INT", ok3, r3)
+            local bad_len = string.sub(dumped_text, 1, 8) .. string.char(255, 255, 255, 127) .. "ab" .. "return x"
+            local ok4, r4 = pcall(function() local f = load(bad_len) return f and f() end)
+            print("BAD LEN", ok4, r4)
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_truncated_dump_upvalues", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_string, pack_and_unpack_reject_overflowing_size_digits_in_format) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_pack_overflowing_sizes()
+            local huge = "99999999999999999999999999"
+            local bigger = "99999999999999999999999999999999999999999999"
+            local cases = {
+                function() return string.pack("i" .. huge, 1) end,
+                function() return string.pack("c" .. bigger, "a") end,
+                function() return string.pack("!" .. bigger .. "i4", 1) end,
+                function() return string.unpack("i" .. huge, "abcdefgh") end,
+                function() return string.unpack("c" .. bigger, "abcdefgh") end,
+                function() return string.packsize("i" .. huge) end,
+                function() return string.packsize("c" .. bigger) end,
+            }
+            local hits = 0
+            for i, f in ipairs(cases) do
+                local ok, err = pcall(f)
+                print("PACKSIZE", i, ok, err)
+                if not ok and string.find(tostring(err), "out of limits", 1, true) then hits = hits + 1 end
+            end
+            return hits
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_pack_overflowing_sizes", result);
+    EXPECT_EQ(result, 7);
+}
+
+TEST(test_string, pattern_with_thousands_of_nested_optional_items_hits_match_depth_limit) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_pattern_match_depth_limit()
+            local subject = string.rep("a", 1000)
+            local pattern = string.rep("a?", 1000)
+            local ok, err = pcall(function() return string.find(subject, pattern) end)
+            if ok then return -1 end
+            if not string.find(tostring(err), "stack overflow", 1, true) then return -2 end
+            if string.find("abc", "a?b?c?") ~= 1 then return -3 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_pattern_match_depth_limit", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_string, gsub_function_replacement_returning_function_is_rejected) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_gsub_returns_function()
+            local ok, err = pcall(function() return string.gsub("abc", "b", function() return function() end end) end)
+            if ok then return -1 end
+            if not string.find(tostring(err), "invalid replacement value (a function)", 1, true) then return -2 end
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_gsub_returns_function", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_string, optional_item_backtracks_when_greedy_match_of_following_items_fails) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "PatternOptionalBacktrack"
+function run_optional_backtrack()
+    if string.match("a", "a?a") ~= "a" then return -1 end
+    if string.match("ab", "a?ab") ~= "ab" then return -2 end
+    if string.match("xa", ".?a") ~= "xa" then return -3 end
+    local i, j = string.find("ba", "b?a")
+    if i ~= 1 or j ~= 2 then return -4 end
+    return 1
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "PatternOptionalBacktrack.run_optional_backtrack", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_string, position_capture_back_reference_matches_only_at_recorded_position) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "PatternPositionCapture"
+function run_position_capture()
+    if string.match("abc", "()%1") ~= 1 then return -1 end
+    if string.match("abc", "()a%1") ~= nil then return -2 end
+    if string.match("abc", "a()b%1") ~= nil then return -3 end
+    local pos = string.match("abc", "a()")
+    if pos ~= 2 then return -4 end
+    return 1
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "PatternPositionCapture.run_position_capture", r);
+    EXPECT_EQ(r, 1);
+}

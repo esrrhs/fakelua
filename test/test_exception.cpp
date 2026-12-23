@@ -2519,3 +2519,13 @@ end
         ExpectCompileFails(std::string("function f() return ") + lit + " end\n", "floating-point literal is forbidden in --mode=kernel", kernel);
     }
 }
+
+TEST(test_exception, repeat_continue_that_jumps_over_later_locals_is_rejected) {
+    ExpectCompileFails("function f()\n    repeat\n        continue\n        local x = 1\n    until true\nend\n", "continue");
+    ExpectCompileFails("function f()\n    repeat\n        continue\n        local function g() return 1 end\n    until g ~= nil\nend\n", "continue");
+}
+
+TEST(test_exception, repeat_continue_over_local_read_by_until_field_or_nested_function_is_rejected) {
+    ExpectCompileFails("function f()\n    local t = {x = 1}\n    repeat\n        continue\n        local x = 1\n    until t.x == x\nend\n", "continue");
+    ExpectCompileFails("function f()\n    repeat\n        continue\n        local y = 1\n        local g = function() return y end\n    until true\nend\n", "continue");
+}

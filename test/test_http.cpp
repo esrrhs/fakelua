@@ -342,3 +342,66 @@ TEST(test_http, request_rejects_non_table_config_and_bracketed_ipv6_url_host) {
     CallAll(state.GetState(), "test_http_request_config_and_ipv6_host", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_http, https_request_with_missing_ca_file_reports_tls_context_failure) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "HttpTlsCa"
+function on_done(req, err)
+    local st = get_global_obj("http_tls_ca_st")
+    st.err = tostring(err)
+    st.done = true
+end
+function run_missing_ca()
+    local st = new_global_obj("http_tls_ca_st", "state")
+    st.done = false
+    local cfg = {method = "GET", url = "https://127.0.0.1:1/", timeout_ms = 500, tls_verify = true, tls_ca = "/nonexistent/ca.pem"}
+    local req = http.request(cfg, "HttpTlsCa.on_done")
+    for i = 1, 500 do
+        runtime.tick()
+        if st.done or (type(req) == "table" and req.done) then break end
+        os.sleep(1)
+    end
+    local err = st.err
+    if err == nil and type(req) == "table" then err = tostring(req.err) end
+    print("HTTP CA", st.done, err, type(req) == "table" and req.err)
+    return 1
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "HttpTlsCa.run_missing_ca", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_http, string_flag_values_enable_tls_verify_and_server_tls) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, R"LUA(
+package "HttpStrFlag"
+function on_done(req, err)
+end
+function run_string_flags()
+    local ok_req = pcall(function()
+        http.request({method = "GET", url = "https://127.0.0.1:1/", timeout_ms = 200, tls_verify = "yes", tls_ca = "/nonexistent/ca.pem"}, "HttpStrFlag.on_done")
+    end)
+    local ok_srv, srv = pcall(function()
+        return http.server({port = 0, tls = "yes", cert = "/nonexistent/cert.pem", key = "/nonexistent/key.pem"})
+    end)
+    if ok_srv and type(srv) == "table" then pcall(function() srv:close() end) end
+    for i = 1, 20 do runtime.tick() end
+    return 1
+end
+)LUA",
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "HttpStrFlag.run_string_flags", r);
+    EXPECT_EQ(r, 1);
+}

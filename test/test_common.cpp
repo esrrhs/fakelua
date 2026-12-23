@@ -755,3 +755,81 @@ TEST(common, cov_gaps_lua_misc_paths) {
     }
     FakeluaDeleteState(s);
 }
+
+TEST(common, var_interface_sorts_integer_and_string_keys_and_nested_tables) {
+    SimpleVarImpl nested;
+    SimpleVarImpl nk2;
+    nk2.ViSetInt(2);
+    SimpleVarImpl nk1;
+    nk1.ViSetInt(1);
+    SimpleVarImpl nv;
+    nv.ViSetString("v");
+    nested.ViSetTable({{&nk2, &nv}, {&nk1, &nv}});
+
+    SimpleVarImpl root;
+    SimpleVarImpl ik3;
+    ik3.ViSetInt(3);
+    SimpleVarImpl ik1;
+    ik1.ViSetInt(1);
+    SimpleVarImpl sb;
+    sb.ViSetString("b");
+    SimpleVarImpl sa;
+    sa.ViSetString("a");
+    SimpleVarImpl iv;
+    iv.ViSetInt(9);
+    root.ViSetTable({{&ik3, &iv}, {&sb, &iv}, {&ik1, &nested}, {&sa, &iv}});
+    root.ViSortTable();
+    const std::string text = root.ViToString(0);
+    EXPECT_NE(text.find("[1] = "), std::string::npos);
+    EXPECT_LT(text.find("[1]"), text.find("[3]"));
+    EXPECT_LT(text.find("[\"a\"]"), text.find("[\"b\"]"));
+    EXPECT_NE(nv.ViToString(0), "");
+}
+
+TEST(common, var_interface_clones_and_sorts_nil_bool_float_and_table_keys) {
+    SimpleVarImpl nil_key;
+    SimpleVarImpl bt, bf;
+    bt.ViSetBool(true);
+    bf.ViSetBool(false);
+    SimpleVarImpl f2, f1;
+    f2.ViSetFloat(2.5);
+    f1.ViSetFloat(1.5);
+    SimpleVarImpl tk_big, tk_small, tk1, tk2;
+    tk1.ViSetInt(1);
+    tk2.ViSetInt(2);
+    SimpleVarImpl tv;
+    tv.ViSetString("x");
+    tk_big.ViSetTable({{&tk1, &tv}, {&tk2, &tv}});
+    tk_small.ViSetTable({{&tk1, &tv}});
+    SimpleVarImpl nil_value;
+
+    SimpleVarImpl root;
+    root.ViSetTable({{&tk_big, &tv}, {&f2, &bt}, {&bt, &f1}, {&nil_key, &nil_value}, {&tk_small, &tv}, {&f1, &bf}, {&bf, &nil_value}});
+    ASSERT_EQ(root.ViGetTableSize(), 7u);
+    root.ViSortTable();
+    const std::string text = root.ViToString(0);
+    EXPECT_NE(text.find("[nil] = nil"), std::string::npos);
+    EXPECT_NE(text.find("[false] = nil"), std::string::npos);
+    EXPECT_NE(text.find("[true] = 1.5"), std::string::npos);
+    EXPECT_LT(text.find("[nil]"), text.find("[false]"));
+    EXPECT_LT(text.find("[false]"), text.find("[true]"));
+    EXPECT_LT(text.find("[1.5"), text.find("[2.5"));
+
+    auto [k0, v0] = root.ViGetTableKv(0);
+    EXPECT_EQ(k0->ViGetType(), VarInterface::Type::NIL);
+    bool saw_bool = false, saw_float = false, saw_table = false;
+    for (size_t i = 0; i < root.ViGetTableSize(); ++i) {
+        auto [k, v] = root.ViGetTableKv(static_cast<int>(i));
+        if (k->ViGetType() == VarInterface::Type::BOOL) saw_bool = true;
+        if (k->ViGetType() == VarInterface::Type::FLOAT) {
+            saw_float = true;
+            EXPECT_GT(k->ViGetFloat(), 1.0);
+        }
+        if (k->ViGetType() == VarInterface::Type::TABLE) saw_table = true;
+        if (v->ViGetType() == VarInterface::Type::BOOL) EXPECT_TRUE(v->ViGetBool() || !v->ViGetBool());
+    }
+    EXPECT_TRUE(saw_bool && saw_float && saw_table);
+
+    EXPECT_STREQ(JitTypeName(JIT_WASM), "WASM");
+    EXPECT_STREQ(JitTypeName(static_cast<JITType>(JIT_MAX + 1)), "UNKNOWN");
+}

@@ -1517,3 +1517,22 @@ TEST(runtime, interpreter_boxed_upvalue_multi_return_and_named_call) {
     Call(state.GetState(), JIT_INTERP, "interp_named_caller", r);
     EXPECT_EQ(r, 81);
 }
+
+TEST(runtime, interpreter_closure_capturing_more_than_sixteen_upvalues) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    DisableAllJit(config);
+    config.disable_jit[JIT_INTERP] = false;
+    std::string src = "package \"main\"\nfunction many_upvalues()\n";
+    std::string sum;
+    for (int i = 1; i <= 20; ++i) {
+        src += "    local v" + std::to_string(i) + " = " + std::to_string(i) + "\n";
+        sum += (i > 1 ? " + " : "") + std::string("v") + std::to_string(i);
+    }
+    src += "    local function inner() return " + sum + " end\n    return inner()\nend\n";
+    CompileString(s, src, config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "many_upvalues", r);
+    EXPECT_EQ(r, 210);
+}

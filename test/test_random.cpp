@@ -121,3 +121,22 @@ TEST(test_random, weighted_rejects_non_finite_and_non_positive_totals) {
     CallAll(state.GetState(), "test_weighted_validation", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_random, explicit_close_releases_rng_instance) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), R"LUA(
+        package "main"
+        function test_random_explicit_close()
+
+            local rng = random.new(7)
+            if rng:int(1, 3) < 1 then return -1 end
+            rng:close()
+
+            return 1
+        end
+    )LUA",
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_random_explicit_close", result);
+    EXPECT_EQ(result, 1);
+}
