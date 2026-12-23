@@ -47,6 +47,11 @@
     --time-bg: #dafbe1;
     --time-border: #aceebb;
     --time-fg: #116329;
+    --map-bg: rgba(212, 167, 44, .17);
+    --map-hot: rgba(212, 167, 44, .36);
+    --map-pill-bg: #fff8c5;
+    --map-pill-border: #d4a72c;
+    --map-pill-fg: #7d4e00;
   }
   html[data-theme="dark"] {
     color-scheme: dark;
@@ -82,6 +87,11 @@
     --time-bg: rgba(46, 160, 67, .16);
     --time-border: rgba(63, 185, 80, .45);
     --time-fg: #56d364;
+    --map-bg: rgba(210, 153, 34, .20);
+    --map-hot: rgba(210, 153, 34, .42);
+    --map-pill-bg: rgba(187, 128, 9, .18);
+    --map-pill-border: rgba(210, 153, 34, .5);
+    --map-pill-fg: #e3b341;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
@@ -236,6 +246,19 @@
     white-space: pre; user-select: none;
   }
   .view-gutter[hidden] { display: none; }
+  /* 源码 ↔ 字节码 / C 代码 行对应：每行一个块级 span（宽度至少铺满可视区、长行随内容延伸），
+     不改变行高与排版；联动高亮只用背景色，Godbolt 式柔和琥珀色，浅色 / 深色主题均清晰可读。 */
+  .src-line, .cl { display: block; width: max-content; min-width: 100%; min-height: 1.6em; }
+  .gl, .vl { display: block; min-height: 1.6em; }
+  .src-line.map-src, .gl.map-src, .cl.map-rel, .vl.map-rel { background: var(--map-bg); }
+  .cl.map-hot, .vl.map-hot { background: var(--map-hot); }
+  .gl.map-src, .vl.map-rel, .vl.map-hot { color: var(--text); }
+  #map-pill {
+    font: 11.5px/18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap;
+    padding: 0 8px; border-radius: 10px; border: 1px solid var(--map-pill-border);
+    background: var(--map-pill-bg); color: var(--map-pill-fg);
+  }
+  #map-pill[hidden] { display: none; }
   .listing > .view { min-width: 0; }
   #jit-progress {
     display: none; padding: 6px 10px; border-bottom: 1px solid var(--border);
@@ -307,6 +330,7 @@
         <button class="tab" data-tab="ccode" role="tab">生成 C 代码</button>
       </div>
       <span class="spacer"></span>
+      <span id="map-pill" hidden title="鼠标悬停的代码行对应的 Lua 源码行"></span>
       <button id="copy" class="small">复制</button>
       <button id="clear" class="small">清空</button>
     </div>
@@ -909,6 +933,7 @@ self.onmessage = async (ev) => {
   var activeTab = 'output';
   var listingIds = { bytecode: 'bytecode-listing', ccode: 'ccode-listing' };
   function showTab(name) {
+    if (name !== activeTab) clearMapHighlight();
     activeTab = name;
     document.getElementById('output').hidden = name !== 'output';
     ['bytecode', 'ccode'].forEach((id) => {
@@ -977,11 +1002,12 @@ self.onmessage = async (ev) => {
       return;
     }
     gutter.hidden = false;
-    // <pre> 末尾的换行不会多渲染一行，按实际渲染行数计（与分段按钮上的「N 行」一致）。
     const n = countLines(text);
-    let s = '';
-    for (let i = 1; i <= n; i++) s += i + '\n';
-    if (gutter.textContent !== s) gutter.textContent = s;
+    if (gutter.childElementCount !== n) {
+      let h = '';
+      for (let i = 1; i <= n; i++) h += '<span class="vl">' + i + '</span>';
+      gutter.innerHTML = h;
+    }
     syncListingScroll(id);
   }
 
@@ -998,6 +1024,321 @@ self.onmessage = async (ev) => {
     updateListingGutter(id);
   }
 
+  // ── 源码 ↔ 字节码 / 生成 C 代码 行对应（类似 Compiler Explorer 的联动高亮）──
+  // 生成时记录源码文本；源码被修改后（code.value !== mappedSource）暂停联动，
+  // 避免旧的行号对应到已编辑的文本上，重新运行生成后再恢复。
+  var mappedSource = null;
+  var paneMaps = { bytecode: null, ccode: null };   // 每个面板当前展示内容的行对应
+  var paneIndex = { bytecode: null, ccode: null };  // 预建索引：Map<luaLine, 行元素[]>
+  var srcLineEls = [];
+  var srcGutterEls = [];
+  var mapPainted = [];      // 当前着色的元素，清除时只还原这些（O(k)）
+  var mapActiveLua = 0;
+  var mapHoverRight = -1;
+
+  function splitDisplayLines(text) {
+    if (!text) return [];
+    const lines = text.split('\n');
+    if (text.endsWith('\n')) lines.pop();
+    return lines;
+  }
+
+  // 字节码：指令行 "  <pc>  <line>  <opcode> ..."，取 <line>；其余行（头部、proto、常量表等）无对应。
+  var BC_INSTR_RE = /^\s*\d+\s+(\d+)\s+[A-Z][A-Z0-9_]*(?:\s|$)/;
+  function mapBytecodeLines(text) {
+    return splitDisplayLines(text).map((l) => {
+      const m = BC_INSTR_RE.exec(l);
+      if (!m) return 0;
+      const n = parseInt(m[1], 10);
+      return n > 0 ? n : 0;
+    });
+  }
+
+  // 生成 C：自上而下跟踪当前生效的 Lua 行号。
+  //   #line N "<fakelua-string>"            → 之后的行对应 Lua 第 N 行
+  //   #line 1 "<fakelua-generated>" / 运行时头文件的 #line → 无对应
+  //   #define FL_SPEC_LINE N（N > 0，函数序言）  → 对应函数定义行 N；N = 0 → 无对应
+  //   #undef FL_SPEC_NAME/FILE/LINE（函数尾声，从第一条 #undef 起）、顶格的 "}"（函数结束）、"// ===== ... =====" 分段标题 → 无对应
+  var C_LINE_DIR_RE = /^\s*#\s*line\s+(\d+)(?:\s+"((?:[^"\\\\]|\\\\.)*)")?/;
+  var C_SPEC_LINE_RE = /^\s*#\s*define\s+FL_SPEC_LINE\s+(\d+)/;
+  function isNonLuaLineFile(file) {
+    if (!file) return false;
+    return file === '<fakelua-generated>' || /(^|\/)c_runtime[^/]*\.h$/.test(file);
+  }
+  function mapCLines(text) {
+    const lines = splitDisplayLines(text);
+    const out = new Array(lines.length);
+    let cur = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      let m;
+      if (l.charCodeAt(0) === 35 /* # */ && (m = C_LINE_DIR_RE.exec(l))) {
+        const n = parseInt(m[1], 10);
+        cur = (!isNonLuaLineFile(m[2]) && n > 0) ? n : 0;
+        out[i] = 0; // 指令本身是给调试器看的，不高亮
+        continue;
+      }
+      if (l.charCodeAt(0) === 35 && (m = C_SPEC_LINE_RE.exec(l))) {
+        const n = parseInt(m[1], 10);
+        cur = n > 0 ? n : 0;
+        out[i] = cur;
+        continue;
+      }
+      if (/^\s*#\s*undef\s+FL_SPEC_(?:NAME|FILE|LINE)\b/.test(l) || l.charAt(0) === '}' || /^\s*\/\/ ===== .* =====\s*$/.test(l)) {
+        cur = 0;
+        out[i] = 0;
+        continue;
+      }
+      out[i] = cur;
+    }
+    return out;
+  }
+
+  // 把高亮后的 HTML 按行拆开（跨行的 <span>（如块注释）在行尾闭合、下一行重新打开），
+  // 每行包一个块级 <span class="cl">，有对应 Lua 行的行带 data-lua。
+  function splitHtmlLines(html) {
+    const lines = [];
+    const open = [];
+    let cur = '';
+    const re = /<[^>]*>|[^<]+/g;
+    let m;
+    while ((m = re.exec(html))) {
+      const tok = m[0];
+      if (tok.charAt(0) === '<') {
+        if (tok.charAt(1) === '/') open.pop();
+        else if (tok.indexOf('<span') === 0) open.push(tok);
+        cur += tok;
+        continue;
+      }
+      let rest = tok;
+      let nl;
+      while ((nl = rest.indexOf('\n')) >= 0) {
+        cur += rest.slice(0, nl);
+        for (let k = 0; k < open.length; k++) cur += '</span>';
+        lines.push(cur);
+        cur = open.join('');
+        rest = rest.slice(nl + 1);
+      }
+      cur += rest;
+    }
+    if (cur !== '' || !html.endsWith('\n')) lines.push(cur);
+    return lines;
+  }
+
+  // 每行末尾补回 '\n'（放在块级 span 内部，不额外占行）：让 textContent / 页面内选择复制仍保留换行。
+  function lineBreakAfter(html, i, n) {
+    return (i < n - 1 || html.endsWith('\n')) ? '\n' : '';
+  }
+
+  function renderMappedLines(html, pane) {
+    const parts = splitHtmlLines(html);
+    const map = pane ? pane.map : null;
+    let out = '';
+    for (let i = 0; i < parts.length; i++) {
+      const lua = map ? (map[i] || 0) : 0;
+      out += '<span class="cl"' + (lua ? ' data-lua="' + lua + '"' : '') + '>' + parts[i] +
+        lineBreakAfter(html, i, parts.length) + '</span>';
+    }
+    return out;
+  }
+
+  function wrapSourceLines(html) {
+    const parts = splitHtmlLines(html);
+    let out = '';
+    for (let i = 0; i < parts.length; i++) out += '<span class="src-line">' + parts[i] + lineBreakAfter(html, i, parts.length) + '</span>';
+    return out;
+  }
+
+  // 记录面板当前内容及其行对应，并预建 luaLine → 行元素 索引（渲染后调用一次）。
+  function setPaneMapping(id, text, map) {
+    clearMapHighlight();
+    paneIndex[id] = null;
+    if (!text || !map) {
+      paneMaps[id] = null;
+      return;
+    }
+    paneMaps[id] = { text: text, map: map };
+  }
+
+  function buildPaneIndex(id) {
+    const pane = paneMaps[id];
+    if (!pane) { paneIndex[id] = null; return null; }
+    const view = document.getElementById(id);
+    const rows = view.children;
+    const gutter = document.getElementById(id + '-gutter');
+    const grows = gutter.children;
+    const byLua = new Map();
+    const n = Math.min(rows.length, pane.map.length);
+    for (let i = 0; i < n; i++) {
+      const lua = pane.map[i];
+      if (!lua) continue;
+      let arr = byLua.get(lua);
+      if (!arr) { arr = []; byLua.set(lua, arr); }
+      arr.push(i);
+    }
+    paneIndex[id] = { rows: rows, grows: grows, byLua: byLua, map: pane.map };
+    return paneIndex[id];
+  }
+
+  function refreshSourceIndex() {
+    srcLineEls = document.getElementById('highlight-code').children;
+    srcGutterEls = document.getElementById('gutter').children;
+  }
+
+  function mappingUsable(id) {
+    if (mappedSource === null || !paneMaps[id]) return false;
+    return document.getElementById('code').value === mappedSource;
+  }
+
+  function activeMapPane() {
+    return (activeTab === 'bytecode' || activeTab === 'ccode') ? activeTab : null;
+  }
+
+  function paint(el, cls) {
+    if (!el) return;
+    el.classList.add(cls);
+    mapPainted.push([el, cls]);
+  }
+
+  function clearMapHighlight() {
+    for (let i = 0; i < mapPainted.length; i++) mapPainted[i][0].classList.remove(mapPainted[i][1]);
+    mapPainted = [];
+    mapActiveLua = 0;
+    mapHoverRight = -1;
+    const pill = document.getElementById('map-pill');
+    if (pill && !pill.hidden) pill.hidden = true;
+  }
+
+  // 高亮 Lua 第 lua 行及其在当前右侧面板中对应的所有行；hotIdx 为直接悬停的右侧行（加深）。
+  function showMapHighlight(lua, hotIdx) {
+    const id = activeMapPane();
+    clearMapHighlight();
+    if (!id || !lua || !mappingUsable(id)) return [];
+    const idx = paneIndex[id] || buildPaneIndex(id);
+    if (!idx) return [];
+    const rows = idx.byLua.get(lua);
+    if (!rows || !rows.length) return [];
+    for (let k = 0; k < rows.length; k++) {
+      const i = rows[k];
+      const cls = i === hotIdx ? 'map-hot' : 'map-rel';
+      paint(idx.rows[i], cls);
+      paint(idx.grows[i], cls);
+    }
+    refreshSourceIndex(); // 高亮层 / 行号栏在编辑后会重建，始终取最新元素
+    paint(srcLineEls[lua - 1], 'map-src');
+    paint(srcGutterEls[lua - 1], 'map-src');
+    mapActiveLua = lua;
+    mapHoverRight = hotIdx;
+    const pill = document.getElementById('map-pill');
+    pill.textContent = '对应 Lua 第 ' + lua + ' 行';
+    pill.hidden = false;
+    return rows;
+  }
+
+  function lineHeightOf(el) {
+    const lh = parseFloat(getComputedStyle(el).lineHeight);
+    return lh > 0 ? lh : 20;
+  }
+
+  // 鼠标位置 → 元素内的行下标（0 起），考虑滚动与上内边距。
+  function lineIndexAt(el, clientY) {
+    const rect = el.getBoundingClientRect();
+    const padTop = parseFloat(getComputedStyle(el).paddingTop) || 0;
+    const y = clientY - rect.top - el.clientTop + el.scrollTop - padTop;
+    return Math.floor(y / lineHeightOf(el));
+  }
+
+  function isLineVisible(scroller, idx) {
+    const lh = lineHeightOf(scroller);
+    const padTop = parseFloat(getComputedStyle(scroller).paddingTop) || 0;
+    const top = padTop + idx * lh;
+    return top >= scroller.scrollTop && top + lh <= scroller.scrollTop + scroller.clientHeight;
+  }
+
+  function scrollLineIntoCenter(scroller, idx) {
+    const lh = lineHeightOf(scroller);
+    const padTop = parseFloat(getComputedStyle(scroller).paddingTop) || 0;
+    const top = padTop + idx * lh + lh / 2 - scroller.clientHeight / 2;
+    scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }
+
+  function onRightMove(id, e) {
+    const row = e.target && e.target.closest ? e.target.closest('.cl') : null;
+    if (!row || !mappingUsable(id)) {
+      if (mapActiveLua) clearMapHighlight();
+      return;
+    }
+    const view = document.getElementById(id);
+    const i = Array.prototype.indexOf.call(view.children, row);
+    if (i === mapHoverRight && mapActiveLua) return;
+    const lua = parseInt(row.getAttribute('data-lua') || '0', 10);
+    if (!lua) {
+      if (mapActiveLua) clearMapHighlight();
+      mapHoverRight = i;
+      return;
+    }
+    showMapHighlight(lua, i);
+  }
+
+  function onRightClick(id, e) {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return; // 正在选择文本
+    const row = e.target && e.target.closest ? e.target.closest('.cl') : null;
+    if (!row || !mappingUsable(id)) return;
+    const lua = parseInt(row.getAttribute('data-lua') || '0', 10);
+    if (!lua) return;
+    const code = document.getElementById('code');
+    if (!isLineVisible(code, lua - 1)) scrollLineIntoCenter(code, lua - 1);
+  }
+
+  function onLeftMove(e) {
+    const id = activeMapPane();
+    if (!id || !mappingUsable(id)) {
+      if (mapActiveLua) clearMapHighlight();
+      return;
+    }
+    const code = document.getElementById('code');
+    const idx = lineIndexAt(code, e.clientY);
+    const total = code.value.split('\n').length;
+    if (idx < 0 || idx >= total) {
+      if (mapActiveLua) clearMapHighlight();
+      return;
+    }
+    if (mapActiveLua === idx + 1 && mapHoverRight === -1) return;
+    showMapHighlight(idx + 1, -1);
+  }
+
+  function onLeftClick(e) {
+    const id = activeMapPane();
+    if (!id || !mappingUsable(id)) return;
+    const code = document.getElementById('code');
+    if (code.selectionStart !== code.selectionEnd) return; // 拖选文本
+    const idx = lineIndexAt(code, e.clientY);
+    const rows = showMapHighlight(idx + 1, -1);
+    if (!rows.length) { clearMapHighlight(); return; }
+    const view = document.getElementById(id);
+    for (let k = 0; k < rows.length; k++) {
+      if (isLineVisible(view, rows[k])) return;
+    }
+    scrollLineIntoCenter(view, rows[0]);
+  }
+
+  function setupLineMapping() {
+    ['bytecode', 'ccode'].forEach((id) => {
+      const view = document.getElementById(id);
+      view.addEventListener('mousemove', (e) => onRightMove(id, e));
+      view.addEventListener('mouseleave', () => clearMapHighlight());
+      view.addEventListener('click', (e) => onRightClick(id, e));
+    });
+    const code = document.getElementById('code');
+    code.addEventListener('mousemove', onLeftMove);
+    code.addEventListener('mouseleave', () => clearMapHighlight());
+    code.addEventListener('click', onLeftClick);
+    code.addEventListener('input', () => clearMapHighlight());
+    refreshSourceIndex();
+  }
+
+
   function renderCView() {
     const el = document.getElementById('ccode');
     if (!cParts) return;
@@ -1008,9 +1349,13 @@ self.onmessage = async (ev) => {
       span.textContent = '-- 未找到运行时头文件与函数体的分界标记，头文件为空；请切换到「函数体」或「完整 C」查看全部内容。';
       el.appendChild(span);
       setListingText('ccode', '');
+      setPaneMapping('ccode', '', null);
     } else {
-      el.innerHTML = highlightC(cParts[cView]);
-      setListingText('ccode', cParts[cView]);
+      const text = cParts[cView];
+      setListingText('ccode', text);
+      // 按当前视图（Body / Header / Full）单独计算行对应，索引与展示的 1..N 行一致。
+      setPaneMapping('ccode', text, cError ? null : mapCLines(text));
+      el.innerHTML = renderMappedLines(highlightC(text), paneMaps.ccode);
     }
     el.scrollTop = 0;
     el.scrollLeft = 0;
@@ -1051,6 +1396,7 @@ self.onmessage = async (ev) => {
       span.textContent = text;
       el.appendChild(span);
       setListingText('ccode', text);
+      setPaneMapping('ccode', '', null);
     } else {
       cParts = splitGeneratedC(text);
       cView = 'body';
@@ -1065,7 +1411,11 @@ self.onmessage = async (ev) => {
     const el = document.getElementById(id);
     viewRawText[id] = text;
     el.textContent = '';
-    if (id === 'ccode' && !cls) {
+    if (id === 'bytecode' && !cls) {
+      setListingText('bytecode', text);
+      setPaneMapping('bytecode', text, mapBytecodeLines(text));
+      el.innerHTML = renderMappedLines(escapeHtml(text), paneMaps.bytecode);
+    } else if (id === 'ccode' && !cls) {
       el.innerHTML = highlightC(text);
     } else {
       const span = document.createElement('span');
@@ -1075,7 +1425,11 @@ self.onmessage = async (ev) => {
     }
     el.scrollTop = 0;
     el.scrollLeft = 0;
-    if (id === 'bytecode' || id === 'ccode') setListingText(id, cls === 'sys' ? '' : text);
+    if (id === 'bytecode') {
+      if (cls) { setListingText('bytecode', ''); setPaneMapping('bytecode', '', null); }
+    } else if (id === 'ccode') {
+      setListingText('ccode', cls === 'sys' ? '' : text);
+    }
   }
 
   function clearOutput() {
@@ -1413,6 +1767,7 @@ self.onmessage = async (ev) => {
 
   // ── 运行后自动生成字节码 / C 代码（不切换标签页，不计入运行耗时）──
   function autoGenerate(fnName, tab) {
+    mappedSource = sourceText();
     try {
       const res = Module.ccall(fnName, 'string', ['string'], [sourceText()]) || '';
       if (res.indexOf('OK\n') === 0) {
@@ -1449,6 +1804,7 @@ self.onmessage = async (ev) => {
         new Date().toLocaleTimeString() + ' ──\n', 'sys');
 
       let t = performance.now();
+      mappedSource = sourceText();
       const gen = Module.ccall('flweb_generate_c', 'string', ['string'], [sourceText()]);
       const genMs = performance.now() - t;
       if (!gen || gen.indexOf('OK\n') !== 0) {
@@ -1548,7 +1904,7 @@ self.onmessage = async (ev) => {
     let v = code.value;
     // 末尾换行后补一个空格，保证高亮层与 textarea 的可滚动高度一致。
     if (v === '' || v.charAt(v.length - 1) === '\n') v += ' ';
-    document.getElementById('highlight-code').innerHTML = highlightLua(v);
+    document.getElementById('highlight-code').innerHTML = wrapSourceLines(highlightLua(v));
     syncEditorScroll();
   }
 
@@ -1556,9 +1912,11 @@ self.onmessage = async (ev) => {
     const code = document.getElementById('code');
     const gutter = document.getElementById('gutter');
     const n = code.value.split('\n').length;
-    let s = '';
-    for (let i = 1; i <= n; i++) s += i + '\n';
-    if (gutter.textContent !== s) gutter.textContent = s;
+    if (gutter.childElementCount !== n) {
+      let h = '';
+      for (let i = 1; i <= n; i++) h += '<span class="gl">' + i + '</span>';
+      gutter.innerHTML = h;
+    }
     syncEditorScroll();
     document.getElementById('editor-info').textContent = n + ' 行';
   }
@@ -1601,6 +1959,7 @@ self.onmessage = async (ev) => {
       }
     });
     refreshEditor();
+    setupLineMapping();
     ['bytecode', 'ccode'].forEach((id) => {
       const view = document.getElementById(id);
       view.addEventListener('scroll', () => syncListingScroll(id));
@@ -1682,7 +2041,10 @@ self.onmessage = async (ev) => {
     document.getElementById('clear').addEventListener('click', () => {
       document.getElementById(activeTab).textContent = '';
       viewRawText[activeTab] = '';
-      if (activeTab === 'bytecode' || activeTab === 'ccode') setListingText(activeTab, '');
+      if (activeTab === 'bytecode' || activeTab === 'ccode') {
+        setListingText(activeTab, '');
+        setPaneMapping(activeTab, '', null);
+      }
       if (activeTab === 'output') hideTiming();
       if (activeTab === 'ccode') {
         cParts = null;
@@ -1693,6 +2055,7 @@ self.onmessage = async (ev) => {
     document.querySelectorAll('#c-split .seg button').forEach((b) => {
       b.addEventListener('click', () => {
         cView = b.dataset.cview;
+        clearMapHighlight();
         renderCView();
       });
     });
