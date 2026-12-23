@@ -4768,10 +4768,15 @@ TEST(jitter, gcc_cache_restore_for_load_direct_claim_then_copy_fallback) {
         GccCache publisher(cfg, f.compiler, "direct claim key", false);
         publisher.Publish(f.binary, f.deps, f.source);
         const std::string claimed = publisher.TryClaimPublishedImage();
+#if defined(_WIN32)
+        // Direct cached-image loading is disabled on Windows because loaded DLLs lock the file.
+        EXPECT_TRUE(claimed.empty());
+#else
         EXPECT_FALSE(claimed.empty());
         EXPECT_EQ(std::filesystem::path(claimed).filename(), "image");
         // The published image path can be claimed only once per process.
         EXPECT_TRUE(publisher.TryClaimPublishedImage().empty());
+#endif
     }
 
     const std::string first_dest = (f.dir.path / "load-first.so").string();
@@ -4781,12 +4786,14 @@ TEST(jitter, gcc_cache_restore_for_load_direct_claim_then_copy_fallback) {
         std::string load_path;
         bool is_direct = false;
         ASSERT_TRUE(loader.RestoreForLoad(first_dest, load_path, is_direct));
-        // Already claimed by TryClaimPublishedImage above: falls back to a copy.
+        // Already claimed by TryClaimPublishedImage above (or always copy on Windows).
         EXPECT_FALSE(is_direct);
         EXPECT_EQ(load_path, first_dest);
         EXPECT_TRUE(std::filesystem::exists(first_dest));
     }
 
+    std::error_code rm_ec;
+    std::filesystem::remove(first_dest, rm_ec);
     f.Publish("fresh claim key", 4);
     {
         GccCache loader(cfg, f.compiler, "fresh claim key", false);
@@ -4794,8 +4801,16 @@ TEST(jitter, gcc_cache_restore_for_load_direct_claim_then_copy_fallback) {
         bool is_direct = false;
         bool ensured = false;
         ASSERT_TRUE(loader.RestoreForLoad(first_dest, load_path, is_direct, [&]() { ensured = true; }));
+#if defined(_WIN32)
+        EXPECT_FALSE(is_direct);
+        EXPECT_TRUE(ensured);
+        EXPECT_EQ(load_path, first_dest);
+        EXPECT_TRUE(std::filesystem::exists(first_dest));
+#else
         EXPECT_TRUE(is_direct);
+        EXPECT_FALSE(ensured);
         EXPECT_EQ(std::filesystem::path(load_path).filename(), "image");
+#endif
     }
     {
         std::string load_path;
