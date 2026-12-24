@@ -820,12 +820,7 @@ TEST(test_string, test_string_sub_undeclared_var) {
 
     // fmod 与 C 标准库 math.h 中的 fmod 同名。fakelua 不支持隐式全局：未声明的简单名
     // 在编译期直接报错——既不会静默求值为 nil，更不可能被当成 C 函数指针传给 string.sub。
-    const std::string script = R"(
-        function test_fmod_sub()
-            local suA_ub = string.sub(fmod, 3)
-            return 0
-        end
-    )";
+    const std::string script = ReadLuaSource("./string/test_string_sub_undeclared_var.lua");
 
     try {
         CompileString(s, script, config);
@@ -1126,25 +1121,17 @@ TEST(test_string, decimal_and_hex_escapes_follow_lua) {
     SetDebugLogLevel(state.GetState(), LogLevel::Off);
     CompileConfig cfg;
     cfg.debug_mode = false;
-    ASSERT_NO_THROW(CompileString(state.GetState(), R"(
-function escapes()
-    if string.byte("\033") ~= 33 then return 1 end
-    if string.byte("\027") ~= 27 then return 2 end
-    if string.byte("\x1b") ~= 27 then return 3 end
-    if string.byte("\x1B") ~= 27 then return 4 end
-    return 0
-end
-)", cfg));
+    ASSERT_NO_THROW(CompileString(state.GetState(), ReadLuaSource("./string/test_string_decimal_and_hex_escapes.lua"), cfg));
     for (auto backend: AllJitTypes()) {
         int64_t result = -1;
         Call(state.GetState(), backend, "escapes", result);
         EXPECT_EQ(result, 0) << JitTypeName(backend);
     }
-    for (const char *src: {"function f() return \"\\x\" end\n", "function f() return \"\\x1\" end\n", "function f() return \"\\xzz\" end\n"}) {
+    for (const char *src: {"./string/test_string_hex_escape_missing_digits.lua", "./string/test_string_hex_escape_single_digit.lua", "./string/test_string_hex_escape_non_hex_digits.lua"}) {
         FakeluaStateGuard bad;
         SetDebugLogLevel(bad.GetState(), LogLevel::Off);
         try {
-            CompileString(bad.GetState(), src, cfg);
+            CompileString(bad.GetState(), ReadLuaSource(src), cfg);
             FAIL() << src;
         } catch (const std::exception &e) {
             EXPECT_NE(std::string(e.what()).find("invalid hexadecimal escape"), std::string::npos) << e.what();
@@ -1153,7 +1140,7 @@ end
     FakeluaStateGuard decimal;
     SetDebugLogLevel(decimal.GetState(), LogLevel::Off);
     try {
-        CompileString(decimal.GetState(), "function f() return \"\\256\" end\n", cfg);
+        CompileString(decimal.GetState(), ReadLuaSource("./string/test_string_decimal_escape_too_large.lua"), cfg);
         FAIL() << "\\256 should be too large";
     } catch (const std::exception &e) {
         EXPECT_NE(std::string(e.what()).find("decimal escape too large"), std::string::npos) << e.what();
@@ -1173,31 +1160,7 @@ TEST(test_string, utf8_escapes_follow_lua54) {
     SetDebugLogLevel(state.GetState(), LogLevel::Off);
     CompileConfig cfg;
     cfg.debug_mode = false;
-    ASSERT_NO_THROW(CompileString(state.GetState(), R"(
-function utf8_escapes()
-    if #"\u{0}" ~= 1 or string.byte("\u{0}") ~= 0 then return 1 end
-    if "\u{41}" ~= "A" then return 2 end
-    if "\u{0000000000000041}" ~= "A" then return 3 end
-    if string.byte("\u{7f}") ~= 0x7f then return 4 end
-    local s80 = "\u{80}"
-    if #s80 ~= 2 or string.byte(s80, 1) ~= 0xc2 or string.byte(s80, 2) ~= 0x80 then return 5 end
-    local s7ff = "\u{7ff}"
-    if #s7ff ~= 2 or string.byte(s7ff, 1) ~= 0xdf or string.byte(s7ff, 2) ~= 0xbf then return 6 end
-    local s800 = "\u{800}"
-    if #s800 ~= 3 or string.byte(s800, 1) ~= 0xe0 or string.byte(s800, 2) ~= 0xa0 or string.byte(s800, 3) ~= 0x80 then return 7 end
-    if "\u{4e2d}" ~= utf8.char(0x4e2d) then return 8 end
-    local sd800 = "\u{d800}"
-    if #sd800 ~= 3 or string.byte(sd800, 1) ~= 0xed or string.byte(sd800, 2) ~= 0xa0 or string.byte(sd800, 3) ~= 0x80 then return 9 end
-    if "\u{1f600}" ~= utf8.char(0x1f600) then return 10 end
-    if "\u{10ffff}" ~= utf8.char(0x10ffff) then return 11 end
-    local s110000 = "\u{110000}"
-    if #s110000 ~= 4 or string.byte(s110000, 1) ~= 0xf4 or string.byte(s110000, 2) ~= 0x90 then return 12 end
-    local smax = "\u{7fffffff}"
-    if #smax ~= 6 or string.byte(smax, 1) ~= 0xfd or string.byte(smax, 6) ~= 0xbf then return 13 end
-    if "\x41\u{42}\067" ~= "ABC" then return 14 end
-    return 0
-end
-)", cfg));
+    ASSERT_NO_THROW(CompileString(state.GetState(), ReadLuaSource("./string/test_string_utf8_escapes.lua"), cfg));
     for (auto backend: AllJitTypes()) {
         int64_t result = -1;
         Call(state.GetState(), backend, "utf8_escapes", result);
@@ -1209,19 +1172,19 @@ end
         const char *needle;
     };
     const BadCase bad_cases[] = {
-            {"function f() return \"\\u\" end\n", "missing '{'"},
-            {"function f() return \"\\u1234\" end\n", "missing '{'"},
-            {"function f() return \"\\u{}\" end\n", "hexadecimal digit expected"},
-            {"function f() return \"\\u{41\" end\n", "missing '}'"},
-            {"function f() return \"\\u{41g}\" end\n", "missing '}'"},
-            {"function f() return \"\\u{80000000}\" end\n", "UTF-8 value too large"},
-            {"function f() return \"\\u{10000000000000000}\" end\n", "UTF-8 value too large"},
+            {"./string/test_string_utf8_escape_bare_u.lua", "missing '{'"},
+            {"./string/test_string_utf8_escape_without_braces.lua", "missing '{'"},
+            {"./string/test_string_utf8_escape_empty_braces.lua", "hexadecimal digit expected"},
+            {"./string/test_string_utf8_escape_unclosed_brace.lua", "missing '}'"},
+            {"./string/test_string_utf8_escape_non_hex_in_braces.lua", "missing '}'"},
+            {"./string/test_string_utf8_escape_value_just_too_large.lua", "UTF-8 value too large"},
+            {"./string/test_string_utf8_escape_value_overflow.lua", "UTF-8 value too large"},
     };
     for (const auto &bc: bad_cases) {
         FakeluaStateGuard bad;
         SetDebugLogLevel(bad.GetState(), LogLevel::Off);
         try {
-            CompileString(bad.GetState(), bc.src, cfg);
+            CompileString(bad.GetState(), ReadLuaSource(bc.src), cfg);
             FAIL() << bc.src;
         } catch (const std::exception &e) {
             EXPECT_NE(std::string(e.what()).find(bc.needle), std::string::npos) << bc.src << " -> " << e.what();
@@ -1234,33 +1197,7 @@ TEST(test_string, long_strings_multilevel_and_unfinished) {
     SetDebugLogLevel(state.GetState(), LogLevel::Off);
     CompileConfig cfg;
     cfg.debug_mode = false;
-    const std::string src = std::string(R"LUA(
---[=[comment with ]] and a[1]]=]
-function long_strings()
-    local s1 = [[hello]]
-    if s1 ~= "hello" then return 1 end
-    local s2 = [=[hello]=]
-    if s2 ~= "hello" then return 2 end
-    local s3 = [==[a[=[b]=]c]==]
-    if s3 ~= "a[=[b]=]c" then return 3 end
-    local s4 = [=[a[1]]=]
-    if s4 ~= "a[1]" then return 4 end
-    local s5 = [=[a[1]]]=]
-    if s5 ~= "a[1]]" then return 5 end
-    local s6 = [==[a]=]==]
-    if s6 ~= "a]=" then return 6 end
-    local s7 = [[a]b]]
-    if s7 ~= "a]b" then return 7 end
-    local s8 = [[
-hello]]
-    if s8 ~= "hello" then return 8 end
-    local s9 = [[
-
-hello]]
-    if s9 ~= "\nhello" then return 9 end
-    return 0
-end
-)LUA") + "\nfunction crlf_long()\n    local a = [[\r\nhi]]\n    local b = [[x\r\ny\rz\n\rw]]\n    if a ~= \"hi\" then return 1 end\n    if b ~= \"x\\ny\\nz\\nw\" then return 2 end\n    return 0\nend\n";
+    const std::string src = std::string(ReadLuaSource("./string/test_string_long_strings_multilevel.lua")) + ReadLuaSource("./string/test_string_long_string_crlf_normalization.lua");
     ASSERT_NO_THROW(CompileString(state.GetState(), src, cfg));
     for (auto backend: AllJitTypes()) {
         int64_t r1 = -1;
@@ -1272,16 +1209,16 @@ end
     }
 
     for (const char *bad_src: {
-                 "function f() return [[unterminated end\n",
-                 "function f() return [=[unterminated end\n",
-                 "function f() return [=[wrong closer]] end\n",
-                 "function f() return [=[wrong closer]==] end\n",
-                 "function f() return [=[almost]=",
+                 "./string/test_string_unterminated_long_string.lua",
+                 "./string/test_string_unterminated_level_one_long_string.lua",
+                 "./string/test_string_long_string_closer_level_too_low.lua",
+                 "./string/test_string_long_string_closer_level_too_high.lua",
+                 "./string/test_string_long_string_truncated_closer.lua",
          }) {
         FakeluaStateGuard bad;
         SetDebugLogLevel(bad.GetState(), LogLevel::Off);
         try {
-            CompileString(bad.GetState(), bad_src, cfg);
+            CompileString(bad.GetState(), ReadLuaSource(bad_src), cfg);
             FAIL() << bad_src;
         } catch (const std::exception &e) {
             EXPECT_NE(std::string(e.what()).find("unfinished long string"), std::string::npos) << bad_src << " -> " << e.what();
@@ -1294,21 +1231,7 @@ TEST(test_string, colon_pack_unpack_packsize) {
     SetDebugLogLevel(state.GetState(), LogLevel::Off);
     CompileConfig cfg;
     cfg.debug_mode = false;
-    ASSERT_NO_THROW(CompileString(state.GetState(), R"(
-function test_colon_pack()
-    local packed = (">I4"):pack(42)
-    if packed ~= string.pack(">I4", 42) then return 1 end
-    if (">I4"):packsize() ~= 4 then return 2 end
-    local v, next_pos = (">I4"):unpack(packed)
-    if v ~= 42 or next_pos ~= 5 then return 3 end
-    local fmt = "<i2H"
-    local p2 = fmt:pack(-3, 7)
-    if fmt:packsize() ~= 4 then return 4 end
-    local a, b, pos2 = fmt:unpack(p2)
-    if a ~= -3 or b ~= 7 or pos2 ~= 5 then return 5 end
-    return 0
-end
-)", cfg));
+    ASSERT_NO_THROW(CompileString(state.GetState(), ReadLuaSource("./string/test_string_colon_pack_unpack_packsize.lua"), cfg));
     for (auto backend: AllJitTypes()) {
         int64_t result = -1;
         Call(state.GetState(), backend, "test_colon_pack", result);
@@ -1321,44 +1244,7 @@ TEST(test_string, format_missing_args_nul_modifiers_and_q_modifiers) {
     SetDebugLogLevel(state.GetState(), LogLevel::Off);
     CompileConfig cfg;
     cfg.debug_mode = false;
-    ASSERT_NO_THROW(CompileString(state.GetState(), R"(
-local function must_err(fn, needle)
-    local ok, err = pcall(fn)
-    if ok then return false end
-    return string.find(tostring(err), needle, 1, true) ~= nil
-end
-
-function test_format_edges()
-    -- Missing args must error with "no value"
-    if not must_err(function() return string.format("%s") end, "no value") then return 1 end
-    if not must_err(function() return string.format("%d") end, "no value") then return 2 end
-    if not must_err(function() return string.format("%q") end, "no value") then return 3 end
-    if not must_err(function() return string.format("%p") end, "no value") then return 4 end
-    if not must_err(function() return string.format("%d %s", 1) end, "no value") then return 5 end
-
-    -- Explicit nil remains valid for %s and %q
-    if string.format("%s", nil) ~= "nil" then return 6 end
-    if string.format("%q", nil) ~= "nil" then return 7 end
-
-    -- Plain %s allows embedded NUL; modified %s rejects embedded NUL
-    local with_nul = "a\0b"
-    if string.format("%s", with_nul) ~= with_nul then return 8 end
-    if not must_err(function() return string.format("%10s", with_nul) end, "string contains zeros") then return 9 end
-    if not must_err(function() return string.format("%-5s", with_nul) end, "string contains zeros") then return 10 end
-    if not must_err(function() return string.format("%.2s", with_nul) end, "string contains zeros") then return 11 end
-    if string.format("%5s", "hi") ~= "   hi" then return 12 end
-
-    -- %q cannot have modifiers
-    if not must_err(function() return string.format("%10q", "abc") end, "specifier '%q' cannot have modifiers") then return 13 end
-    if not must_err(function() return string.format("%-q", "abc") end, "specifier '%q' cannot have modifiers") then return 14 end
-    if not must_err(function() return string.format("%.2q", "abc") end, "specifier '%q' cannot have modifiers") then return 15 end
-
-    -- Existing contract: string.format("%s", {}) errors
-    if not must_err(function() return string.format("%s", {}) end, "string expected") then return 16 end
-
-    return 0
-end
-)", cfg));
+    ASSERT_NO_THROW(CompileString(state.GetState(), ReadLuaSource("./string/test_string_format_missing_args_and_modifiers.lua"), cfg));
     for (auto backend: AllJitTypes()) {
         int64_t result = -1;
         Call(state.GetState(), backend, "test_format_edges", result);
@@ -1369,23 +1255,7 @@ end
 TEST(test_string, format_quoted_escapes_signed_pack_and_multi_vararg) {
     FakeluaStateGuard guard;
     State *s = guard.GetState();
-    CompileString(s, R"LUA(
-package "StrExtra"
-local function pair()
-    return 11, 22
-end
-function test_q_and_signed_pack()
-    local raw = "a\"b\\c\nd\re\tf\ag\bh\fi\vj\0k\1l"
-    local q = string.format("%q", raw)
-    if string.sub(q, 1, 1) ~= "\"" then return -1 end
-    local fm = string.format("%d-%d", pair())
-    if fm ~= "11-22" then return -2 end
-    local packed = string.pack("<i3>i5", -12345, -123456789)
-    local a, b = string.unpack("<i3>i5", packed)
-    if a ~= -12345 or b ~= -123456789 then return -3 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./string/test_format_q_signed_pack_vararg.lua"),
                   {});
     int64_t r = 0;
     CallAll(s, "StrExtra.test_q_and_signed_pack", r);
@@ -1394,24 +1264,7 @@ end
 
 TEST(test_string, load_closure_with_escaped_string_upvalue) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        package "main"
-        function test_load_escaped_upvalue()
-            local special = "a\\b\"c\nd\re\000\001"
-            local make = load("local s = ...\nreturn function() return s end")
-            if make == nil then return -1 end
-            local fn = make(special)
-            if type(fn) ~= "function" then return -2 end
-            local out = fn() .. '_ok'
-            if out ~= special .. '_ok' then return -3 end
-            if string.sub(out, -3) ~= "_ok" then return -4 end
-            if #out ~= #special + 3 then return -5 end
-            local lit = load("return function() return \"x\\ny\" end")
-            if lit == nil then return -6 end
-            if lit()() ~= "x\ny" then return -7 end
-            return 1
-        end
-    )", {});
+    CompileString(state.GetState(), ReadLuaSource("./string/test_load_escaped_string_upvalue.lua"), {});
     int64_t r = 0;
     Call(state.GetState(), JIT_TCC, "test_load_escaped_upvalue", r);
     EXPECT_EQ(r, 1);
@@ -1419,26 +1272,7 @@ TEST(test_string, load_closure_with_escaped_string_upvalue) {
 
 TEST(test_string, restored_dumped_closures_evaluate_scalar_and_string_captures) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_restored_dump_captures()
-            local special = "a\\b\"c\nd\re\000\001\200"
-            local text_capture = function() return special end
-            local dumped_text = string.dump(text_capture)
-            local read_text = load(dumped_text .. "return x")
-            if type(read_text) ~= "function" then return -1 end
-            if read_text() ~= special then return -2 end
-            local plain = "plain-text"
-            local plain_capture = function() return plain end
-            if load(string.dump(plain_capture) .. "return x")() ~= plain then return -3 end
-            local n, f, b = 7, 2.5, false
-            local mixed = function() return n + f + (b and 1 or 0) end
-            if load(string.dump(mixed) .. "return x")() ~= 7 then return -4 end
-            local ok, via_pcall = pcall(read_text)
-            if not ok or via_pcall ~= special then return -5 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./string/test_restored_dump_captures.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_restored_dump_captures", result);
@@ -1447,31 +1281,7 @@ TEST(test_string, restored_dumped_closures_evaluate_scalar_and_string_captures) 
 
 TEST(test_string, gsub_function_replacement_results_are_normalized) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_gsub_replacement_results()
-            local r1, c1 = string.gsub("a1b22", "%d+", function(d) return tonumber(d) * 10 end)
-            if r1 ~= "a10b220" or c1 ~= 2 then return -1 end
-            local r2 = string.gsub("abc", "b", function() return "X", "ignored" end)
-            if r2 ~= "aXc" then return -2 end
-            local r3 = string.gsub("abc", "b", function() return 1.5 end)
-            if r3 ~= "a1.5c" then return -3 end
-            local r4 = string.gsub("abc", "b", function() return false end)
-            if r4 ~= "abc" then return -4 end
-            local loaded_repl = load("return '[' .. ... .. ']'")
-            local r5 = string.gsub("a1b2", "%d", loaded_repl)
-            if r5 ~= "a[1]b[2]" then return -5 end
-            local ok_bool = pcall(function() return string.gsub("a", "a", {}) end)
-            if ok_bool then end
-            local ok_nil_repl = pcall(function() return string.gsub("a", "a", nil) end)
-            if ok_nil_repl then return -6 end
-            local ok_num, num_repl = pcall(function()
-                return string.gsub("a", "a", function() return 5 end)
-            end)
-            if not ok_num or num_repl ~= "5" then return -7 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./string/test_gsub_function_replacement_results.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_gsub_replacement_results", result);
@@ -1480,32 +1290,7 @@ TEST(test_string, gsub_function_replacement_results_are_normalized) {
 
 TEST(test_string, load_of_truncated_or_unknown_typed_dumped_upvalues_falls_back_to_nil) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_truncated_dump_upvalues()
-            local special = "some captured text"
-            local text_capture = function() return special end
-            local dumped_text = string.dump(text_capture)
-            -- header (7 bytes) + type byte, cut before the string length/payload
-            local cut_text = string.sub(dumped_text, 1, 8) .. "return x"
-            local ok1, r1 = pcall(function() local f = load(cut_text) return f and f() end)
-            print("CUT TEXT", ok1, r1)
-            local n = 7
-            local int_capture = function() return n end
-            local dumped_int = string.dump(int_capture)
-            local t = string.byte(dumped_int, 8)
-            local unknown = string.sub(dumped_int, 1, 7) .. string.char(99) .. string.sub(dumped_int, 9) .. "return x"
-            local ok2, r2 = pcall(function() local f = load(unknown) return f and f() end)
-            print("UNKNOWN", t, ok2, r2)
-            local cut_int = string.sub(dumped_int, 1, 9) .. "return x"
-            local ok3, r3 = pcall(function() local f = load(cut_int) return f and f() end)
-            print("CUT INT", ok3, r3)
-            local bad_len = string.sub(dumped_text, 1, 8) .. string.char(255, 255, 255, 127) .. "ab" .. "return x"
-            local ok4, r4 = pcall(function() local f = load(bad_len) return f and f() end)
-            print("BAD LEN", ok4, r4)
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./string/test_truncated_dump_upvalues.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_truncated_dump_upvalues", result);
@@ -1514,29 +1299,7 @@ TEST(test_string, load_of_truncated_or_unknown_typed_dumped_upvalues_falls_back_
 
 TEST(test_string, pack_and_unpack_reject_overflowing_size_digits_in_format) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_pack_overflowing_sizes()
-            local huge = "99999999999999999999999999"
-            local bigger = "99999999999999999999999999999999999999999999"
-            local cases = {
-                function() return string.pack("i" .. huge, 1) end,
-                function() return string.pack("c" .. bigger, "a") end,
-                function() return string.pack("!" .. bigger .. "i4", 1) end,
-                function() return string.unpack("i" .. huge, "abcdefgh") end,
-                function() return string.unpack("c" .. bigger, "abcdefgh") end,
-                function() return string.packsize("i" .. huge) end,
-                function() return string.packsize("c" .. bigger) end,
-            }
-            local hits = 0
-            for i, f in ipairs(cases) do
-                local ok, err = pcall(f)
-                print("PACKSIZE", i, ok, err)
-                if not ok and string.find(tostring(err), "out of limits", 1, true) then hits = hits + 1 end
-            end
-            return hits
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./string/test_pack_overflowing_size_digits.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_pack_overflowing_sizes", result);
@@ -1545,18 +1308,7 @@ TEST(test_string, pack_and_unpack_reject_overflowing_size_digits_in_format) {
 
 TEST(test_string, pattern_with_thousands_of_nested_optional_items_hits_match_depth_limit) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_pattern_match_depth_limit()
-            local subject = string.rep("a", 1000)
-            local pattern = string.rep("a?", 1000)
-            local ok, err = pcall(function() return string.find(subject, pattern) end)
-            if ok then return -1 end
-            if not string.find(tostring(err), "stack overflow", 1, true) then return -2 end
-            if string.find("abc", "a?b?c?") ~= 1 then return -3 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./string/test_pattern_match_depth_limit.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_pattern_match_depth_limit", result);
@@ -1565,15 +1317,7 @@ TEST(test_string, pattern_with_thousands_of_nested_optional_items_hits_match_dep
 
 TEST(test_string, gsub_function_replacement_returning_function_is_rejected) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_gsub_returns_function()
-            local ok, err = pcall(function() return string.gsub("abc", "b", function() return function() end end) end)
-            if ok then return -1 end
-            if not string.find(tostring(err), "invalid replacement value (a function)", 1, true) then return -2 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./string/test_gsub_replacement_returns_function.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_gsub_returns_function", result);
@@ -1586,17 +1330,7 @@ TEST(test_string, optional_item_backtracks_when_greedy_match_of_following_items_
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "PatternOptionalBacktrack"
-function run_optional_backtrack()
-    if string.match("a", "a?a") ~= "a" then return -1 end
-    if string.match("ab", "a?ab") ~= "ab" then return -2 end
-    if string.match("xa", ".?a") ~= "xa" then return -3 end
-    local i, j = string.find("ba", "b?a")
-    if i ~= 1 or j ~= 2 then return -4 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./string/test_pattern_optional_backtrack.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "PatternOptionalBacktrack.run_optional_backtrack", r);
@@ -1609,17 +1343,7 @@ TEST(test_string, position_capture_back_reference_matches_only_at_recorded_posit
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "PatternPositionCapture"
-function run_position_capture()
-    if string.match("abc", "()%1") ~= 1 then return -1 end
-    if string.match("abc", "()a%1") ~= nil then return -2 end
-    if string.match("abc", "a()b%1") ~= nil then return -3 end
-    local pos = string.match("abc", "a()")
-    if pos ~= 2 then return -4 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./string/test_pattern_position_capture.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "PatternPositionCapture.run_position_capture", r);

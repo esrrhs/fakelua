@@ -2115,14 +2115,15 @@ clock_t clock(void);
         if f.display_name ~= nil then
             local d = f.display_name
             -- 无 package 声明时种子 package 为空；自举默认 "main"。展示层剥掉 main. 前缀对齐种子。
-            if string.sub(d, 1, 5) == "main." then
+            -- 显式 package "main" 时种子保留 main. 前缀，这里同样保留。
+            if not chunk.package_explicit and string.sub(d, 1, 5) == "main." then
                 return string.sub(d, 6)
             end
             return d
         end
         if f.lua_qualified ~= nil then
             local d = f.lua_qualified
-            if string.sub(d, 1, 5) == "main." then
+            if not chunk.package_explicit and string.sub(d, 1, 5) == "main." then
                 return string.sub(d, 6)
             end
             return d

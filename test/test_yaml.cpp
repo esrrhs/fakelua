@@ -208,18 +208,7 @@ TEST(test_yaml, encode_cycles_depth_and_unsupported_values) {
 
 TEST(test_yaml, quoted_multiline_scalars_and_sparse_sequence_encoding) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_yaml_multiline_and_sparse()
-            local ok_sparse, sparse = pcall(function() return yaml.encode({[1] = "a", [3] = "b"}) end)
-            if type(sparse) ~= "string" then return -3 end
-            local ok_zero, zero = pcall(function() return yaml.encode({[0] = "z", name = "n"}) end)
-            if type(zero) ~= "string" then return -4 end
-            local ok_big, big = pcall(function() return yaml.encode({[2000000] = "big"}) end)
-            if type(big) ~= "string" then return -5 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./yaml/test_yaml_multiline_and_sparse.lua"),
                   {});
     int64_t result = 0;
     for (auto backend: {JIT_INTERP, JIT_TCC, JIT_GCC}) {
@@ -231,17 +220,7 @@ TEST(test_yaml, quoted_multiline_scalars_and_sparse_sequence_encoding) {
 
 TEST(test_yaml, deep_block_sequence_indentation_is_rejected) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_yaml_deep_block_and_nodes()
-            local dashes = ""
-            for i = 0, 140 do dashes = dashes .. string.rep("  ", i) .. "-\n" end
-            local ok, err = pcall(function() return yaml.decode(dashes) end)
-            if ok or string.find(tostring(err), "nesting too deep", 1, true) == nil then return -1 end
-            if yaml.decode("~") ~= nil then return -4 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./yaml/test_yaml_deep_block_sequence.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_yaml_deep_block_and_nodes", result);

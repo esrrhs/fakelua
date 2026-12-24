@@ -832,16 +832,7 @@ TEST(test_log, fakelua_log_lua_cvar_types) {
 
 TEST(test_log, formats_table_function_and_nil_arguments) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_log_reference_arguments()
-            log.info("table arg", {1, 2}, "after")
-            log.debug("function arg", function() return 1 end)
-            log.warn("nil arg", nil, false)
-            log.error("mixed", {}, nil, true, 3)
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./log/test_log_reference_arguments.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_log_reference_arguments", result);

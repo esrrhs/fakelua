@@ -4799,44 +4799,17 @@ TEST(infer, goto_label_visibility_and_local_function_const_validation) {
     State *s = guard.GetState();
 
     // Missing goto label rejected by semantic analysis / codegen
-    EXPECT_THROW(CompileString(s, R"LUA(
-package "GotoErr1"
-function bad_goto()
-    goto missing_label
-end
-)LUA",
+    EXPECT_THROW(CompileString(s, ReadLuaSource("./infer/test_goto_missing_label_error.lua"),
                                {}),
                  std::exception);
 
     // Const reassignment inside local function rejected
-    EXPECT_THROW(CompileString(s, R"LUA(
-package "ConstErrLocalFn"
-function outer()
-    local x <const> = 1
-    local function inner()
-        x = 2
-    end
-    return inner()
-end
-)LUA",
+    EXPECT_THROW(CompileString(s, ReadLuaSource("./infer/test_const_reassign_in_local_function_error.lua"),
                                {}),
                  std::exception);
 
     // Valid forward and backward goto in interpreter + JIT
-    CompileString(s, R"LUA(
-package "GotoValid"
-function run_goto()
-    local sum = 0
-    local i = 1
-    ::loop::
-    if i > 4 then goto done end
-    sum = sum + i
-    i = i + 1
-    goto loop
-    ::done::
-    return sum
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./infer/test_goto_forward_backward_valid.lua"),
                   {});
     for (auto jt : AllJitTypes()) {
         int64_t r = 0;
@@ -4848,20 +4821,7 @@ end
 TEST(infer, c_identifier_collisions_between_reserved_word_aliases_and_user_names) {
     FakeluaStateGuard state;
     State *s = state.GetState();
-    CompileString(s, R"LUA(
-package "main"
-function reserved_locals()
-    local int = 1
-    local flua_id_int = 2
-    local int2 = 3
-    return int + flua_id_int + int2
-end
-local double = 4
-local flua_id_double = 5
-function reserved_file_level()
-    return double + flua_id_double
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./infer/test_c_identifier_reserved_word_collisions.lua"),
                   {});
     for (auto jit_type: AllJitTypes()) {
         int64_t r = 0;
@@ -4877,12 +4837,12 @@ TEST(infer, last_generated_c_code_contains_translated_function_after_compile) {
     State *s = state.GetState();
     CompileConfig config;
     config.aot_mode = true;
-    CompileString(s, "package \"GenCProbe\"\nfunction add_two(a, b) return a + b end\n", config);
+    CompileString(s, ReadLuaSource("./infer/test_last_generated_c_code_add_two.lua"), config);
     const std::string code = GetLastGeneratedCCode(s);
     EXPECT_FALSE(code.empty());
     EXPECT_NE(code.find("add_two"), std::string::npos);
     CompileConfig record;
     record.record_c_code = true;
-    CompileString(s, "package \"GenCProbe2\"\nfunction sub_two(a, b) return a - b end\n", record);
+    CompileString(s, ReadLuaSource("./infer/test_last_recorded_c_code_sub_two.lua"), record);
     EXPECT_NE(GetLastRecordedCCode(s).find("sub_two"), std::string::npos);
 }

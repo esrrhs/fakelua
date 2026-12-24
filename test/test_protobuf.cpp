@@ -330,19 +330,7 @@ TEST(test_protobuf, scalar_repeated_compatibility_unknown_map_fields_and_nesting
 
 TEST(test_protobuf, missing_arguments_are_reported_for_each_entry_point) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_protobuf_missing_arguments()
-            if pcall(function() return protobuf.load() end) then return -1 end
-            if pcall(function() return protobuf.encode("Some.Msg") end) then return -2 end
-            if pcall(function() return protobuf.decode("Some.Msg") end) then return -3 end
-            if pcall(function() return protobuf.fields() end) then return -4 end
-            if protobuf.load("syntax = \"proto3\"; message PbMissingArgs { int32 id = 1; }") ~= "ok" then return -5 end
-            local bin = protobuf.encode("PbMissingArgs", {id = 7})
-            if protobuf.decode("PbMissingArgs", bin).id ~= 7 then return -6 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./protobuf/test_protobuf_missing_arguments.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_protobuf_missing_arguments", result);
@@ -351,23 +339,7 @@ TEST(test_protobuf, missing_arguments_are_reported_for_each_entry_point) {
 
 TEST(test_protobuf, leading_dot_types_package_forward_references_and_deep_message_nesting) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_protobuf_parser_edges()
-            local deep = "syntax = \"proto3\";"
-            for i = 1, 70 do deep = deep .. "message M" .. i .. " { " end
-            for i = 1, 70 do deep = deep .. "}" end
-            local r = protobuf.load(deep)
-            print("PB deep", r)
-            local abs = "syntax = \"proto3\"; package pk; message A { .pk.B b = 1; B2 b2 = 2; } message B { int32 x = 1; } message B2 { int32 y = 1; }"
-            print("PB abs", protobuf.load(abs))
-            local fwd = "syntax = \"proto3\"; package qq; message Outer { Later l = 1; map<string, LaterEnum> m = 2; } message Later { int32 z = 1; } enum LaterEnum { E0 = 0; }"
-            print("PB fwd", protobuf.load(fwd))
-            local dotbad = "syntax = \"proto3\"; message C { . b = 1; }"
-            print("PB dotbad", protobuf.load(dotbad))
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./protobuf/test_protobuf_parser_edges.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_protobuf_parser_edges", result);

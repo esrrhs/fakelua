@@ -1,0 +1,1 @@
+function closed_mysql_result(conn, err, result) record_closed_mysql(conn, err, result) end

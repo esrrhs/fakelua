@@ -103,19 +103,7 @@ TEST(test_random, full_signed_range_state_spelling_and_overflow_validation) {
 
 TEST(test_random, weighted_rejects_non_finite_and_non_positive_totals) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_weighted_validation()
-            local rng = random.new(123)
-            if not pcall(function() return rng:weighted({1, 2}) end) then return -1 end
-            if pcall(function() return rng:weighted({1, 0/0}) end) then return -2 end
-            if pcall(function() return rng:weighted({math.huge, 1}) end) then return -3 end
-            if pcall(function() return rng:weighted({0, 0, -1}) end) then return -4 end
-            if pcall(function() return rng:weighted({1e308, 1e308, 1e308}) end) then return -5 end
-            if rng:weighted({0, 5, 0}) ~= 2 then return -6 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./random/test_weighted_validation.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_weighted_validation", result);
@@ -124,17 +112,7 @@ TEST(test_random, weighted_rejects_non_finite_and_non_positive_totals) {
 
 TEST(test_random, explicit_close_releases_rng_instance) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_random_explicit_close()
-
-            local rng = random.new(7)
-            if rng:int(1, 3) < 1 then return -1 end
-            rng:close()
-
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./random/test_random_explicit_close.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_random_explicit_close", result);

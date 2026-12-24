@@ -250,23 +250,7 @@ TEST(test_toml, unsupported_fields_are_skipped_and_nested_depth_is_bounded) {
 TEST(test_toml, decode_multiline_strings_escapes_and_comments) {
     FakeluaStateGuard guard;
     State *s = guard.GetState();
-    CompileString(s, R"LUA(
-package "TomlEdge"
-function test_multiline_and_escapes()
-    local src = "# header comment\n"
-        .. "s1 = \"hello \\\"world\\\"\"\n"
-        .. "s2 = '''line1\nline2'''\n"
-        .. "s3 = \"\"\"multi\n\\\"quoted\\\"\"\"\"\n"
-        .. "s4 = 'literal'\n"
-        .. "arr = [1, 2, 3]\n"
-    local t = toml.decode(src)
-    if t.s1 ~= 'hello "world"' then return -1 end
-    if t.s2 ~= "line1\nline2" then return -2 end
-    if t.s4 ~= "literal" then return -3 end
-    if #t.arr ~= 3 then return -4 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./toml/test_toml_multiline_and_escapes.lua"),
                   {});
     int64_t r = 0;
     CallAll(s, "TomlEdge.test_multiline_and_escapes", r);
@@ -275,18 +259,7 @@ end
 
 TEST(test_toml, deeply_nested_arrays_and_inline_tables_are_rejected_on_decode) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_toml_decode_nesting()
-            local arr = "a = " .. string.rep("[", 70) .. string.rep("]", 70)
-            local ok, err = pcall(function() return toml.decode(arr) end)
-            if ok or string.find(tostring(err), "nesting too deep", 1, true) == nil then return -1 end
-            local tbl = "a = " .. string.rep("{k = ", 70) .. "1" .. string.rep("}", 70)
-            ok, err = pcall(function() return toml.decode(tbl) end)
-            if ok or string.find(tostring(err), "nesting too deep", 1, true) == nil then return -2 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./toml/test_toml_decode_nesting.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_toml_decode_nesting", result);

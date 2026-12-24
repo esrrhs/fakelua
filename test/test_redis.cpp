@@ -160,7 +160,7 @@ TEST(test_redis, pending_connection_and_deep_reply_contracts) {
 
 TEST(test_redis, explicit_group_destruction_unregisters_live_wrapper) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(function live_wrapper_factory() return redis.connect({host = "127.0.0.1", port = 6379}, "unused_callback") end)", {});
+    CompileString(state.GetState(), ReadLuaSource("./redis/test_redis_live_wrapper_factory.lua"), {});
     CVar value = CallByNameArgs(state.GetState(), JIT_INTERP, "live_wrapper_factory", 0, nullptr);
     auto *object = NativeObject::Unwrap(value);
     ASSERT_NE(object, nullptr);
@@ -175,61 +175,7 @@ TEST(test_redis, connect_error_and_close_inside_callback) {
     CompileConfig cfg;
     cfg.disable_jit[JIT_TCC] = true;
     cfg.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "RedisEdge"
-
-function on_bad_conn(conn, err, success)
-    local st = get_global_obj("redis_edge_st")
-    if (success == 0 or not success) and err ~= nil then
-        st.ok = st.ok + 1
-    end
-    st.done = true
-end
-
-function on_ping(conn, err, result)
-    local st = get_global_obj("redis_edge_st")
-    if err == nil and result ~= nil then
-        st.ok = st.ok + 1
-    end
-    conn:close()
-    st.done = true
-end
-
-function on_good_conn(conn, err, success)
-    local st = get_global_obj("redis_edge_st")
-    if (success == 1 or success == true) and err == nil then
-        st.ok = st.ok + 1
-    end
-    st.done = true
-end
-
-local function wait_done(st)
-    st.done = false
-    for i = 1, 2000 do
-        runtime.tick()
-        if st.done then return true end
-        os.sleep(1)
-    end
-    return false
-end
-
-function run_edge_cases()
-    local st = new_global_obj("redis_edge_st", "state")
-    st.done = false
-    st.ok = 0
-
-    local bad = redis.connect({host = "127.0.0.1", port = 1}, "RedisEdge.on_bad_conn")
-    wait_done(st)
-    bad:close()
-
-    local conn = redis.connect({host = "127.0.0.1", port = 6379}, "RedisEdge.on_good_conn")
-    if not wait_done(st) then return -1 end
-    conn:command({"PING"}, "RedisEdge.on_ping")
-    if not wait_done(st) then return -2 end
-    runtime.tick()
-    return st.ok
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./redis/test_redis_connect_error_close_in_callback.lua"),
                   cfg);
     int64_t r = 0;
     Call(s, JIT_INTERP, "RedisEdge.run_edge_cases", r);
@@ -251,29 +197,7 @@ TEST(test_redis, connect_to_silent_peer_times_out) {
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "RedisTimeout"
-function on_timeout(conn, err, success)
-    local st = get_global_obj("redis_timeout_st")
-    st.err = tostring(err)
-    if conn ~= nil then pcall(function() conn:close() end) end
-    st.done = true
-end
-function run_timeout()
-    local st = new_global_obj("redis_timeout_st", "state")
-    st.done = false
-    redis.connect({host = "127.0.0.1", port = 19991, timeout_ms = 50}, "RedisTimeout.on_timeout")
-    for i = 1, 3000 do
-        runtime.tick()
-        if st.done then break end
-        os.sleep(1)
-    end
-    print("REDIS TIMEOUT", st.done, st.err)
-    if not st.done then return -1 end
-    if not string.find(st.err, "timeout", 1, true) then return -2 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./redis/test_redis_connect_silent_peer_timeout.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "RedisTimeout.run_timeout", r);
@@ -287,27 +211,7 @@ TEST(test_redis, connect_to_unresolvable_hostname_reports_connect_failure) {
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "RedisBadHost"
-function on_connect(conn, err, success)
-    local st = get_global_obj("redis_bad_host_st")
-    st.err = tostring(err)
-    st.done = true
-end
-function run_bad_host()
-    local st = new_global_obj("redis_bad_host_st", "state")
-    st.done = false
-    redis.connect({host = "256.256.256.256", port = 6379, timeout_ms = 500}, "RedisBadHost.on_connect")
-    for i = 1, 2000 do
-        runtime.tick()
-        if st.done then break end
-        os.sleep(1)
-    end
-    if not st.done then return -1 end
-    if not string.find(st.err, "connect failed", 1, true) then return -2 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./redis/test_redis_unresolvable_hostname.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "RedisBadHost.run_bad_host", r);

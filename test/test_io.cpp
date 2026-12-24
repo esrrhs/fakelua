@@ -305,14 +305,7 @@ TEST(test_io, delete_state_without_close) {
     State *s = FakeluaNewState();
     ASSERT_NE(s, nullptr);
     CompileConfig config;
-    CompileString(s, R"(
-function test_io_delete_state_without_close()
-    local f = io.tmpfile()
-    if f == nil then return 0 end
-    f:write("hello")
-    return 6000
-end
-)",
+    CompileString(s, ReadLuaSource("./io/test_io_delete_state_without_close.lua"),
                   config);
     double res = 0;
     CallAll(s, "test_io_delete_state_without_close", res);
@@ -1060,23 +1053,7 @@ TEST(test_io, numeric_read_formats_default_input_and_current_lines) {
 
 TEST(test_io, iterator_after_group_destruction_and_standard_handle_close_contracts) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        function io_iterator_factory()
-            local file = io.tmpfile()
-            assert(file:write("line\n"))
-            assert(file:seek("set", -1) == nil)
-            file:seek("set", 0)
-            io.input(file)
-            return file, file:lines()
-        end
-        function io_standard_close_contracts()
-            assert(io.stdin:close() and io.stdout:close() and io.stderr:close())
-            assert(not pcall(function() return io.read("invalid-format") end))
-            local pending = io.popen("echo io_lifecycle", "r")
-            assert(pending ~= nil)
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./io/test_io_iterator_after_group_destruction.lua"),
                   {});
     CVar result = CallByNameArgs(state.GetState(), JIT_INTERP, "io_iterator_factory", 0, nullptr);
     CVar file = inter::GetMultiCVarElement(result, 0);
@@ -1095,13 +1072,7 @@ TEST(test_io, iterator_after_group_destruction_and_standard_handle_close_contrac
 #if !defined(_WIN32)
 TEST(test_io, popen_rejects_invalid_mode_without_spawning) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        function invalid_pipe_mode_contract()
-            local file, message = io.popen("unused_command", "invalid-mode")
-            assert(file == nil and type(message) == "string" and #message > 0)
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./io/test_io_popen_invalid_mode.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "invalid_pipe_mode_contract", result);
@@ -1112,35 +1083,7 @@ TEST(test_io, popen_rejects_invalid_mode_without_spawning) {
 TEST(test_io, file_read_numeric_byte_counts_and_limits) {
     FakeluaStateGuard guard;
     State *s = guard.GetState();
-    CompileString(s, R"LUA(
-package "IoReadNum"
-function test_numeric_reads()
-    local path = os.tmpname()
-    local wf = io.open(path, "wb")
-    wf:write("abcdef")
-    wf:close()
-
-    local rf = io.open(path, "rb")
-    local z1 = rf:read(0)
-    local p1 = rf:read(3)
-    local p2 = rf:read(10)
-    local eof_z = rf:read(0)
-    local eof_n = rf:read(4)
-    local ok_neg = pcall(function() return rf:read(-1) end)
-    local ok_big = pcall(function() return rf:read(100000000) end)
-    rf:close()
-    os.remove(path)
-
-    if z1 ~= "" then return -1 end
-    if p1 ~= "abc" then return -2 end
-    if not ok_neg and ok_big then return -3 end
-    if p2 ~= "def" then return -4 end
-    if eof_z ~= nil then return -5 end
-    if eof_n ~= nil then return -6 end
-    if ok_big then return -7 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./io/test_file_read_numeric_byte_counts.lua"),
                   {});
     int64_t r = 0;
     CallAll(s, "IoReadNum.test_numeric_reads", r);
@@ -1149,38 +1092,7 @@ end
 
 TEST(test_io, multi_format_numeric_reads) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        package "main"
-        function test_multi_num_read()
-            local path = os.tmpname()
-            local w = io.open(path, "wb")
-            w:write("0123456789")
-            w:close()
-
-            local r = io.open(path, "rb")
-            local e0, s1, s2, eof_n = r:read(0, 4, 6, 5)
-            local eof_z = r:read(0)
-            r:close()
-
-            local r2 = io.open(path, "rb")
-            local ok_big = pcall(function() return r2:read(1, 70 * 1024 * 1024) end)
-            r2:close()
-
-            local r3 = io.open(path, "rb")
-            local ok_neg = pcall(function() return r3:read(2, -5) end)
-            r3:close()
-
-            os.remove(path)
-            assert(e0 == "")
-            assert(s1 == "0123")
-            assert(s2 == "456789")
-            assert(eof_n == nil)
-            assert(eof_z == nil)
-            assert(ok_big == false)
-            assert(ok_neg == false)
-            return 1
-        end
-    )", {});
+    CompileString(state.GetState(), ReadLuaSource("./io/test_multi_format_numeric_reads.lua"), {});
     int64_t r = 0;
     Call(state.GetState(), JIT_TCC, "test_multi_num_read", r);
     EXPECT_EQ(r, 1);
@@ -1188,33 +1100,7 @@ TEST(test_io, multi_format_numeric_reads) {
 
 TEST(test_io, numeric_byte_counts_zero_negative_and_past_end_reads) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_io_numeric_reads()
-            local path = os.tmpname()
-            local f = io.open(path, "w")
-            f:write("abcdef")
-            f:close()
-            f = io.open(path, "r")
-            local a = f:read(2)
-            print("IO a", a)
-            local z = f:read(0)
-            print("IO z", z)
-            local neg = pcall(function() return f:read(-1) end)
-            print("IO neg", neg)
-            local fl = f:read(2.0)
-            print("IO fl", fl)
-            local rest = f:read(100)
-            print("IO rest", rest)
-            local eof = f:read(3)
-            print("IO eof", eof)
-            local z2 = f:read(0)
-            print("IO z2", z2)
-            f:close()
-            os.remove(path)
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./io/test_numeric_reads_zero_negative_past_end.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_io_numeric_reads", result);

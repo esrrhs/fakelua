@@ -813,7 +813,7 @@ TEST(test_net, tls_client_reports_invalid_ca_without_starting_connection) {
 
 TEST(test_net, explicit_group_destruction_unregisters_live_wrapper) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(function live_wrapper_factory() return net.server({ip = "127.0.0.1", port = 19979}) end)", {});
+    CompileString(state.GetState(), ReadLuaSource("./net/test_net_live_wrapper_factory.lua"), {});
     CVar value = CallByNameArgs(state.GetState(), JIT_INTERP, "live_wrapper_factory", 0, nullptr);
     auto *object = NativeObject::Unwrap(value);
     ASSERT_NE(object, nullptr);
@@ -853,29 +853,7 @@ TEST(test_net, callback_send_queue_limit_and_deferred_invalid_destination) {
         return inter::NativeToFakeluaNil(s);
     });
     RegisterNativeFunction(state.GetState(), "queue_pressure_done", 0, false, [&](State *s, CVar *, int) { return inter::NativeToFakeluaBool(s, dispatched); });
-    CompileString(state.GetState(), R"(
-        function queue_limit_contract(server, connid)
-            assert(server:send(999999, "invalid destination"))
-            for i = 1, 4095 do assert(server:send(connid, "")) end
-            assert(not server:send(connid, "queue is bounded"))
-        end
-        function queue_server_factory()
-            local server = net.server({ip = "127.0.0.1", port = 19989, framer = "raw"})
-            server:dispatch("cpp_queue_pressure")
-            return server
-        end
-        function queue_client_contract()
-            local client = net.client({ip = "127.0.0.1", port = 19989, framer = "raw"})
-            for i = 1, 1000 do
-                runtime.tick()
-                if queue_pressure_done() then break end
-                os.sleep(1)
-            end
-            client:close()
-            assert(queue_pressure_done())
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./net/test_net_callback_send_queue_limit.lua"),
                   {});
     server = CallByNameArgs(state.GetState(), JIT_INTERP, "queue_server_factory", 0, nullptr);
     int64_t result = 0;
@@ -892,40 +870,7 @@ TEST(test_net, connected_udp_callback_echo_directive) {
         return inter::NativeToFakeluaNil(s);
     });
     RegisterNativeFunction(state.GetState(), "connected_udp_done", 0, false, [&](State *s, CVar *, int) { return inter::NativeToFakeluaBool(s, received); });
-    CompileString(state.GetState(), R"(
-        function udp_server_directive(kind, connid, data, length, reason)
-            if kind == "recv" then
-                if data == "start" then return "echo", "server-reply" end
-                assert(data == "client-echo")
-                connected_udp_seen()
-                return "close", nil
-            end
-            return nil
-        end
-        function udp_client_directive(kind, connid, data, length, reason)
-            if kind == "recv" then
-                assert(data == "server-reply")
-                return "echo", "client-echo"
-            end
-            return nil
-        end
-        function connected_udp_directive_contract()
-            local server = net.udp_server({ip = "127.0.0.1", port = 0})
-            local client = net.udp_client({ip = "127.0.0.1", port = server:get_port()})
-            server:dispatch("udp_server_directive")
-            client:dispatch("udp_client_directive")
-            assert(client:send("start"))
-            for i = 1, 1000 do
-                runtime.tick()
-                if connected_udp_done() then break end
-                os.sleep(1)
-            end
-            client:close()
-            server:close()
-            assert(connected_udp_done())
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./net/test_net_connected_udp_echo_directive.lua"),
                   {});
     int64_t result = 0;
     Call(state.GetState(), JIT_INTERP, "connected_udp_directive_contract", result);
@@ -935,34 +880,7 @@ TEST(test_net, connected_udp_callback_echo_directive) {
 
 TEST(test_net, tcp_callback_lua_error_propagates_out_of_tick) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        package "main"
-        function throwing_tcp_cb(kind, connid, data, length, reason)
-            if kind == "recv" then
-                error("net_cb_intentional_boom")
-            end
-            return nil
-        end
-        function run_tcp_cb_error()
-            local srv = net.udp_server({ip = "127.0.0.1", port = 0})
-            local cli = net.udp_client({ip = "127.0.0.1", port = srv:get_port()})
-            srv:dispatch("throwing_tcp_cb")
-            local caught = false
-            local ok, err = pcall(function()
-                for i = 1, 200 do
-                    runtime.tick()
-                    if i == 1 then cli:send("trigger") end
-                    os.sleep(1)
-                end
-            end)
-            cli:close()
-            srv:close()
-            if not ok and string.find(tostring(err), "net_cb_intentional_boom", 1, true) then
-                caught = true
-            end
-            return caught and 1 or 0
-        end
-    )", {});
+    CompileString(state.GetState(), ReadLuaSource("./net/test_udp_callback_lua_error_propagates.lua"), {});
     int64_t r = 0;
     Call(state.GetState(), JIT_INTERP, "run_tcp_cb_error", r);
     EXPECT_EQ(r, 1);
@@ -970,38 +888,7 @@ TEST(test_net, tcp_callback_lua_error_propagates_out_of_tick) {
 
 TEST(test_net, wss_client_strips_port_and_brackets_from_ws_host_for_tls) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function on_wss_host_event(type, connid, data, len, reason)
-        end
-        local function try_client(server_port, ws_host)
-            local ok, client = pcall(function()
-                return net.ws_client({ip = "127.0.0.1", port = server_port, ws_path = "/", tls = true, tls_verify = true, tls_ca = "./tls/cert.pem", ws_host = ws_host})
-            end)
-            if not ok or client == nil then return false end
-            client:dispatch("on_wss_host_event")
-            for i = 1, 60 do
-                runtime.tick()
-                os.sleep(1)
-            end
-            client:close()
-            return true
-        end
-        function test_wss_host_forms()
-            local server = net.ws_server({ip = "127.0.0.1", port = 19994, maxconn = 10, ws_path = "/", tls = true, cert = "./tls/cert.pem", key = "./tls/key.pem"})
-            server:dispatch("on_wss_host_event")
-            local port = 19994
-            if port == nil or port == 0 then port = server:get_port() end
-            if port == nil or port == 0 then server:close(); return -1 end
-            local a = try_client(port, "localhost:" .. tostring(port))
-            local b = try_client(port, "[::1]:" .. tostring(port))
-            local c = try_client(port, "127.0.0.1:" .. tostring(port))
-            for i = 1, 20 do runtime.tick() end
-            server:close()
-            if not a then return -2 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./net/test_wss_client_host_forms.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_wss_host_forms", result);
@@ -1010,17 +897,7 @@ TEST(test_net, wss_client_strips_port_and_brackets_from_ws_host_for_tls) {
 
 TEST(test_net, udp_client_requires_config_table_and_udp_server_defaults) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_udp_config_defaults()
-            if pcall(function() return net.udp_client() end) then return -1 end
-            local ok, server = pcall(function() return net.udp_server() end)
-            if ok and server ~= nil then server:close() end
-            local ok2, client = pcall(function() return net.udp_client({ip = "127.0.0.1", port = 19995}) end)
-            if ok2 and client ~= nil then client:close() end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./net/test_udp_client_config_defaults.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_udp_config_defaults", result);
@@ -1033,28 +910,7 @@ TEST(test_net, udp_server_event_log_drops_oldest_events_after_limit) {
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "NetEvents"
-function run_events()
-    local server = net.udp_server({ ip = "127.0.0.1", port = 0 })
-    local port = server:get_port()
-    local client = net.udp_client({ ip = "127.0.0.1", port = port })
-    for i = 1, 1200 do
-        client:send("p" .. i)
-        runtime.tick()
-    end
-    for i = 1, 200 do runtime.tick() end
-    local recv = server:get_recv_count()
-    local events = server:get_events()
-    local n = 0
-    if type(events) == "table" then for _ in pairs(events) do n = n + 1 end end
-    server:close()
-    client:close()
-    print("NET EVENTS", recv, n)
-    if recv < 1024 then return -1 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./net/test_udp_server_event_log_limit.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "NetEvents.run_events", r);
@@ -1067,28 +923,7 @@ TEST(test_net, close_inside_udp_receive_callback_is_deferred_until_tick_unwinds)
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "NetCloseInCb"
-function on_server(type, connid, data, len, reason)
-    if type == "recv" then
-        local st = get_global_obj("net_close_cb_st")
-        st.server:close()
-        st.closed = st.closed + 1
-    end
-end
-function run_close_in_cb()
-    local st = new_global_obj("net_close_cb_st", "state")
-    st.closed = 0
-    local server = net.udp_server({ ip = "127.0.0.1", port = 0 })
-    st.server = server
-    server:dispatch("NetCloseInCb.on_server")
-    local client = net.udp_client({ ip = "127.0.0.1", port = server:get_port() })
-    client:send("hello")
-    for i = 1, 100 do runtime.tick() end
-    client:close()
-    return st.closed
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./net/test_udp_close_inside_receive_callback.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "NetCloseInCb.run_close_in_cb", r);
@@ -1101,29 +936,7 @@ TEST(test_net, custom_parser_error_is_captured_during_tick_and_rethrown_afterwar
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "NetParserErr"
-function bad_parser(buf)
-    error("parser boom")
-end
-function on_server(kind, connid, data, length, reason)
-end
-function run_parser_error()
-    local server = net.server({ ip = "127.0.0.1", port = 19967, parser = "NetParserErr.bad_parser" })
-    server:dispatch("NetParserErr.on_server")
-    local client = net.client({ ip = "127.0.0.1", port = 19967 })
-    for i = 1, 100 do runtime.tick() os.sleep(1) end
-    client:send("hello")
-    local ok, err = pcall(function()
-        for i = 1, 100 do runtime.tick() os.sleep(1) end
-    end)
-    pcall(function() client:close() end)
-    pcall(function() server:close() end)
-    if ok then return -1 end
-    if not string.find(tostring(err), "parser boom", 1, true) then return -2 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./net/test_custom_parser_error_rethrown.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "NetParserErr.run_parser_error", r);
@@ -1241,43 +1054,7 @@ TEST(test_net, tcp_client_callback_returning_echo_sends_reply_back_to_server) {
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "NetClientEcho"
-function on_server(kind, connid, data, length, reason)
-    local st = get_global_obj("net_client_echo_st")
-    if kind == "recv" then
-        st.server_recv = st.server_recv + 1
-        st.last = data
-        if data == "hi" then return "echo", "srv:" .. data end
-    end
-end
-function on_client(kind, connid, data, length, reason)
-    if kind == "recv" and data == "srv:hi" then return "echo", "cli:" .. data end
-end
-function run_client_echo()
-    local st = new_global_obj("net_client_echo_st", "state")
-    st.server_recv = 0
-    st.last = ""
-    local server = net.server({ ip = "127.0.0.1", port = 19981 })
-    server:dispatch("NetClientEcho.on_server")
-    local client = net.client({ ip = "127.0.0.1", port = 19981 })
-    client:dispatch("NetClientEcho.on_client")
-    for i = 1, 100 do runtime.tick() os.sleep(1) end
-    client:send("hi")
-    for i = 1, 300 do
-        runtime.tick()
-        if st.server_recv >= 2 then break end
-        os.sleep(1)
-    end
-    local n = st.server_recv
-    local last = st.last
-    client:close()
-    server:close()
-    if n < 2 then return -1 end
-    if last ~= "cli:srv:hi" then return -2 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./net/test_tcp_client_callback_echo_reply.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "NetClientEcho.run_client_echo", r);

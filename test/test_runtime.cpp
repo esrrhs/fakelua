@@ -17,6 +17,7 @@
 #include "var/var_string.h"
 #include "var/var_table.h"
 #include "var/var_type.h"
+#include "test_jit.h"
 #include "gtest/gtest.h"
 #include <cmath>
 #include <cstring>
@@ -845,19 +846,7 @@ TEST(runtime, multireturn_argument_limit_is_checked_for_named_and_closure_calls)
         for (int i = 0; i < count; ++i) inter::SetMultiCVarElement(result, i, inter::NativeToFakeluaInt(s, 1));
         return result;
     });
-    std::string prefix;
-    for (size_t i = 1; i < kMaxFunctionInputParams; ++i) prefix += "1,";
-    std::string source = "function named_arity_target(...) return runtime_arg_count(...) end\n";
-    for (bool closure: {false, true}) {
-        for (bool tail: {false, true}) {
-            const std::string name = std::string(closure ? "closure" : "named") + (tail ? "_tail" : "_regular");
-            source += "function limit_" + name + "(count)\n";
-            if (closure) source += "local target = runtime_opaque_closure(function(...) return runtime_arg_count(...) end)\n";
-            const std::string call = (closure ? "target(" : "named_arity_target(") + prefix + "runtime_expanded_values(count))";
-            source += tail ? "return " + call + "\n" : "local result = " + call + "\nreturn result\n";
-            source += "end\n";
-        }
-    }
+    const std::string source = ReadLuaSource("./jit/test_runtime_multireturn_argument_limit.lua");
     CompileString(s, source, {});
     for (auto backend: AllJitTypes()) {
         for (const char *suffix: {"named_regular", "named_tail", "closure_regular", "closure_tail"}) {
@@ -967,7 +956,7 @@ TEST(runtime, interpreter_bytecode_empty_functions_upvalues_and_box_validation) 
 
 TEST(runtime, interpreter_tail_call_flattens_nonfinal_multi_and_missing_named_backend) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), "function tail_abi_target(first, second) return first, second end", {});
+    CompileString(state.GetState(), ReadLuaSource("./jit/test_runtime_tail_abi_target.lua"), {});
     InterpUnit unit;
     unit.state = state.GetState();
     FuncProto function;
@@ -992,14 +981,14 @@ TEST(runtime, interpreter_tail_call_flattens_nonfinal_multi_and_missing_named_ba
     CompileConfig config;
     DisableAllJit(config);
     config.disable_jit[JIT_GCC] = false;
-    CompileString(state.GetState(), "function gcc_only_tail_target(value) return value end", config);
+    CompileString(state.GetState(), ReadLuaSource("./jit/test_runtime_gcc_only_tail_target.lua"), config);
     function.constants[0] = inter::NativeToFakeluaString(state.GetState(), "gcc_only_tail_target");
     EXPECT_THROW(InterpreterExecute(state.GetState(), &function, values, 2, nullptr), std::exception);
 }
 
 TEST(runtime, generated_call_abi_rejects_out_of_range_argument_metadata) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), "function host_abi_target() return 7 end", {});
+    CompileString(state.GetState(), ReadLuaSource("./jit/test_runtime_host_abi_target.lua"), {});
     void *address = state.GetState()->GetVM().GetFunction("host_abi_target").GetAddr(JIT_GCC);
     ASSERT_NE(address, nullptr);
     EXPECT_THROW(inter::DispatchCall(state.GetState(), address, nullptr, 33, JIT_GCC), std::exception);
@@ -1285,21 +1274,7 @@ TEST(runtime, flua_rt_bytecode_loader_constants_and_error_paths) {
     CompileConfig cfg;
     cfg.disable_jit[JIT_TCC] = true;
     cfg.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "rt_bc_test"
-function run_bad_bc()
-    flua_rt.set_log_level(4)
-    local vm = flua_rt.create_vm(4, {"arg1", "arg2"})
-    local ok1, err1 = flua_rt.load_bc(vm, "BADMAGIC", "bad.lua")
-    local ok2, err2 = flua_rt.load_bc(999999, "BADMAGIC", "bad.lua")
-    flua_rt.destroy_vm(vm)
-    flua_rt.destroy_vm(999999)
-    if (not ok1) and err1 ~= nil and (not ok2) and err2 ~= nil then
-        return 1
-    end
-    return 0
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./jit/test_runtime_flua_rt_bad_bytecode.lua"),
                   cfg);
     int64_t ok = 0;
     Call(s, JIT_INTERP, "rt_bc_test.run_bad_bc", ok);
@@ -1426,51 +1401,7 @@ TEST(runtime, interpreter_string_and_table_method_calls_tail_and_multi) {
     CompileConfig cfg;
     cfg.disable_jit[JIT_TCC] = true;
     cfg.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "InterpMethod"
-local function pair()
-    return 10, 20
-end
-function combine_multi()
-    return 1, 2, pair()
-end
-function test_combine_sum()
-    local a, b, c, d = combine_multi()
-    return a + b + c + d
-end
-function test_str_method_tail()
-    local str = "abc"
-    return str:upper()
-end
-function test_table_method_same_name_as_string()
-    local obj = {}
-    obj.base = 5
-    obj.upper = function(self, x, y)
-        return self.base + x + y
-    end
-    obj.sub = function(self, ...)
-        local a, b = ...
-        return self.base + a + b
-    end
-    local v1 = obj:upper(pair())
-    local v2 = obj:sub(pair())
-    return v1 + v2
-end
-function test_table_method_tail()
-    local obj = {}
-    obj.base = 7
-    obj.upper = function(self, x)
-        return self.base + x
-    end
-    return obj:upper(3)
-end
-function test_table_method_non_function_error()
-    local obj = {}
-    obj.upper = 123
-    return obj:upper()
-end
-
-)LUA",
+    CompileString(s, ReadLuaSource("./jit/test_runtime_interp_method_calls.lua"),
                   cfg);
 
     int64_t r = 0;
@@ -1493,26 +1424,7 @@ end
 
 TEST(runtime, interpreter_boxed_upvalue_multi_return_and_named_call) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        package "main"
-        function interp_pair(a, b)
-            return a + b, a * b
-        end
-        function interp_boxed_multi(x)
-            local captured = x
-            local function bump()
-                captured = captured + 1
-                return captured
-            end
-            bump()
-            return captured, interp_pair(captured, 3)
-        end
-        function interp_named_caller()
-            local a, b, c = interp_boxed_multi(4)
-            local p1, p2 = interp_pair(a, b)
-            return a + b + c + p1 + p2
-        end
-    )", {});
+    CompileString(state.GetState(), ReadLuaSource("./jit/test_runtime_interp_boxed_multi_named_call.lua"), {});
     int64_t r = 0;
     Call(state.GetState(), JIT_INTERP, "interp_named_caller", r);
     EXPECT_EQ(r, 81);
@@ -1524,14 +1436,7 @@ TEST(runtime, interpreter_closure_capturing_more_than_sixteen_upvalues) {
     CompileConfig config;
     DisableAllJit(config);
     config.disable_jit[JIT_INTERP] = false;
-    std::string src = "package \"main\"\nfunction many_upvalues()\n";
-    std::string sum;
-    for (int i = 1; i <= 20; ++i) {
-        src += "    local v" + std::to_string(i) + " = " + std::to_string(i) + "\n";
-        sum += (i > 1 ? " + " : "") + std::string("v") + std::to_string(i);
-    }
-    src += "    local function inner() return " + sum + " end\n    return inner()\nend\n";
-    CompileString(s, src, config);
+    CompileString(s, ReadLuaSource("./jit/test_runtime_closure_many_upvalues.lua"), config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "many_upvalues", r);
     EXPECT_EQ(r, 210);

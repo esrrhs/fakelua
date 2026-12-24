@@ -154,10 +154,7 @@ TEST(test_http, close_delimited_response_waits_for_eof_and_preserves_body) {
     });
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
-    CompileString(s, R"(
-        function close_delimited_http_done(req, err, response) record_close_delimited_http(req, err, response) end
-        function start_close_delimited_http() return http.get("http://127.0.0.1:19975/", "close_delimited_http_done") end
-    )",
+    CompileString(s, ReadLuaSource("./http/test_http_close_delimited_response.lua"),
                   config);
     net::NetConfig server_config;
     server_config.port = 19975;
@@ -198,18 +195,7 @@ TEST(test_http, bodyless_requests_scalar_reply_and_unknown_status_reason) {
     auto *s = state.GetState();
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
-    CompileString(s, R"(
-        function bodyless_http_handler(kind, connid, request)
-            assert(kind == "request" and request.method == "GET" and request.body == "")
-            if request.path == "/scalar" then return "scalar body" end
-            return {status = 599, body = "custom body"}
-        end
-        function start_bodyless_http_server()
-            local server = http.server({ip = "127.0.0.1", port = 19976})
-            server:dispatch("bodyless_http_handler")
-            return 1
-        end
-    )",
+    CompileString(s, ReadLuaSource("./http/test_http_bodyless_requests_scalar_reply.lua"),
                   config);
     int64_t started = 0;
     Call(s, JIT_GCC, "start_bodyless_http_server", started);
@@ -241,7 +227,7 @@ TEST(test_http, bodyless_requests_scalar_reply_and_unknown_status_reason) {
 
 TEST(test_http, explicit_group_destruction_unregisters_live_wrapper) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(function live_wrapper_factory() return http.server({ip = "127.0.0.1", port = 0}) end)", {});
+    CompileString(state.GetState(), ReadLuaSource("./http/test_http_live_wrapper_factory.lua"), {});
     CVar value = CallByNameArgs(state.GetState(), JIT_INTERP, "live_wrapper_factory", 0, nullptr);
     auto *object = NativeObject::Unwrap(value);
     ASSERT_NE(object, nullptr);
@@ -341,58 +327,9 @@ NIapawIWFe0HUuJWcGGWsaX5Ie2gfIRYIryhUbKGShT5EyQVaf27mp0ClRJQh8w8
 TEST(test_http, https_requests_verify_ip_hostname_and_ipv6_peers) {
     TempSanTlsFiles tls;
     FakeluaStateGuard state;
-    const std::string lua_code =
-        std::string(R"LUA(
-        package "main"
-        local CERT_PATH = ")LUA") + tls.cert_path +
-        std::string(R"LUA("
-        local KEY_PATH = ")LUA") + tls.key_path +
-        std::string(R"LUA("
-        local results = {}
-        function on_verified_client(req, err, resp)
-            req.done = true
-            req.err = err
-            if resp ~= nil then req.status = resp.status; req.body = resp.body end
-        end
-        local function fetch(srv_ip, url, opts)
-            local cfg = {ip = srv_ip, port = 0, tls = true, cert = CERT_PATH, key = KEY_PATH}
-            local srv = http.server(cfg)
-            srv:dispatch("on_server")
-            local port = srv.port
-            if port == nil or port == 0 then port = srv:get_port() end
-            if port == nil or port == 0 then srv:close(); return nil, "no port" end
-            opts.url = url .. tostring(port) .. "/ping"
-            opts.timeout_ms = 3000
-            local req = http.request(opts, "on_verified_client")
-            for i = 1, 3000 do
-                runtime.tick()
-                if req.done then break end
-                os.sleep(1)
-            end
-            srv:close()
-            return req, nil
-        end
-        function on_server(typ, connid, req)
-            if typ ~= "request" then return end
-            return {status = 200, body = "hello:" .. tostring(req.path)}
-        end
-        function test_https_verified_peers()
-            local ip_req = fetch("127.0.0.1", "https://127.0.0.1:", {tls_verify = true, tls_ca = CERT_PATH})
-            local ip_ok = ip_req ~= nil and ip_req.done and ip_req.err == nil and ip_req.status == 200 and ip_req.body == "hello:/ping"
-            local name_req = fetch("127.0.0.1", "https://localhost:", {tls_verify = true, tls_ca = CERT_PATH})
-            local name_done = name_req ~= nil and name_req.done
-            local default_req = fetch("127.0.0.1", "https://127.0.0.1:", {tls_verify = true})
-            local default_done = default_req ~= nil and default_req.done
-            local v6_started, v6_req = pcall(fetch, "::1", "https://[::1]:", {tls_verify = true, tls_ca = CERT_PATH})
-            if not v6_started then v6_req = nil end
-            local v6_done = v6_req == nil or v6_req.done
-            if not ip_ok then return -1 end
-            if not name_done then return -2 end
-            if not default_done then return -3 end
-            if not v6_done then return -4 end
-            return 1
-        end
-    )LUA");
+    std::string lua_code = ReadLuaSource("./http/test_https_verified_peers.lua");
+    lua_code.replace(lua_code.find("__CERT_PATH__"), std::string("__CERT_PATH__").size(), tls.cert_path);
+    lua_code.replace(lua_code.find("__KEY_PATH__"), std::string("__KEY_PATH__").size(), tls.key_path);
     CompileString(state.GetState(), lua_code, {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_https_verified_peers", result);
@@ -402,41 +339,8 @@ TEST(test_http, https_requests_verify_ip_hostname_and_ipv6_peers) {
 TEST(test_http, request_rejects_non_table_config_and_bracketed_ipv6_url_host) {
     TempSanTlsFiles tls;
     FakeluaStateGuard state;
-    const std::string lua_code =
-        std::string(R"LUA(
-        package "main"
-        local CERT_PATH = ")LUA") + tls.cert_path +
-        std::string(R"LUA("
-        function on_ipv6_client(req, err, resp)
-            req.done = true
-            req.err = err
-        end
-        function test_http_request_config_and_ipv6_host()
-            if pcall(function() return http.request("http://127.0.0.1/", "cb") end) then return -1 end
-            if pcall(function() return http.request(42) end) then return -2 end
-            local ok, req = pcall(function()
-                return http.request({url = "https://[::1]:9/ping", tls_verify = true, tls_ca = CERT_PATH, timeout_ms = 500}, "on_ipv6_client")
-            end)
-            if ok and req ~= nil then
-                for i = 1, 600 do
-                    runtime.tick()
-                    if req.done then break end
-                    os.sleep(1)
-                end
-            end
-            local ok2, req2 = pcall(function()
-                return http.request({url = "https://[::1]:9/ping", tls_verify = false, timeout_ms = 500}, "on_ipv6_client")
-            end)
-            if ok2 and req2 ~= nil then
-                for i = 1, 600 do
-                    runtime.tick()
-                    if req2.done then break end
-                    os.sleep(1)
-                end
-            end
-            return 1
-        end
-    )LUA");
+    std::string lua_code = ReadLuaSource("./http/test_http_request_config_ipv6_host.lua");
+    lua_code.replace(lua_code.find("__CERT_PATH__"), std::string("__CERT_PATH__").size(), tls.cert_path);
     CompileString(state.GetState(), lua_code, {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_http_request_config_and_ipv6_host", result);
@@ -449,29 +353,7 @@ TEST(test_http, https_request_with_missing_ca_file_reports_tls_context_failure) 
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "HttpTlsCa"
-function on_done(req, err)
-    local st = get_global_obj("http_tls_ca_st")
-    st.err = tostring(err)
-    st.done = true
-end
-function run_missing_ca()
-    local st = new_global_obj("http_tls_ca_st", "state")
-    st.done = false
-    local cfg = {method = "GET", url = "https://127.0.0.1:1/", timeout_ms = 500, tls_verify = true, tls_ca = "/nonexistent/ca.pem"}
-    local req = http.request(cfg, "HttpTlsCa.on_done")
-    for i = 1, 500 do
-        runtime.tick()
-        if st.done or (type(req) == "table" and req.done) then break end
-        os.sleep(1)
-    end
-    local err = st.err
-    if err == nil and type(req) == "table" then err = tostring(req.err) end
-    print("HTTP CA", st.done, err, type(req) == "table" and req.err)
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./http/test_https_missing_ca.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "HttpTlsCa.run_missing_ca", r);
@@ -484,22 +366,7 @@ TEST(test_http, string_flag_values_enable_tls_verify_and_server_tls) {
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "HttpStrFlag"
-function on_done(req, err)
-end
-function run_string_flags()
-    local ok_req = pcall(function()
-        http.request({method = "GET", url = "https://127.0.0.1:1/", timeout_ms = 200, tls_verify = "yes", tls_ca = "/nonexistent/ca.pem"}, "HttpStrFlag.on_done")
-    end)
-    local ok_srv, srv = pcall(function()
-        return http.server({port = 0, tls = "yes", cert = "/nonexistent/cert.pem", key = "/nonexistent/key.pem"})
-    end)
-    if ok_srv and type(srv) == "table" then pcall(function() srv:close() end) end
-    for i = 1, 20 do runtime.tick() end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./http/test_http_string_flags.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "HttpStrFlag.run_string_flags", r);

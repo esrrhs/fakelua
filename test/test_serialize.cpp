@@ -215,7 +215,7 @@ TEST(test_serialize, callback_graph_rejects_cycles_depth_and_nested_closures) {
     DisableAllJit(config);
     config.disable_jit[JIT_INTERP] = false;
     config.debug_mode = false;
-    CompileString(s, "function wire_closure_factory() return function() return 1 end end", config);
+    CompileString(s, ReadLuaSource("./serialize/test_serialize_wire_closure_factory.lua"), config);
     CVar closure = CallByNameArgs(s, JIT_INTERP, "wire_closure_factory", 0, nullptr);
     EXPECT_FALSE(serialize::WireIsSerializable(closure));
     EXPECT_THROW(serialize::WireEncode(closure), std::exception);
@@ -226,29 +226,7 @@ TEST(test_serialize, callback_graph_rejects_cycles_depth_and_nested_closures) {
 
 TEST(test_serialize, unsupported_values_depth_and_malformed_xml_contracts) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        function serialization_boundary_contracts()
-            local unsupported = function() return 1 end
-            for _, encode in ipairs({function(v) return serialize.encode(v) end, function(v) return serialize.text_encode(v) end, function(v) return serialize.xml_encode(v) end}) do
-                local ok, message = pcall(encode, unsupported)
-                assert(not ok and string.find(message, "unsupported", 1, true))
-            end
-            local deep = {}
-            local cursor = deep
-            for i = 1, 65 do local child = {} cursor.next = child cursor = child end
-            for _, encode in ipairs({function(v) return serialize.encode(v) end, function(v) return serialize.text_encode(v) end, function(v) return serialize.xml_encode(v) end}) do
-                local ok, message = pcall(encode, deep)
-                assert(not ok and string.find(message, "nesting too deep", 1, true))
-            end
-            assert(not pcall(function() return serialize.xml_decode("<not-an-archive>") end))
-            local xml = serialize.xml_encode(7)
-            local unknown, replacements = string.gsub(xml, "<kind>2</kind>", "<kind>99</kind>")
-            assert(replacements == 1)
-            local ok, message = pcall(function() return serialize.xml_decode(unknown) end)
-            assert(not ok and string.find(message, "unknown kind", 1, true))
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./serialize/test_serialize_boundary_contracts.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "serialization_boundary_contracts", result);

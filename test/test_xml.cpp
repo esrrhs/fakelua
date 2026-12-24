@@ -211,26 +211,7 @@ TEST(test_xml, repeated_siblings_nested_arrays_and_scalar_roots) {
 
 TEST(test_xml, decode_documents_without_elements_and_encode_sparse_or_keyed_lists) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_xml_document_shapes()
-            local ok_comment, only_comment = pcall(function() return xml.decode("<!-- just a comment -->") end)
-            if ok_comment and type(only_comment) ~= "table" then return -1 end
-            local ok_decl, decl_only = pcall(function() return xml.decode("<?xml version=\"1.0\"?>") end)
-            if ok_decl and type(decl_only) ~= "table" then return -2 end
-            local sparse = xml.encode({root = {[1] = "a", [3] = "b"}})
-            if type(sparse) ~= "string" then return -3 end
-            local zero_key = xml.encode({root = {[0] = "z", name = "n"}})
-            if type(zero_key) ~= "string" then return -4 end
-            local big_key = xml.encode({root = {[2000000] = "big"}})
-            if type(big_key) ~= "string" then return -5 end
-            local bool_val = xml.encode({root = {flag = false, fn_text = "x"}})
-            if string.find(bool_val, "false", 1, true) == nil then return -6 end
-            local with_comment = xml.decode("<root><!-- c --><?pi data?><child>v</child></root>")
-            if type(with_comment) ~= "table" then return -7 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./xml/test_xml_no_element_and_sparse_lists.lua"),
                   {});
     int64_t result = 0;
     for (auto backend: {JIT_INTERP, JIT_TCC, JIT_GCC}) {
@@ -243,26 +224,7 @@ TEST(test_xml, decode_documents_without_elements_and_encode_sparse_or_keyed_list
 
 TEST(test_xml, single_root_with_scalar_value_and_unsupported_child_values) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_xml_scalar_root_values()
-            local s = xml.encode({root = "hello"})
-            if string.find(s, "<root>hello</root>", 1, true) == nil then return -1 end
-            s = xml.encode({root = 42})
-            if string.find(s, "<root>42</root>", 1, true) == nil then return -2 end
-            s = xml.encode({root = 2.5})
-            if string.find(s, "2.5", 1, true) == nil then return -3 end
-                        s = xml.encode({root = {child = function() end, other = "x"}})
-            if type(s) ~= "string" then return -4 end
-            s = xml.encode({root = {list = {1, 2}, names = {first = "a", second = "b"}}})
-            if string.find(s, "names", 1, true) == nil then return -5 end
-            s = xml.encode({alpha = "a", beta = "b"})
-            if string.find(s, "<root>", 1, true) == nil then return -6 end
-            s = xml.encode(function() end)
-            if string.find(s, "<root", 1, true) == nil then return -7 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./xml/test_xml_single_root_scalar_unsupported_children.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_xml_scalar_root_values", result);

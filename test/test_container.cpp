@@ -154,21 +154,7 @@ TEST(test_container, ordered_scalar_keys_normalize_floats_and_reject_references)
 
 TEST(test_container, map_and_set_reject_table_and_function_keys) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_container_invalid_keys()
-
-            local m = container.map()
-            if pcall(function() m:set({}, 1) end) then return -1 end
-            if pcall(function() m:set(function() end, 1) end) then return -2 end
-            local s = container.set()
-            if pcall(function() s:insert({}) end) then return -3 end
-            m:set("a", 1)
-            if m:get("missing") ~= nil then return -4 end
-
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./container/test_container_invalid_keys.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_container_invalid_keys", result);

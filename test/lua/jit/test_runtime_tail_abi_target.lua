@@ -1,0 +1,1 @@
+function tail_abi_target(first, second) return first, second end

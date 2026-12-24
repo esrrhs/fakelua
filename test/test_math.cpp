@@ -1377,16 +1377,7 @@ TEST(test_math, native_extrema_coerce_numeric_strings_and_compare_fractional_val
 
 TEST(test_math, clamp_rejects_float_bounds_in_reverse_order) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_clamp_float_bounds()
-            if math.clamp(1.5, 0.5, 2.5) ~= 1.5 then return -1 end
-            if pcall(function() return math.clamp(1.5, 2.5, 0.5) end) then return -2 end
-            if pcall(function() return math.clamp(1, 2.5, 2) end) then return -3 end
-            if math.clamp(3.5, 0.5, 2.5) ~= 2.5 then return -4 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./math/test_clamp_float_bounds.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_clamp_float_bounds", result);

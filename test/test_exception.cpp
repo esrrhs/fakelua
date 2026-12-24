@@ -4,9 +4,12 @@
 #include "util/debug.h"
 #include "util/exception.h"
 #include "util/string_util.h"
+#include "test_jit.h"
 #include "gtest/gtest.h"
 #include <cstring>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 using namespace fakelua;
 
@@ -876,14 +879,24 @@ TEST(exception, raw_newline_in_short_string) {
         const char *script;
     };
 
-    for (const Case &c: {Case{"double quoted with CR", "function f()\n  local s = \"a\rb\"\n  return s\nend"}, Case{"single quoted with CR", "function f()\n  local s = 'a\rb'\n  return s\nend"},
-                         Case{"double quoted with LF", "function f()\n  local s = \"a\nb\"\n  return s\nend"}, Case{"single quoted with LF", "function f()\n  local s = 'a\nb'\n  return s\nend"}}) {
-        SCOPED_TRACE(c.name);
+    auto with_cr = [](std::string src) {
+        src.replace(src.find("__CR__"), 6, "\r");
+        return src;
+    };
+    const std::vector<std::pair<std::string, std::string>> cases = {
+            {"double quoted with CR", with_cr(ReadLuaSource("./exception/test_raw_cr_in_double_quoted_string.lua"))},
+            {"single quoted with CR", with_cr(ReadLuaSource("./exception/test_raw_cr_in_single_quoted_string.lua"))},
+            {"double quoted with LF", ReadLuaSource("./exception/test_raw_lf_in_double_quoted_string.lua")},
+            {"single quoted with LF", ReadLuaSource("./exception/test_raw_lf_in_single_quoted_string.lua")},
+    };
+    for (const auto &[case_name, case_script]: cases) {
+        const std::string &script_src = case_script;
+        SCOPED_TRACE(case_name);
         FakeluaStateGuard sg;
         auto s = sg.GetState();
         ASSERT_NE(s, nullptr);
         SetDebugLogLevel(s, 0);
-        EXPECT_THROW(CompileString(s, c.script, {}), std::exception);
+        EXPECT_THROW(CompileString(s, script_src, {}), std::exception);
     }
 }
 
@@ -891,13 +904,13 @@ TEST(exception, raw_newline_in_short_string) {
 // 在 Lua 里都是 malformed number。差分 fuzz 反复撞到这一类：只删掉数字和关键字
 // 之间的空格就能构造出来。
 TEST(exception, malformed_number) {
-    for (const char *body: {"local a = 3and 1", "local a = 3or 1", "local a = 1local b = 2", "local a = 5..2", "local a = 0x1g", "local a = 1e2x", "local a = 12abc"}) {
+    for (const char *body: {"./exception/test_malformed_number_digits_followed_by_and.lua", "./exception/test_malformed_number_digits_followed_by_or.lua", "./exception/test_malformed_number_digits_followed_by_local.lua", "./exception/test_malformed_number_digits_followed_by_concat.lua", "./exception/test_malformed_number_hex_followed_by_g.lua", "./exception/test_malformed_number_exponent_followed_by_x.lua", "./exception/test_malformed_number_digits_followed_by_letters.lua"}) {
         SCOPED_TRACE(body);
         FakeluaStateGuard sg;
         auto s = sg.GetState();
         ASSERT_NE(s, nullptr);
         SetDebugLogLevel(s, 0);
-        const std::string script = std::string("function f()\n  ") + body + "\n  return 0\nend";
+        const std::string script = ReadLuaSource(body);
         EXPECT_THROW(CompileString(s, script, {}), std::exception);
     }
 }
@@ -905,39 +918,39 @@ TEST(exception, malformed_number) {
 // --[==[ 是 Lua 的长注释开头，必须由同层级的 ]==] 收尾，否则报 unfinished long comment。
 // 早先 fakelua 只认 --[[ ... --]]，把 --[==[ 当成了行注释，比 Lua 宽松。
 TEST(exception, unfinished_long_comment) {
-    for (const char *body: {"--[[ never closed", "--[==[ never closed", "--[=[ closed at wrong level ]==]"}) {
+    for (const char *body: {"./exception/test_unfinished_long_comment_lua_style.lua", "./exception/test_unfinished_long_comment_leveled.lua", "./exception/test_long_comment_closed_at_wrong_level.lua"}) {
         SCOPED_TRACE(body);
         FakeluaStateGuard sg;
         auto s = sg.GetState();
         ASSERT_NE(s, nullptr);
         SetDebugLogLevel(s, 0);
-        const std::string script = std::string("function f()\n  ") + body + "\n  return 0\nend";
+        const std::string script = ReadLuaSource(body);
         EXPECT_THROW(CompileString(s, script, {}), std::exception);
     }
 }
 
 // Lua 没有一元加号，+1 会报 unexpected symbol。数字字面量因此不能自带正号。
 TEST(exception, no_unary_plus) {
-    for (const char *body: {"local a = +1", "local a = + 1", "local a = 1 + +2", "local a = +0x10"}) {
+    for (const char *body: {"./exception/test_unary_plus_before_integer.lua", "./exception/test_unary_plus_space_before_integer.lua", "./exception/test_unary_plus_after_binary_plus.lua", "./exception/test_unary_plus_before_hex.lua"}) {
         SCOPED_TRACE(body);
         FakeluaStateGuard sg;
         auto s = sg.GetState();
         ASSERT_NE(s, nullptr);
         SetDebugLogLevel(s, 0);
-        const std::string script = std::string("function f()\n  ") + body + "\n  return 0\nend";
+        const std::string script = ReadLuaSource(body);
         EXPECT_THROW(CompileString(s, script, {}), std::exception);
     }
 }
 
 // <const> 变量不能再被赋值，<const> / <close> 之外的属性名 Lua 也不认。
 TEST(exception, local_attrib_errors) {
-    for (const char *body: {"local x <const> = 1\n  x = 2", "local x <const> = 1\n  if true then x = 2 end", "local x <const> = 1\n  local y = 0\n  y, x = 1, 2", "local x <weird> = 1"}) {
+    for (const char *body: {"./exception/test_const_local_reassigned.lua", "./exception/test_const_local_reassigned_in_if_block.lua", "./exception/test_const_local_reassigned_in_multi_assign.lua", "./exception/test_local_unknown_attribute_weird.lua"}) {
         SCOPED_TRACE(body);
         FakeluaStateGuard sg;
         auto s = sg.GetState();
         ASSERT_NE(s, nullptr);
         SetDebugLogLevel(s, 0);
-        const std::string script = std::string("function f()\n  ") + body + "\n  return 0\nend";
+        const std::string script = ReadLuaSource(body);
         EXPECT_THROW(CompileString(s, script, {}), std::exception);
     }
 }
@@ -945,14 +958,13 @@ TEST(exception, local_attrib_errors) {
 // string.sub 的参数校验必须和 Lua 一样严：缺参、非整数下标、非数字字符串都要报错，
 // 不能悄悄返回空串（差分 fuzz 已抓到过）。
 TEST(exception, string_sub_arg_errors) {
-    for (const char *body: {"return string.sub()", "return string.sub(3)", "return string.sub(\"hello\")", "return string.sub(\"hello\", 10.5, 3)", "return string.sub(\"hello\", \"x\", 3)",
-                            "return string.sub(\"hello\", nil, 3)", "local s = \"hello\"\n  return string.sub(s, s, 3)"}) {
+    for (const char *body: {"./exception/test_string_sub_missing_all_arguments.lua", "./exception/test_string_sub_number_without_start_index.lua", "./exception/test_string_sub_missing_start_index.lua", "./exception/test_string_sub_non_integer_start_index.lua", "./exception/test_string_sub_non_numeric_string_index.lua", "./exception/test_string_sub_nil_start_index.lua", "./exception/test_string_sub_string_used_as_index.lua"}) {
         SCOPED_TRACE(body);
         FakeluaStateGuard sg;
         auto s = sg.GetState();
         ASSERT_NE(s, nullptr);
         SetDebugLogLevel(s, 0);
-        const std::string script = std::string("function f()\n  ") + body + "\nend";
+        const std::string script = ReadLuaSource(body);
         ASSERT_NO_THROW(CompileString(s, script, {}));
         for (const auto jit_type: AllJitTypes()) {
             CVar ret;
@@ -963,13 +975,13 @@ TEST(exception, string_sub_arg_errors) {
 
 // Lua 的 .. 只接受字符串和数字；nil / bool / table 拼接必须报错。
 TEST(exception, concat_non_string_value) {
-    for (const char *body: {"return nil .. \"x\"", "return \"x\" .. nil", "return true .. \"x\"", "return {} .. \"x\""}) {
+    for (const char *body: {"./exception/test_concat_nil_on_left.lua", "./exception/test_concat_nil_on_right.lua", "./exception/test_concat_boolean_operand.lua", "./exception/test_concat_table_operand.lua"}) {
         SCOPED_TRACE(body);
         FakeluaStateGuard sg;
         auto s = sg.GetState();
         ASSERT_NE(s, nullptr);
         SetDebugLogLevel(s, 0);
-        const std::string script = std::string("function f()\n  ") + body + "\nend";
+        const std::string script = ReadLuaSource(body);
         ASSERT_NO_THROW(CompileString(s, script, {}));
         for (const auto jit_type: AllJitTypes()) {
             CVar ret;
@@ -1075,19 +1087,7 @@ TEST(exception, undeclared_var_check_allows_module_names) {
     ASSERT_NE(s, nullptr);
     SetDebugLogLevel(s, 0);
 
-    const std::string script = R"(
-function f(x)
-    local t = {}
-    table.insert(t, math.floor(x))
-    local p = math.pi
-    local c = string.charpattern
-    local s = tostring(math.maxinteger)
-    if t[1] == 3 and p > 3.0 and #c == 1 and #s > 0 then
-        return s
-    end
-    return "bad"
-end
-)";
+    const std::string script = ReadLuaSource("./exception/test_exception_undeclared_var_allows_module_names.lua");
     ASSERT_NO_THROW(CompileString(s, script, {}));
 }
 
@@ -1677,8 +1677,8 @@ TEST(exception, init_runtime_error_is_catchable) {
     ASSERT_NE(s, nullptr);
     SetDebugLogLevel(s, 0);
 
-    // b 尚未定义，加法在 __fakelua_init 里就会失败
-    EXPECT_THROW(CompileString(s, "local a = 1\nlocal b = a + b\n", {}), FakeluaException);
+    // a 为 nil，加法在 __fakelua_init 里就会失败
+    EXPECT_THROW(CompileString(s, ReadLuaSource("./exception/test_init_runtime_error_nil_arithmetic.lua"), {}), FakeluaException);
 }
 
 TEST(exception, call_runtime_error_is_catchable) {
@@ -1687,7 +1687,7 @@ TEST(exception, call_runtime_error_is_catchable) {
     ASSERT_NE(s, nullptr);
     SetDebugLogLevel(s, 0);
 
-    CompileString(s, "function call_non_function()\nlocal s = \"hello\"\nreturn string.sub(s, 1, 3)(s)\nend", {});
+    CompileString(s, ReadLuaSource("./exception/test_call_non_function_substring.lua"), {});
 
     for (auto jit_type: AllJitTypes()) {
         double res = 0;
@@ -1936,7 +1936,7 @@ TEST(exception, gcc_cache_preserves_each_string_input_debug_filename) {
     DisableAllJit(cfg);
     cfg.disable_jit[JIT_GCC] = false;
     cfg.debug_mode = false;
-    const std::string source = "function cached_failure()\n local value=nil\n return value.missing\nend\n";
+    const std::string source = ReadLuaSource("./exception/test_gcc_cache_cached_failure_source.lua");
     Compiler first_compiler(first.GetState()), second_compiler(second.GetState());
     const auto a = first_compiler.CompileString(source, cfg);
     const auto b = second_compiler.CompileString(source, cfg);
@@ -1956,10 +1956,7 @@ TEST(exception, gcc_cache_preserves_each_string_input_debug_filename) {
 }
 
 TEST(exception, gcc_cache_failed_init_same_state_retry_all_backends) {
-    const std::string source = R"(
-        local text = retry_init_seed()
-        function retry_init_read() return text end
-    )";
+    const std::string source = ReadLuaSource("./exception/test_exception_gcc_cache_failed_init_retry.lua");
     for (auto type: {JIT_TCC, JIT_GCC, JIT_INTERP}) {
         for (bool debug: {false, true}) {
             SCOPED_TRACE(std::format("backend={} debug={}", static_cast<int>(type), debug));
@@ -2154,12 +2151,7 @@ TEST(exception, gcc_o3_inlined_helper_throw_keeps_leaf_and_caller) {
     cfg.disable_jit[JIT_TCC] = true;
     cfg.disable_jit[JIT_INTERP] = true;
     CompileString(s,
-                  "local function leaf_index(v)\n"
-                  "    return v.missing\n"
-                  "end\n"
-                  "function o3_caller()\n"
-                  "    return leaf_index(nil) + 1\n"
-                  "end\n",
+                  ReadLuaSource("./exception/test_gcc_o3_inlined_helper_leaf_index.lua"),
                   cfg);
     int64_t ret = 0;
     try {
@@ -2182,24 +2174,7 @@ TEST(exception, ordinary_recursion_and_nested_anonymous_closures_keep_all_frames
     sc.log_level = LogLevel::Off;
     FakeluaStateGuard sg(sc);
     State *s = sg.GetState();
-    CompileString(s, R"(
-        function rec_plain(tag, n)
-            if n <= 0 then
-                error(tag)
-            end
-            return (rec_plain(tag, n - 1))
-        end
-
-        function nested_anon()
-            local outer = function()
-                local inner = function()
-                    error("anon_boom")
-                end
-                return (inner())
-            end
-            return (outer())
-        end
-    )",
+    CompileString(s, ReadLuaSource("./exception/test_exception_recursion_and_nested_anonymous_frames.lua"),
                   {});
     for (auto backend: AllJitTypes()) {
         SCOPED_TRACE(JitTypeName(backend));
@@ -2226,30 +2201,7 @@ TEST(exception, deep_recursion_overflow_preserves_shallow_frames_and_marks_omitt
     sc.log_level = LogLevel::Off;
     FakeluaStateGuard sg(sc);
     State *s = sg.GetState();
-    CompileString(s, R"(
-        function deep_ok(tag, n)
-            if n <= 0 then
-                return 1
-            end
-            return 1 + deep_ok(tag, n - 1)
-        end
-
-        function deep_fail(tag, n)
-            if n <= 0 then
-                error(tag)
-            end
-            return (deep_fail(tag, n - 1))
-        end
-
-        function shallow_after_deep()
-            local v = deep_ok("ok", 270)
-            local ok, _ = pcall(function()
-                return deep_fail("caught", 270)
-            end)
-            assert(v == 271 and not ok)
-            error("shallow_boom")
-        end
-    )",
+    CompileString(s, ReadLuaSource("./exception/test_exception_deep_recursion_overflow_frames.lua"),
                   {});
     for (auto backend: AllJitTypes()) {
         SCOPED_TRACE(JitTypeName(backend));
@@ -2279,20 +2231,7 @@ TEST(exception, cross_engine_closure_throw_merges_gcc_and_interp_frames) {
     FakeluaStateGuard sg(sc);
     State *s = sg.GetState();
     CompileString(s,
-                  "local function interp_leaf()\n"
-                  "    error(\"cross_boom\")\n"
-                  "end\n"
-                  "function make_interp_closure()\n"
-                  "    return function()\n"
-                  "        return (interp_leaf())\n"
-                  "    end\n"
-                  "end\n"
-                  "function gcc_invoker(fn)\n"
-                  "    return (fn())\n"
-                  "end\n"
-                  "function run_cross()\n"
-                  "    return 0\n"
-                  "end\n",
+                  ReadLuaSource("./exception/test_cross_engine_closure_throw.lua"),
                   {});
     CVar cl{};
     cl = CallByNameArgs(s, JIT_INTERP, "make_interp_closure", 0, nullptr);
@@ -2349,40 +2288,26 @@ void ExpectRuns(const std::string &src, const char *fn, int expected, const Comp
 }// namespace
 
 TEST(exception, file_level_executable_statements_fail) {
-    ExpectCompileFails("function f() return 1 end\nf()\n", "unsupported file-level statement");
-    ExpectCompileFails("a = 1\n", "unsupported file-level statement");
-    ExpectCompileFails("return 1\n", "unsupported file-level statement");
-    ExpectCompileFails("if true then end\n", "unsupported file-level statement");
-    ExpectCompileFails("while false do end\n", "unsupported file-level statement");
+    ExpectCompileFails(ReadLuaSource("./exception/test_file_level_function_call_statement.lua"), "unsupported file-level statement");
+    ExpectCompileFails(ReadLuaSource("./exception/test_file_level_assignment_statement.lua"), "unsupported file-level statement");
+    ExpectCompileFails(ReadLuaSource("./exception/test_file_level_return_statement.lua"), "unsupported file-level statement");
+    ExpectCompileFails(ReadLuaSource("./exception/test_file_level_if_statement.lua"), "unsupported file-level statement");
+    ExpectCompileFails(ReadLuaSource("./exception/test_file_level_while_statement.lua"), "unsupported file-level statement");
 }
 
 TEST(exception, file_level_local_cannot_be_reassigned) {
-    ExpectCompileFails(R"(
-local a = 1
-function f()
-    a = 2
-    return a
-end
-)", "cannot reassign file-level constant");
+    ExpectCompileFails(ReadLuaSource("./exception/test_exception_file_level_local_reassigned.lua"), "cannot reassign file-level constant");
 }
 
 TEST(exception, implicit_global_read_and_write_fail) {
-    ExpectCompileFails("function main()\n    x = 1\n    return x\nend\n", "no implicit globals");
-    ExpectCompileFails("function main()\n    return x\nend\n", "no implicit globals");
+    ExpectCompileFails(ReadLuaSource("./exception/test_implicit_global_write.lua"), "no implicit globals");
+    ExpectCompileFails(ReadLuaSource("./exception/test_implicit_global_read.lua"), "no implicit globals");
 }
 
 TEST(exception, direct_call_arity_is_compile_time) {
-    const char *header = R"(
-local function g(a, b)
-    return a
-end
-local function h(...)
-    return 7
-end
-)";
-    ExpectCompileFails(std::string(header) + "function few() return g(1) end\n", "wrong number of arguments");
-    ExpectCompileFails(std::string(header) + "function many() return g(1, 2, 3) end\n", "wrong number of arguments");
-    ExpectRuns(std::string(header) + "function vararg_ok() return h(1, 2, 3) end\n", "vararg_ok", 7);
+    ExpectCompileFails(ReadLuaSource("./exception/test_direct_call_too_few_arguments.lua"), "wrong number of arguments");
+    ExpectCompileFails(ReadLuaSource("./exception/test_direct_call_too_many_arguments.lua"), "wrong number of arguments");
+    ExpectRuns(ReadLuaSource("./exception/test_direct_call_vararg_function_accepts_extra.lua"), "vararg_ok", 7);
 }
 
 TEST(exception, named_call_arity_is_runtime) {
@@ -2390,18 +2315,8 @@ TEST(exception, named_call_arity_is_runtime) {
     auto *s = sg.GetState();
     SetDebugLogLevel(s, LogLevel::Off);
     const auto cfg = QuietConfig();
-    ASSERT_NO_THROW(CompileString(s, "package \"Lib\"\nfunction g(a, b)\n    return a\nend\n", cfg));
-    ASSERT_NO_THROW(CompileString(s, R"(
-function call_few()
-    return Lib.g(1)
-end
-function call_many()
-    return Lib.g(1, 2, 3)
-end
-function call_ok()
-    return Lib.g(4, 5)
-end
-)", cfg));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./exception/test_named_call_arity_lib_package.lua"), cfg));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./exception/test_exception_named_call_arity_runtime.lua"), cfg));
     for (const auto jit: AllJitTypes()) {
         int ret = 0;
         EXPECT_THROW(Call(s, jit, "call_few", ret), std::exception);
@@ -2413,7 +2328,7 @@ end
 }
 
 TEST(exception, string_arithmetic_is_not_coerced) {
-    const char *src = "function bad()\n    return \"10\" + 1\nend\n";
+    const std::string src = ReadLuaSource("./exception/test_string_arithmetic_not_coerced.lua");
     FakeluaStateGuard sg;
     SetDebugLogLevel(sg.GetState(), LogLevel::Off);
     ASSERT_NO_THROW(CompileString(sg.GetState(), src, QuietConfig()));
@@ -2430,102 +2345,45 @@ TEST(exception, string_arithmetic_is_not_coerced) {
 }
 
 TEST(exception, method_definition_and_missing_self_fail) {
-    ExpectCompileFails("function T:f(x)\n    return x\nend\n", "Unsupported function name with method definition");
-    ExpectCompileFails(R"(
-local function f(self, x)
-    return x
-end
-function missing()
-    return f()
-end
-)", "wrong number of arguments");
+    ExpectCompileFails(ReadLuaSource("./exception/test_method_definition_colon_syntax.lua"), "Unsupported function name with method definition");
+    ExpectCompileFails(ReadLuaSource("./exception/test_exception_method_definition_missing_self.lua"), "wrong number of arguments");
 }
 
 TEST(exception, kernel_mode_rejects_float_literal_and_division) {
     const auto kernel = KernelConfig();
-    ExpectCompileFails("function f() return 3.14 end\n", "floating-point literal is forbidden in --mode=kernel", kernel);
-    ExpectCompileFails("function f() return 1.0 end\n", "floating-point literal is forbidden in --mode=kernel", kernel);
-    ExpectCompileFails("function f() return 1e2 end\n", "floating-point literal is forbidden in --mode=kernel", kernel);
-    ExpectCompileFails("function f() return -1.5 end\n", "floating-point literal is forbidden in --mode=kernel", kernel);
-    ExpectCompileFails("function f() return 1 / 2 end\n", "float division '/' is forbidden in --mode=kernel", kernel);
-    ExpectCompileFails("function f(a, b)\n    return a / b\nend\n", "float division '/' is forbidden in --mode=kernel", kernel);
-    ExpectRuns(R"(
-function half()
-    local x = 1 / 2
-    local y = 3.14
-    if x == 0.5 and y > 3 then return 1 end
-    return 0
-end
-)", "half", 1);
-    ExpectRuns(R"(
-function kernel_int()
-    local n = 1 + 2 * 3
-    local q = 7 // 2
-    local s = "3.14"
-    if #s ~= 4 then return 0 end
-    if 0x10 ~= 16 then return 0 end
-    return n + q
-end
-)", "kernel_int", 10, kernel);
-    ExpectRuns(R"(
-function slash_text()
-    local s = "1 / 2"
-    if s ~= "1 / 2" then return 0 end
-    return 1
-end
-)", "slash_text", 1, kernel);
+    ExpectCompileFails(ReadLuaSource("./exception/test_kernel_mode_rejects_decimal_literal.lua"), "floating-point literal is forbidden in --mode=kernel", kernel);
+    ExpectCompileFails(ReadLuaSource("./exception/test_kernel_mode_rejects_integral_float_literal.lua"), "floating-point literal is forbidden in --mode=kernel", kernel);
+    ExpectCompileFails(ReadLuaSource("./exception/test_kernel_mode_rejects_exponent_literal.lua"), "floating-point literal is forbidden in --mode=kernel", kernel);
+    ExpectCompileFails(ReadLuaSource("./exception/test_kernel_mode_rejects_negative_float_literal.lua"), "floating-point literal is forbidden in --mode=kernel", kernel);
+    ExpectCompileFails(ReadLuaSource("./exception/test_kernel_mode_rejects_constant_division.lua"), "float division '/' is forbidden in --mode=kernel", kernel);
+    ExpectCompileFails(ReadLuaSource("./exception/test_kernel_mode_rejects_variable_division.lua"), "float division '/' is forbidden in --mode=kernel", kernel);
+    ExpectRuns(ReadLuaSource("./exception/test_kernel_mode_integer_division_half.lua"), "half", 1);
+    ExpectRuns(ReadLuaSource("./exception/test_kernel_mode_integer_arithmetic.lua"), "kernel_int", 10, kernel);
+    ExpectRuns(ReadLuaSource("./exception/test_kernel_mode_slash_inside_string.lua"), "slash_text", 1, kernel);
 }
 
 TEST(exception, leading_and_trailing_dot_floats_default_and_kernel_mode) {
     // Default mode accepts Lua 5.4 leading/trailing decimal-point float literals.
-    ExpectRuns(R"(
-function dot_floats()
-    if .5 ~= 0.5 then return 1 end
-    if 1. ~= 1.0 then return 2 end
-    if .5e2 ~= 50.0 then return 3 end
-    if 1.e2 ~= 100.0 then return 4 end
-    if -.5 ~= -0.5 then return 5 end
-    if -1. ~= -1.0 then return 6 end
-    if 0x.8 ~= 0.5 then return 7 end
-    if 0x1. ~= 1.0 then return 8 end
-    if 0x.8p2 ~= 2.0 then return 9 end
-    if 0x1.p2 ~= 4.0 then return 10 end
-    if math.type(.5) ~= "float" then return 11 end
-    if math.type(1.) ~= "float" then return 12 end
-    if (1. .. "x") ~= "1.0x" then return 13 end
-    if ("a" .. 5) ~= "a5" then return 14 end
-    return 0
-end
-)", "dot_floats", 0);
+    ExpectRuns(ReadLuaSource("./exception/test_leading_and_trailing_dot_floats.lua"), "dot_floats", 0);
 
     // Malformed dot/exponent forms must still be rejected.
-    for (const char *bad: {
-                 "function f() return 1..2 end\n",
-                 "function f() return 1..\"a\" end\n",
-                 "function f() return 0x. end\n",
-                 "function f() return 1.e end\n",
-                 "function f() return .5e end\n",
-                 "function f() return 1.a end\n",
-                 "function f() return .5a end\n",
-                 "function f() return 1.2. end\n",
-                 "function f() return .5. end\n",
-         }) {
-        ExpectCompileFails(bad, "malformed number");
+    for (const char *bad: {"./exception/test_malformed_number_concat_after_integer.lua", "./exception/test_malformed_number_concat_string_after_integer.lua", "./exception/test_malformed_number_hex_dot_without_digits.lua", "./exception/test_malformed_number_trailing_dot_exponent_without_digits.lua", "./exception/test_malformed_number_leading_dot_exponent_without_digits.lua", "./exception/test_malformed_number_trailing_dot_followed_by_letter.lua", "./exception/test_malformed_number_leading_dot_followed_by_letter.lua", "./exception/test_malformed_number_two_dots_after_integer.lua", "./exception/test_malformed_number_two_dots_around_fraction.lua"}) {
+        ExpectCompileFails(ReadLuaSource(bad), "malformed number");
     }
 
     // Kernel profile must reject all newly supported float literal forms.
     const auto kernel = KernelConfig();
-    for (const char *lit: {".5", "1.", ".5e2", "1.e2", "-.5", "-1.", "0x.8", "0x1.", "0x.8p2", "0x1.p2"}) {
-        ExpectCompileFails(std::string("function f() return ") + lit + " end\n", "floating-point literal is forbidden in --mode=kernel", kernel);
+    for (const char *lit: {"./exception/test_kernel_mode_rejects_float_leading_dot_fraction.lua", "./exception/test_kernel_mode_rejects_float_trailing_dot_integer.lua", "./exception/test_kernel_mode_rejects_float_leading_dot_fraction_exponent.lua", "./exception/test_kernel_mode_rejects_float_trailing_dot_integer_exponent.lua", "./exception/test_kernel_mode_rejects_float_negative_leading_dot_fraction.lua", "./exception/test_kernel_mode_rejects_float_negative_trailing_dot_integer.lua", "./exception/test_kernel_mode_rejects_float_hex_leading_dot_fraction.lua", "./exception/test_kernel_mode_rejects_float_hex_trailing_dot_integer.lua", "./exception/test_kernel_mode_rejects_float_hex_leading_dot_binary_exponent.lua", "./exception/test_kernel_mode_rejects_float_hex_trailing_dot_binary_exponent.lua"}) {
+        ExpectCompileFails(ReadLuaSource(lit), "floating-point literal is forbidden in --mode=kernel", kernel);
     }
 }
 
 TEST(test_exception, repeat_continue_that_jumps_over_later_locals_is_rejected) {
-    ExpectCompileFails("function f()\n    repeat\n        continue\n        local x = 1\n    until true\nend\n", "continue");
-    ExpectCompileFails("function f()\n    repeat\n        continue\n        local function g() return 1 end\n    until g ~= nil\nend\n", "continue");
+    ExpectCompileFails(ReadLuaSource("./exception/test_repeat_continue_over_local.lua"), "continue");
+    ExpectCompileFails(ReadLuaSource("./exception/test_repeat_continue_over_local_function.lua"), "continue");
 }
 
 TEST(test_exception, repeat_continue_over_local_read_by_until_field_or_nested_function_is_rejected) {
-    ExpectCompileFails("function f()\n    local t = {x = 1}\n    repeat\n        continue\n        local x = 1\n    until t.x == x\nend\n", "continue");
-    ExpectCompileFails("function f()\n    repeat\n        continue\n        local y = 1\n        local g = function() return y end\n    until true\nend\n", "continue");
+    ExpectCompileFails(ReadLuaSource("./exception/test_repeat_continue_over_local_read_by_until_field.lua"), "continue");
+    ExpectCompileFails(ReadLuaSource("./exception/test_repeat_continue_over_local_read_by_nested_function.lua"), "continue");
 }

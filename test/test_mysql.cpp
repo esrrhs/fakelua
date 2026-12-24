@@ -482,13 +482,7 @@ TEST(test_mysql, pool_close_inside_result_callback_defers_connection_destruction
     DisableAllJit(compile);
     compile.disable_jit[JIT_INTERP] = false;
     compile.debug_mode = false;
-    CompileString(state.GetState(), R"(
-        function pool_close_on_result(conn, err, result)
-            assert(err == nil)
-            assert(result[3][1][1] == 42)
-            close_pool_from_callback()
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./mysql/test_mysql_pool_close_on_result.lua"),
                   compile);
     pool.Initialize();
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -557,7 +551,7 @@ TEST(test_mysql, closed_cpp_statement_apis_report_errors_through_gcc_callback_fa
     });
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
-    CompileString(s, "function closed_mysql_result(conn, err, result) record_closed_mysql(conn, err, result) end", config);
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_closed_result_callback.lua"), config);
     MysqlConnection conn(s);
     conn.SetResultCallback(ResultCallback{"closed_mysql_result"});
     conn.Query("SELECT 1");
@@ -595,7 +589,7 @@ TEST(test_mysql, configuration_statement_parameters_and_single_stream) {
 
 TEST(test_mysql, explicit_group_destruction_unregisters_live_wrapper) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(function live_wrapper_factory() return mysql.connect({host = "127.0.0.1", user = "root"}, "unused_callback") end)", {});
+    CompileString(state.GetState(), ReadLuaSource("./mysql/test_mysql_live_wrapper_factory.lua"), {});
     CVar value = CallByNameArgs(state.GetState(), JIT_INTERP, "live_wrapper_factory", 0, nullptr);
     auto *object = NativeObject::Unwrap(value);
     ASSERT_NE(object, nullptr);
@@ -621,7 +615,7 @@ TEST(test_mysql, cpp_legacy_queued_queries_and_connecting_statement_guards) {
     CompileConfig config;
     DisableAllJit(config);
     config.disable_jit[JIT_INTERP] = false;
-    CompileString(state.GetState(), R"(function cpp_mysql_result(conn, err, result) record_cpp_mysql_result(err, result) end)", config);
+    CompileString(state.GetState(), ReadLuaSource("./mysql/test_mysql_cpp_result_callback.lua"), config);
     ResultCallback callback;
     callback.name = "cpp_mysql_result";
     callback.jit = JIT_INTERP;
@@ -685,7 +679,7 @@ TEST(test_mysql, handshake_deadline_with_silent_local_tcp_peer) {
     CompileConfig config;
     DisableAllJit(config);
     config.disable_jit[JIT_INTERP] = false;
-    CompileString(state.GetState(), "function mysql_deadline_callback(conn, err, success) record_mysql_deadline(err) end", config);
+    CompileString(state.GetState(), ReadLuaSource("./mysql/test_mysql_deadline_callback.lua"), config);
     MysqlConnection connection(state.GetState());
     ResultCallback callback;
     callback.name = "mysql_deadline_callback";
@@ -704,27 +698,7 @@ TEST(test_mysql, handshake_deadline_with_silent_local_tcp_peer) {
 
 TEST(test_mysql, destroying_pool_group_invalidates_borrowed_wrapper_before_finalizer) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        function pool_group_factory()
-            local pool = mysql_pool.create({host = "127.0.0.1", port = 3306,
-                user = "root", password = "root", db = "test", pool_size = 1, heartbeat_ms = 0})
-            local conn = nil
-            for i = 1, 3000 do
-                runtime.tick()
-                conn = pool:acquire()
-                if conn then break end
-                os.sleep(1)
-            end
-            assert(conn ~= nil)
-            return pool, conn
-        end
-        function borrowed_after_pool_destruction(conn)
-            assert(conn:error() == nil)
-            assert(not pcall(function() conn:query("SELECT 1", "unused_pool_callback") end))
-            conn:close()
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./mysql/test_mysql_pool_group_borrowed_wrapper.lua"),
                   {});
     CVar result = CallByNameArgs(state.GetState(), JIT_INTERP, "pool_group_factory", 0, nullptr);
     auto *pool = NativeObject::Unwrap(inter::GetMultiCVarElement(result, 0));
@@ -742,94 +716,7 @@ TEST(test_mysql, prepared_statement_large_cell_and_sql_errors) {
     CompileConfig cfg;
     cfg.disable_jit[JIT_TCC] = true;
     cfg.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "MysqlEdge"
-
-function on_bad_connect(conn, err, success)
-    local st = get_global_obj("mysql_edge_st")
-    if (success == 0 or not success) and err ~= nil then
-        st.ok = st.ok + 1
-    end
-    st.done = true
-end
-
-function on_bad_query(conn, err, result)
-    local st = get_global_obj("mysql_edge_st")
-    if err ~= nil then
-        st.ok = st.ok + 1
-    end
-    st.done = true
-end
-
-function on_bad_prep(conn, err, result)
-    local st = get_global_obj("mysql_edge_st")
-    if err ~= nil then
-        st.ok = st.ok + 1
-    end
-    st.done = true
-end
-
-function on_exec_big(conn, err, result)
-    local st = get_global_obj("mysql_edge_st")
-    if err == nil and type(result) == "table" then
-        st.ok = st.ok + 1
-    end
-    st.done = true
-end
-
-function on_prep_big(conn, err, result)
-    local st = get_global_obj("mysql_edge_st")
-    if err == nil and result ~= nil then
-        st.stmt_id = (type(result) == "table" and result.stmt_id) or result
-        st.ok = st.ok + 1
-    end
-    st.done = true
-end
-
-function on_good_connect(conn, err, success)
-    local st = get_global_obj("mysql_edge_st")
-    if (success == 1 or success == true) and err == nil then
-        st.ok = st.ok + 1
-    end
-    st.done = true
-end
-
-local function wait_done(st)
-    st.done = false
-    for i = 1, 2000 do
-        runtime.tick()
-        if st.done then return true end
-        os.sleep(1)
-    end
-    return false
-end
-
-function run_edge_cases()
-    local st = new_global_obj("mysql_edge_st", "state")
-    st.done = false
-    st.ok = 0
-    st.stmt_id = 0
-
-    -- 1. Unreachable port connect error
-    local bad = mysql.connect({host = "127.0.0.1", port = 1, user = "root", password = "root", db = "test"}, "MysqlEdge.on_bad_connect")
-    wait_done(st)
-    bad:close()
-
-    -- 2. Live connection: invalid query SQL, invalid stmt_prepare SQL, and >256-byte prepared cell
-    local conn = mysql.connect({host = "127.0.0.1", port = 3306, user = "root", password = "root", db = "test"}, "MysqlEdge.on_good_connect")
-    if not wait_done(st) then return -1 end
-    conn:query("SELECT FROM INVALID SYNTAX", "MysqlEdge.on_bad_query")
-    if not wait_done(st) then return -2 end
-    conn:stmt_prepare("SELECT FROM INVALID SYNTAX", "MysqlEdge.on_bad_prep")
-    if not wait_done(st) then return -3 end
-    conn:stmt_prepare("SELECT REPEAT('x', 600) AS v", "MysqlEdge.on_prep_big")
-    if not wait_done(st) then return -4 end
-    conn:stmt_execute(st.stmt_id, {}, "MysqlEdge.on_exec_big")
-    if not wait_done(st) then return -5 end
-    conn:close()
-    return st.ok
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_prepared_large_cell_sql_errors.lua"),
                   cfg);
     int64_t r = 0;
     Call(s, JIT_INTERP, "MysqlEdge.run_edge_cases", r);
@@ -842,62 +729,7 @@ TEST(test_mysql, prepared_statement_column_larger_than_initial_buffer_is_refetch
     CompileConfig cfg;
     cfg.disable_jit[JIT_TCC] = true;
     cfg.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "MysqlBig"
-function on_connect(conn, err, success)
-    local st = get_global_obj("mysql_big_st")
-    if (success == 1 or success == true) and err == nil then st.ok = st.ok + 1 end
-    st.done = true
-end
-function on_prep(conn, err, result)
-    local st = get_global_obj("mysql_big_st")
-    if err == nil and result ~= nil then
-        st.stmt_id = (type(result) == "table" and result.stmt_id) or result
-        st.ok = st.ok + 1
-    end
-    st.done = true
-end
-function on_exec(conn, err, result)
-    local st = get_global_obj("mysql_big_st")
-    if err == nil and type(result) == "table" then
-        local rows = result.rows or result
-        st.ok = st.ok + 1
-        st.len = -1
-        if type(rows) == "table" and type(rows[1]) == "table" then
-            local cell = rows[1].v or rows[1][1]
-            if type(cell) == "string" then st.len = #cell end
-        end
-    else
-        st.err = tostring(err)
-    end
-    st.done = true
-end
-local function wait_done(st)
-    st.done = false
-    for i = 1, 3000 do
-        runtime.tick()
-        if st.done then return true end
-        os.sleep(1)
-    end
-    return false
-end
-function run_big()
-    local st = new_global_obj("mysql_big_st", "state")
-    st.done = false
-    st.ok = 0
-    st.stmt_id = 0
-    st.len = 0
-    local conn = mysql.connect({host = "127.0.0.1", port = 3306, user = "root", password = "root", db = "test"}, "MysqlBig.on_connect")
-    if not wait_done(st) then return -1 end
-    conn:stmt_prepare("SELECT REPEAT('y', 1500000) AS v", "MysqlBig.on_prep")
-    if not wait_done(st) then return -2 end
-    conn:stmt_execute(st.stmt_id, {}, "MysqlBig.on_exec")
-    if not wait_done(st) then return -3 end
-    conn:close()
-    print("BIG", st.ok, st.len, st.err)
-    return st.ok
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_prepared_column_refetch.lua"),
                   cfg);
     int64_t r = 0;
     // 1.5 MB exceeds the Lua heap block size, so materializing the refetched cell fails after the refetch path ran.
@@ -915,7 +747,7 @@ TEST(test_mysql, per_call_callbacks_on_closed_or_connecting_connection_report_de
     CompileConfig config;
     DisableAllJit(config);
     config.disable_jit[JIT_INTERP] = false;
-    CompileString(s, "function mysql_deferred_cb(conn, err, result) record_mysql_deferred(err, result) end", config);
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_deferred_callback.lua"), config);
     ResultCallback callback;
     callback.name = "mysql_deferred_cb";
     callback.jit = JIT_INTERP;
@@ -957,7 +789,7 @@ TEST(test_mysql, close_while_statement_prepare_or_execute_is_in_flight) {
     CompileConfig config;
     DisableAllJit(config);
     config.disable_jit[JIT_INTERP] = false;
-    CompileString(s, "function mysql_inflight_cb(conn, err, result) record_mysql_inflight(err, result) end", config);
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_inflight_callback.lua"), config);
     ResultCallback callback;
     callback.name = "mysql_inflight_cb";
     callback.jit = JIT_INTERP;
@@ -1004,7 +836,7 @@ TEST(test_mysql, close_dispatches_deferred_errors_queued_before_tick) {
     CompileConfig config;
     DisableAllJit(config);
     config.disable_jit[JIT_INTERP] = false;
-    CompileString(s, "function mysql_close_deferred_cb(conn, err, result) record_mysql_close_deferred(err, result) end", config);
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_close_deferred_callback.lua"), config);
     ResultCallback callback;
     callback.name = "mysql_close_deferred_cb";
     callback.jit = JIT_INTERP;

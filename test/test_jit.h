@@ -2,6 +2,10 @@
 
 #include "fakelua.h"
 #include "gtest/gtest.h"
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
 
 namespace fakelua {
 
@@ -21,6 +25,18 @@ void CallThrow(State *s, const std::string_view &name, Ret &&ret, Args &&...args
         SCOPED_TRACE(::testing::Message() << "CallThrow jit=" << JitTypeName(jit_type) << " fn=" << name);
         EXPECT_THROW(Call(s, jit_type, name, ret, args...), Exception);
     }
+}
+
+// 读取 test/lua 下的 Lua 测试脚本源码（测试从 test/lua 目录运行，路径形如 "./string/xxx.lua"）。
+// 用于需要走 CompileString 的用例：脚本内容放在独立 .lua 文件里，C++ 中不内嵌 Lua 代码。
+inline std::string ReadLuaSource(const std::string &path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        throw std::runtime_error("cannot open Lua test file: " + path);
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
 }
 
 }// namespace fakelua

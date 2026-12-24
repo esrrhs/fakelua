@@ -1,0 +1,1 @@
+function gcc_timer_callback(kind, id) cpp_timer_record(kind, id) end

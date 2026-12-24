@@ -1,0 +1,1 @@
+function second() return 222 end

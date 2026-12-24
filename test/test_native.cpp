@@ -395,26 +395,7 @@ TEST(test_native, host_scalar_arg_helpers) {
 
     CompileConfig cfg;
     ASSERT_NO_THROW(CompileString(s,
-                                  R"(package "HostHelpers"
-function defaults()
-    return host_join("p1", 7)
-end
-function omitted()
-    return host_join()
-end
-function bool_as_int()
-    return host_scalar_roundtrip(true, 1)
-end
-function zero_flag()
-    -- Lua 语义下 0 是真值，所以 from_int 为 true，返回 from_bool (9)
-    if host_scalar_roundtrip(9, 0) == 9 then return 1 else return 0 end
-end
-function false_flag()
-    -- false 是假值，from_int 为 false，返回 NativeBool(from_bool == 0) -> true
-    if host_scalar_roundtrip(0, false) then return 1 else return 0 end
-end
-)"
-                                  "",
+                                  ReadLuaSource("./native/test_native_host_scalar_arg_helpers.lua"),
                                   cfg));
 
     for (auto jit_type: AllJitTypes()) {
@@ -766,15 +747,7 @@ TEST(test_native, register_native_var_and_func_addr) {
     RegisterNativeVarFunction(s, "cov_nil_cb", 0, false, NativeVarFuncCallback{});
 
     CompileConfig config;
-    CompileString(s, R"(
-function test_native_var()
-    local t = cov_make_tbl()
-    if t.a ~= 1 then return 1 end
-    local n = cov_nil_cb()
-    if n ~= nil then return 2 end
-    return 0
-end
-)",
+    CompileString(s, ReadLuaSource("./native/test_native_register_var_and_func_addr.lua"),
                   config);
     double res = 0;
     Call(s, JIT_GCC, "test_native_var", res);
@@ -1145,7 +1118,7 @@ TEST(native, gcc_cache_binds_native_callbacks_per_state) {
     DisableAllJit(cfg);
     cfg.disable_jit[JIT_GCC] = false;
     cfg.debug_mode = false;
-    const std::string source = "function cache_native(n) return cache_host(n) end";
+    const std::string source = ReadLuaSource("./native/test_native_cache_native_function.lua");
     CompileString(first.GetState(), source, cfg);
     CompileString(second.GetState(), source, cfg);
     int64_t value = 0;
@@ -1238,26 +1211,7 @@ TEST(test_native, extracted_method_calls_and_destroyed_wrapper_contracts) {
         EXPECT_EQ(n, 1);
         return inter::GetNativeArg(s, args, n, 0);
     });
-    CompileString(state.GetState(), R"(
-        function extracted_method_contracts()
-            local owner = get_global_obj("extracted_method_owner")
-            local method = owner.echo
-            assert(method(17) == 17)
-            assert(method(owner, 19) == 19)
-            owner[2] = nil
-            assert(owner[2] == nil)
-            del_global_obj("extracted_method_owner")
-            assert(not pcall(function() return method(21) end))
-            assert(owner.not_an_object == nil)
-            owner.new_field = 1
-            assert(owner.new_field == nil)
-            local count = 0
-            for key, value in pairs(owner) do count = count + 1 end
-            assert(count == 0)
-            assert(not pcall(function() new_native_obj(nil, "invalid", "invalid") end))
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./native/test_native_extracted_method_contracts.lua"),
                   {});
     int64_t result = 0;
     Call(state.GetState(), JIT_INTERP, "extracted_method_contracts", result);
@@ -1287,59 +1241,7 @@ TEST(test_native, cached_vararg_native_and_multi_expansion_across_backends) {
         cfg.disable_jit[JIT_GCC] = (backend != JIT_GCC);
         cfg.disable_jit[JIT_INTERP] = (backend != JIT_INTERP);
 
-        CompileString(s, R"(
-            local function two_vals()
-                return 3, 4
-            end
-
-            local function tail_vararg(a, b, c)
-                return vararg_sum(a, b, c)
-            end
-
-            local function boxed_multi_and_combine(...)
-                local captured = 5
-                local bump = function()
-                    captured = captured + 1
-                    return captured
-                end
-                local function emit_pair()
-                    return bump(), 20
-                end
-                local function emit_combined(...)
-                    return captured, ...
-                end
-                local p1, p2 = emit_pair()
-                local c1, c2, c3 = emit_combined(10, ...)
-                return p1 + p2 + c1 + c2 + c3
-            end
-
-            local function sum_select(...)
-                local n = select("#", ...)
-                local acc = 0
-                for i = 1, n do
-                    acc = acc + select(i, ...)
-                end
-                return acc
-            end
-
-            function run_native_fast_path()
-                local acc = 0
-                for i = 1, 5 do
-                    acc = acc + vararg_sum() + vararg_sum(i) + tail_vararg(1, 2, i)
-                end
-                local from_multi = vararg_sum(10, two_vals())
-                local non_last = fixed_pair(two_vals(), 7)
-                local from_pair_multi = fixed_pair(two_vals())
-                local sel = sum_select(2, 4, 6, 8)
-                local boxed = boxed_multi_and_combine(30)
-                return acc * 10000 + from_multi * 100 + non_last + from_pair_multi + sel + boxed
-            end
-
-            function call_fixed_bad_arity()
-                local ok = fixed_pair(1, 2)
-                return ok + fixed_pair(1, 2, 3)
-            end
-        )",
+        CompileString(s, ReadLuaSource("./native/test_native_cached_vararg_and_multi_expansion.lua"),
                       cfg);
 
         int64_t out = 0;
@@ -1384,29 +1286,10 @@ TEST(test_native, cached_native_error_location_and_stack_across_backends) {
 
         // Compile inner and outer in separate modules so optimizing compilers (notably MinGW GCC
         // on Windows PE/COFF, which lacks ELF symbol interposition) cannot inline inner into outer.
-        CompileString(s, R"(
-function inner_direct(flag)
-    local r = boom_on_flag(flag, 1, 2)
-    return r + 1
-end
-
-function inner_tail(flag)
-    return boom_on_flag(flag, 1, 2)
-end
-)",
+        CompileString(s, ReadLuaSource("./native/test_native_cached_error_location_inner.lua"),
                       cfg);
 
-        CompileString(s, R"(
-function outer_direct(flag)
-    local v = inner_direct(flag)
-    return v + 1
-end
-
-function outer_tail(flag)
-    local v = inner_tail(flag)
-    return v + 1
-end
-)",
+        CompileString(s, ReadLuaSource("./native/test_native_cached_error_location_outer.lua"),
                       cfg);
 
         // First call succeeds and populates the call-site cache.
@@ -1460,13 +1343,7 @@ TEST(test_native, cached_native_invalidation_on_redefinition_across_backends) {
         cfg.disable_jit[JIT_GCC] = (backend != JIT_GCC);
         cfg.disable_jit[JIT_INTERP] = (backend != JIT_INTERP);
 
-        CompileString(s, R"(
-            function invoke_hot(x)
-                local a = hot_target(x)
-                local b = hot_target(x)
-                return a + b
-            end
-        )",
+        CompileString(s, ReadLuaSource("./native/test_native_cached_invalidation_on_redefinition.lua"),
                       cfg);
 
         int64_t v = 0;
@@ -1481,12 +1358,12 @@ TEST(test_native, cached_native_invalidation_on_redefinition_across_backends) {
         EXPECT_EQ(v, 210);
 
         // Shadow native with a Lua function: cached site must switch from native to Lua.
-        CompileString(s, "function hot_target(x) return x * 3 end", cfg);
+        CompileString(s, ReadLuaSource("./native/test_native_hot_target_times_three.lua"), cfg);
         Call(s, backend, "invoke_hot", v, int64_t{5});
         EXPECT_EQ(v, 30);
 
         // Redefine Lua function: cached site must pick up the new definition.
-        CompileString(s, "function hot_target(x) return x * 7 end", cfg);
+        CompileString(s, ReadLuaSource("./native/test_native_hot_target_times_seven.lua"), cfg);
         Call(s, backend, "invoke_hot", v, int64_t{5});
         EXPECT_EQ(v, 70);
     }
@@ -1504,28 +1381,7 @@ TEST(test_native, table_sort_and_xpcall_current_jit_and_cross_backend_closures) 
         cfg.disable_jit[JIT_GCC] = (backend != JIT_GCC);
         cfg.disable_jit[JIT_INTERP] = (backend != JIT_INTERP);
 
-        CompileString(s, R"(
-            function test_sort_and_xpcall()
-                local t = { 5, 1, 4, 2, 3 }
-                table.sort(t, function(a, b) return a > b end)
-                assert(t[1] == 5 and t[2] == 4 and t[3] == 3 and t[4] == 2 and t[5] == 1)
-
-                local sort_ok, sort_err = pcall(function()
-                    table.sort({ 3, 1, 2 }, function(a, b)
-                        error("cmp_boom")
-                    end)
-                end)
-                assert(not sort_ok and string.find(sort_err, "cmp_boom", 1, true) ~= nil)
-
-                local xok, xmsg = xpcall(function()
-                    error("xp_boom")
-                end, function(err)
-                    return "handled:" .. err
-                end)
-                assert(not xok and string.find(xmsg, "handled:", 1, true) == 1 and string.find(xmsg, "xp_boom", 1, true) ~= nil)
-                return 1
-            end
-        )",
+        CompileString(s, ReadLuaSource("./native/test_native_table_sort_and_xpcall.lua"),
                       cfg);
 
         int64_t ok = 0;
@@ -1541,21 +1397,7 @@ TEST(test_native, table_sort_and_xpcall_current_jit_and_cross_backend_closures) 
     tcc_only.debug_mode = false;
     tcc_only.disable_jit[JIT_GCC] = true;
     tcc_only.disable_jit[JIT_INTERP] = true;
-    CompileString(s, R"(
-        function make_tcc_cmp(should_throw)
-            return function(a, b)
-                if should_throw then
-                    error("tcc_cmp_boom")
-                end
-                return a > b
-            end
-        end
-        function make_tcc_err_handler()
-            return function(err)
-                return "tcc_caught:" .. err
-            end
-        end
-    )",
+    CompileString(s, ReadLuaSource("./native/test_native_tcc_sort_comparator_and_error_handler.lua"),
                   tcc_only);
 
     CompileConfig gcc_only{};
@@ -1573,28 +1415,7 @@ TEST(test_native, table_sort_and_xpcall_current_jit_and_cross_backend_closures) 
         EXPECT_NE(fn, nullptr);
         return inter::DispatchCall(st, fn->GetAddr(JIT_TCC), nullptr, 0, JIT_TCC);
     });
-    CompileString(s, R"(
-        function run_gcc_with_tcc_closures()
-            local cmp_ok = get_tcc_cmp(false)
-            local cmp_throw = get_tcc_cmp(true)
-            local err_handler = get_tcc_err_handler()
-
-            local t = { 2, 5, 1, 4, 3 }
-            table.sort(t, cmp_ok)
-            assert(t[1] == 5 and t[5] == 1)
-
-            local sok, serr = pcall(function()
-                table.sort({ 2, 1 }, cmp_throw)
-            end)
-            assert(not sok and string.find(serr, "tcc_cmp_boom", 1, true) ~= nil)
-
-            local xok, xmsg = xpcall(function()
-                error("gcc_origin_boom")
-            end, err_handler)
-            assert(not xok and string.find(xmsg, "tcc_caught:", 1, true) == 1 and string.find(xmsg, "gcc_origin_boom", 1, true) ~= nil)
-            return 1
-        end
-    )",
+    CompileString(s, ReadLuaSource("./native/test_native_gcc_with_tcc_closures.lua"),
                   gcc_only);
 
     int64_t cross_ok = 0;

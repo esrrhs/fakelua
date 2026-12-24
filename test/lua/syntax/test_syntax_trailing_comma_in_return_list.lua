@@ -1,0 +1,1 @@
+function g() return 1,2, end

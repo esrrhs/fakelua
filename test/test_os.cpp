@@ -388,13 +388,7 @@ TEST(test_os, test_os_filesystem) {
 #if !defined(_WIN32)
 TEST(test_os, execute_reports_shell_termination_signal) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        function test_shell_signal_status()
-            local success, reason, signal = os.execute("kill -TERM $$")
-            assert(success == nil and reason == "signal" and signal == 15)
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./os/test_os_shell_signal_status.lua"),
                   {});
     for (auto backend: AllJitTypes()) {
         int64_t result = 0;
@@ -407,16 +401,7 @@ TEST(test_os, execute_reports_shell_termination_signal) {
 TEST(test_os, tmpname_returns_unique_usable_paths) {
     FakeluaStateGuard guard;
     State *s = guard.GetState();
-    CompileString(s, R"LUA(
-package "OsTmp"
-function test_tmpname()
-    local a = os.tmpname()
-    local b = os.tmpname()
-    if type(a) ~= "string" or #a == 0 then return -1 end
-    if a == b then return -2 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./os/test_os_tmpname_unique.lua"),
                   {});
     int64_t r = 0;
     CallAll(s, "OsTmp.test_tmpname", r);
@@ -425,27 +410,7 @@ end
 
 TEST(test_os, empty_names_nonnumeric_format_strings_and_unsettable_locale) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_os_empty_and_format_edges()
-
-            if os.rename("", "x") ~= nil then return -1 end
-            if os.rename("x", "") ~= nil then return -2 end
-            if os.remove("") ~= nil then return -3 end
-            local d = os.date("12ab")
-            if type(d) ~= "string" then return -4 end
-            local e = os.date("")
-            if e ~= "" then return -5 end
-            local ok_loc, loc = pcall(function() return os.setlocale("no_such_locale_zz") end)
-            if ok_loc and loc ~= nil then return -6 end
-            local ok_t, tv = pcall(function() return os.time({year = 1900, month = 1, day = 1, hour = -100000000}) end)
-            print("TIME", ok_t, tv)
-            local r1, kind = os.execute("sh -c 'kill -9 $$'")
-            print("EXEC", r1, kind)
-
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./os/test_os_empty_and_format_edges.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_os_empty_and_format_edges", result);

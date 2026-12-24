@@ -191,17 +191,7 @@ TEST(test_csv, bom_blank_lines_postquote_and_scalar_rows) {
 
 TEST(test_csv, nil_cells_encode_as_empty_fields) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_csv_nil_cells()
-
-            local rows = {{"a", nil, "c"}, {nil}}
-            local ok, out = pcall(function() return csv.encode(rows) end)
-            print("CSV", ok, out)
-
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./csv/test_csv_nil_cells.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_csv_nil_cells", result);

@@ -20,6 +20,7 @@
 #include "state/state.h"
 #include "var/var.h"
 #include "gtest/gtest.h"
+#include "test_jit.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -35,6 +36,7 @@
 #include <cstdio>
 #include <libtcc.h>
 #include <map>
+#include <unordered_set>
 #include <set>
 #include <iostream>
 
@@ -705,24 +707,7 @@ TEST(selfhost_compiler, byte_identical_fixed_point) {
 
     // 行为验证：exe1 编译一个样例程序（argv + set_exit），链接后运行核对输出与退出码
     const auto sample = work / "sample.lua";
-    ASSERT_TRUE(WriteFile(sample, R"(package "main"
-function init()
-  local total = 0
-  for i = 1, 4 do
-    total = total + i
-  end
-  local a = flua.args()
-  local argc2 = os.argc()
-  local a1 = os.argv(1)
-  print("TOTAL", total, "argc", #a, a[1], "osargc", argc2, "osargv1", a1)
-  flua.set_exit(7)
-  return 0
-end
-function fini()
-  print("FINI")
-  return 0
-end
-)"));
+    ASSERT_TRUE(WriteFile(sample, ReadLuaSource("./basic/test_selfhost_fixed_point_sample.lua")));
     const auto sample_c = work / "sample.c";
     const auto sample_glue = work / "sample_glue.cpp";
     {
@@ -742,6 +727,22 @@ end
 }
 
 #endif
+
+// 这些脚本是 CompileString 片段：文件级语句在初始化时调用由 C++ 用例注册的宿主函数。
+// 种子侧编译时会执行初始化而报 "function not found"，自举编译器只生成代码、不执行初始化，
+// 两者口径天然不同，因此不纳入自举一致性语料。
+const std::unordered_set<std::string> kHostInitFragments = {
+        "exception/test_exception_gcc_cache_failed_init_retry.lua",
+        "jit/test_jit_gcc_cache_nonnumeric_initializer_local.lua",
+        "jit/test_jit_gcc_cache_nonnumeric_initializer_table.lua",
+        "jit/test_jit_gcc_cache_recursive_same_key_init.lua",
+};
+
+void DropHostInitFragments(std::vector<std::filesystem::path> &files, const std::filesystem::path &lua_root) {
+    std::erase_if(files, [&](const std::filesystem::path &p) {
+        return kHostInitFragments.contains(std::filesystem::relative(p, lua_root).generic_string());
+    });
+}
 
 TEST(selfhost_parity, corpus_matches_seed_frontend) {
     const std::filesystem::path root = SELFHOST_ROOT;
@@ -767,6 +768,7 @@ TEST(selfhost_parity, corpus_matches_seed_frontend) {
             files.push_back(entry.path());
         }
     }
+    DropHostInitFragments(files, root / "test" / "lua");
     std::sort(files.begin(), files.end());
     ASSERT_GT(files.size(), 1000);
 
@@ -1159,19 +1161,7 @@ TEST(selfhost_spec, math_param_clones_emit_and_run) {
     std::filesystem::create_directories(work);
 
     const auto src = work / "fib.lua";
-    ASSERT_TRUE(WriteFile(src, R"(package "main"
-function fib(n)
-  if n < 2 then return n end
-  return fib(n - 1) + fib(n - 2)
-end
-function init()
-  print(fib(10))
-  flua.set_exit(0)
-  return 0
-end
-function update() return 0 end
-function fini() return 0 end
-)"));
+    ASSERT_TRUE(WriteFile(src, ReadLuaSource("./basic/test_selfhost_math_param_clones.lua")));
 
     // Seed C emission
     const std::string seed_c = SeedGenerateC(src);
@@ -1242,16 +1232,7 @@ TEST(selfhost_spec, table_struct_spec_emit_and_run) {
     std::filesystem::create_directories(work);
 
     const auto src = work / "tbl.lua";
-    ASSERT_TRUE(WriteFile(src, R"(package "main"
-function init()
-  local t = { x = 1, y = 2 }
-  print(t.x + t.y)
-  flua.set_exit(0)
-  return 0
-end
-function update() return 0 end
-function fini() return 0 end
-)"));
+    ASSERT_TRUE(WriteFile(src, ReadLuaSource("./basic/test_selfhost_table_struct_spec.lua")));
 
     const std::string seed_c = SeedGenerateC(src);
     ASSERT_NE(seed_c.find("typedef struct flua_spec_"), std::string::npos);
@@ -1309,6 +1290,7 @@ TEST(selfhost_parity, corpus_runtime_seed_vs_selfhost) {
     for (const auto &entry: std::filesystem::recursive_directory_iterator(lua_root)) {
         if (entry.is_regular_file() && entry.path().extension() == ".lua") files.push_back(entry.path());
     }
+    DropHostInitFragments(files, lua_root);
     std::sort(files.begin(), files.end());
     ASSERT_GT(files.size(), 1000u);
 
@@ -1414,39 +1396,9 @@ TEST(selfhost_compiler, multifile_directory_aot_and_cross_package) {
     const auto f_a = proj / "a_pkga.lua";
     const auto f_b = proj / "b_pkgb.lua";
     const auto f_m = proj / "c_main.lua";
-    ASSERT_TRUE(WriteFile(f_a, R"(package "pkga"
-local base = 100
-function helper()
-    return base + 7
-end
-function add(x, y)
-    return x + y
-end
-)"));
-    ASSERT_TRUE(WriteFile(f_b, R"(package "pkgb"
-local base = 200
-function helper()
-    return base + pkga.helper()
-end
-function compute(v)
-    return pkga.add(helper(), v)
-end
-)"));
-    ASSERT_TRUE(WriteFile(f_m, R"(package "main"
-local function helper()
-    return 10
-end
-function init()
-    local ans = pkgb.compute(helper())
-    print("MULTI_AOT", pkga.helper(), pkgb.helper(), ans)
-    flua.set_exit(5)
-    return 0
-end
-function fini()
-    print("MULTI_FINI")
-    return 0
-end
-)"));
+    ASSERT_TRUE(WriteFile(f_a, ReadLuaSource("./basic/test_selfhost_multifile_pkga.lua")));
+    ASSERT_TRUE(WriteFile(f_b, ReadLuaSource("./basic/test_selfhost_multifile_pkgb.lua")));
+    ASSERT_TRUE(WriteFile(f_m, ReadLuaSource("./basic/test_selfhost_multifile_main.lua")));
 
     auto check_run = [&](const std::filesystem::path &exe, const std::string &tag) {
         const auto out_file = work / (tag + "_out.txt");
@@ -1545,45 +1497,8 @@ TEST(selfhost_runtime, direct_run_jit_modes_lifecycle_and_cli) {
     // 2. 构造多文件目录项目（含跨 package 调用、闭包 upvalue、os.args 参数透传、init/update/fini 与 flua.set_exit）
     const auto proj = work / "proj";
     std::filesystem::create_directories(proj);
-    WriteText(proj / "helper.lua", R"LUA(
-package "helper"
-function make_acc(base)
-    local total = base
-    return function(delta)
-        total = total + delta
-        return total
-    end
-end
-function fib(n)
-    if n <= 1 then return n end
-    return fib(n - 1) + fib(n - 2)
-end
-)LUA");
-    WriteText(proj / "main.lua", R"LUA(
-package "main"
-function init()
-    local st = new_global_obj("rt_cli_st", "state")
-    st.ticks = 0
-    local acc = helper.make_acc(10)
-    local args = os.args()
-    print("INIT", helper.fib(8), acc(5), acc(7), #args, args[1] or "none")
-    return 0
-end
-function update()
-    local st = get_global_obj("rt_cli_st")
-    st.ticks = st.ticks + 1
-    print("TICK", st.ticks, helper.fib(st.ticks + 4))
-    if st.ticks >= 3 then
-        flua.set_exit(7)
-    end
-    return 0
-end
-function fini()
-    local st = get_global_obj("rt_cli_st")
-    print("FINI", st.ticks)
-    return 0
-end
-)LUA");
+    WriteText(proj / "helper.lua", ReadLuaSource("./basic/test_selfhost_runtime_helper_project.lua"));
+    WriteText(proj / "main.lua", ReadLuaSource("./basic/test_selfhost_runtime_main_project.lua"));
 
     const std::string expected_lifecycle =
             "INIT\t21\t15\t22\t1\targ_run\n"
@@ -1625,7 +1540,7 @@ end
 
     // 5. 验证 --mode=kernel 在解释器与 JIT 路径下均拒绝浮点字面量与 '/'，以及 --version
     const auto kfloat = work / "kernel_float.lua";
-    WriteText(kfloat, "package \"main\"\nfunction init() local x = 1.5 return 0 end\nfunction fini() return 0 end\n");
+    WriteText(kfloat, ReadLuaSource("./basic/test_selfhost_kernel_mode_float_literal.lua"));
     EXPECT_NE(RunShell(Q(compiler_exe.string()) + " " + Q(kfloat.string()) + " --mode=kernel --once --jit_type=2 --log_level=4 >/dev/null 2>&1"), 0);
     EXPECT_NE(RunShell(Q(compiler_exe.string()) + " " + Q(kfloat.string()) + " --mode=kernel --once --jit_type=0 --log_level=4 >/dev/null 2>&1"), 0);
 
@@ -1646,6 +1561,7 @@ TEST(selfhost_parity, corpus_interp_bytecode_seed_vs_selfhost) {
     for (const auto &entry: std::filesystem::recursive_directory_iterator(lua_root)) {
         if (entry.is_regular_file() && entry.path().extension() == ".lua") files.push_back(entry.path());
     }
+    DropHostInitFragments(files, lua_root);
     std::sort(files.begin(), files.end());
     ASSERT_GT(files.size(), 1000u);
 
@@ -1928,10 +1844,7 @@ TEST(selfhost_client, compiler_compile_file_and_string_via_selfhost_worker) {
     std::filesystem::create_directories(work);
     const auto worker_script = work / "c_bc_worker.py";
     const auto lua_file = work / "sample.lua";
-    {
-        std::ofstream ofs(lua_file);
-        ofs << "function sh_val() return 77 end\n";
-    }
+    std::filesystem::copy_file(std::filesystem::path(SELFHOST_ROOT) / "test" / "lua" / "basic" / "test_selfhost_worker_sample.lua", lua_file);
 
     const std::string py_body = R"PY(#!/usr/bin/env python3
 import struct, sys
@@ -2032,7 +1945,7 @@ while True:
     }
 
     // CompileString via selfhost (exercises #line "<fakelua-string>" rewrite)
-    CompileString(s, "function sh_val() return 77 end", cfg);
+    CompileString(s, ReadFile(lua_file), cfg);
     EXPECT_NE(GetLastRecordedCCode(s).find("<fakelua-string>"), std::string::npos);
 
     // Missing file error via selfhost path

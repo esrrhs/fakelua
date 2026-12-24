@@ -766,22 +766,7 @@ TEST(test_json, decode_nul_object_key) {
 
 TEST(test_json, object_keys_of_integer_float_and_boolean_types_encode_as_text) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_json_scalar_object_keys()
-            local mixed = json.decode('{"a": 1}')
-            mixed[0] = "zero"
-            mixed[true] = "yes"
-            mixed[2.5] = "half"
-            local encoded = json.encode(mixed)
-            if string.find(encoded, '"0":"zero"', 1, true) == nil then return -1 end
-            if string.find(encoded, '"true":"yes"', 1, true) == nil then return -2 end
-            if string.find(encoded, '"2.5":"half"', 1, true) == nil then return -3 end
-            local decoded = json.decode(encoded)
-            if decoded["0"] ~= "zero" or decoded["true"] ~= "yes" or decoded.a ~= 1 then return -4 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./json/test_json_scalar_object_keys.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_json_scalar_object_keys", result);
@@ -790,18 +775,7 @@ TEST(test_json, object_keys_of_integer_float_and_boolean_types_encode_as_text) {
 
 TEST(test_json, encode_rejects_table_used_as_object_key) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        function test_json_table_key()
-            local t = {}
-            t[{}] = 1
-            t.name = "x"
-            local ok, err = pcall(function() return json.encode(t) end)
-            if ok then return -1 end
-            if not string.find(tostring(err), "unsupported object key type", 1, true) then return -2 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./json/test_json_table_object_key.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "test_json_table_key", result);

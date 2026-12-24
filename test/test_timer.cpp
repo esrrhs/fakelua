@@ -123,7 +123,7 @@ TEST(test_timer, native_callbacks_validation_and_exception_recovery) {
     EXPECT_NO_THROW(timer::TickAll(s));
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
-    CompileString(s, "function gcc_timer_callback(kind, id) cpp_timer_record(kind, id) end", config);
+    CompileString(s, ReadLuaSource("./timer/test_gcc_timer_callback.lua"), config);
     set("gcc_timer_callback");
     timer::TickAll(s);
     EXPECT_EQ(calls, 2);
@@ -143,34 +143,7 @@ TEST(test_timer, native_callbacks_validation_and_exception_recovery) {
 
 TEST(test_timer, delete_expired_timer_still_waiting_in_ready_queue) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"LUA(
-        package "main"
-        
-        function on_ready_throw(kind, id)
-            error("ready queue head failed")
-        end
-        function on_ready_ok(kind, id)
-            local o = get_global_obj("ready_timer_result")
-            if o then o:add_int("count", 1) end
-        end
-        function test_delete_ready_timer()
-            local obj = new_global_obj("ready_timer_result", "ready_timer_result")
-            timer.register_obj_methods(obj)
-            obj:set_int("count", 0)
-            local first = timer.set(0, "on_ready_throw")
-            local second = timer.set(0, "on_ready_ok")
-            local third = timer.set(0, "on_ready_ok")
-            local ok_tick = pcall(function() runtime.tick() end)
-            local deleted_second = timer.del(second)
-            local deleted_first = timer.del(first)
-            for i = 1, 5 do runtime.tick() end
-            local fired_count = obj:get_int("count")
-            del_global_obj("ready_timer_result")
-            if fired_count ~= 1 then return -1 end
-            if not deleted_second then return -2 end
-            return 1
-        end
-    )LUA",
+    CompileString(state.GetState(), ReadLuaSource("./timer/test_delete_ready_queue_timer.lua"),
                   {});
     int64_t result = 0;
     Call(state.GetState(), JIT_INTERP, "test_delete_ready_timer", result);
@@ -183,37 +156,7 @@ TEST(test_timer, callbacks_with_fewer_or_more_parameters_than_delivered_argument
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "TimerArity"
-function no_params()
-    local st = get_global_obj("timer_arity_st")
-    st.none = st.none + 1
-end
-function one_param(id)
-    local st = get_global_obj("timer_arity_st")
-    st.one = st.one + 1
-end
-function four_params(id, a, b, c)
-    local st = get_global_obj("timer_arity_st")
-    if b == nil and c == nil then st.four = st.four + 1 end
-end
-function run_arity()
-    local st = new_global_obj("timer_arity_st", "state")
-    st.none = 0
-    st.one = 0
-    st.four = 0
-    timer.set(1, "TimerArity.no_params")
-    timer.set(1, "TimerArity.one_param")
-    timer.set(1, "TimerArity.four_params")
-    for i = 1, 500 do
-        runtime.tick()
-        if st.none > 0 and st.one > 0 and st.four > 0 then break end
-        os.sleep(1)
-    end
-    print("TIMER ARITY", st.none, st.one, st.four)
-    return st.none + st.one + st.four
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./timer/test_callback_parameter_arity.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "TimerArity.run_arity", r);
@@ -226,36 +169,7 @@ TEST(test_timer, vararg_callbacks_receive_delivered_arguments_packed_as_multi) {
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
     config.disable_jit[JIT_GCC] = true;
-    CompileString(s, R"LUA(
-package "TimerVararg"
-function all_varargs(...)
-    local st = get_global_obj("timer_vararg_st")
-    st.a = select("#", ...)
-    st.done = st.done + 1
-end
-function fixed_then_varargs(id, ...)
-    local st = get_global_obj("timer_vararg_st")
-    st.b = select("#", ...)
-    st.done = st.done + 1
-end
-function run_vararg()
-    local st = new_global_obj("timer_vararg_st", "state")
-    st.done = 0
-    st.a = -1
-    st.b = -1
-    timer.set(1, "TimerVararg.all_varargs")
-    timer.set(1, "TimerVararg.fixed_then_varargs")
-    for i = 1, 500 do
-        runtime.tick()
-        if st.done >= 2 then break end
-        os.sleep(1)
-    end
-    print("TIMER VARARG", st.done, st.a, st.b)
-    if st.done ~= 2 then return -1 end
-    if st.a ~= 2 or st.b ~= 1 then return -2 end
-    return 1
-end
-)LUA",
+    CompileString(s, ReadLuaSource("./timer/test_vararg_callbacks_multi.lua"),
                   config);
     int64_t r = 0;
     Call(s, JIT_INTERP, "TimerVararg.run_vararg", r);

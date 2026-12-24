@@ -195,16 +195,7 @@ TEST(closure, opaque_fixed_arity_dispatch_four_through_thirty_two) {
 
 TEST(closure, callbacks_preserve_arguments_across_backends) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"lua(
-        function make_fixed_callback()
-            return function(a, b) return a + b end
-        end
-        function make_vararg_callback()
-            return function(a, ...) return a + select("#", ...) end
-        end
-        function invoke_fixed_callback(fn) return fn(2, 3) end
-        function invoke_vararg_callback(fn) return fn(2, 3, 4, 5) end
-    )lua",
+    CompileString(state.GetState(), ReadLuaSource("./closure/test_closure_callbacks_preserve_arguments.lua"),
                   {});
     // Keep the closure alive in the same arena across the two low-level entry
     // calls; the convenience Call API intentionally resets temporary storage.

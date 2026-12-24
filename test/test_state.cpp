@@ -217,7 +217,7 @@ TEST(state, compile_config_skip_jit) {
     cfg.skip_jit = true;
 
     // Compilation should succeed without registering any JIT function.
-    ASSERT_NO_THROW(CompileString(s, "function test() return 1 end", cfg));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_skip_jit_compile_returns_one.lua"), cfg));
 
     // No function should have been registered because JIT was skipped.
     int arg_count = -1;
@@ -240,7 +240,7 @@ TEST(state, compile_config_record_c_code_with_live_jit) {
     cfg.disable_jit[JIT_TCC] = false;
     cfg.disable_jit[JIT_GCC] = true;// only TCC so the test is fast
 
-    ASSERT_NO_THROW(CompileString(s, "function test() return 99 end", cfg));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_record_c_code_returns_ninety_nine.lua"), cfg));
 
     const std::string code = GetLastRecordedCCode(s);
     ASSERT_FALSE(code.empty());
@@ -328,8 +328,8 @@ TEST(state, vm_function_merge_updates_arity) {
 TEST(state, recompile_vararg_call) {
     FakeluaStateGuard guard;
     auto *s = guard.GetState();
-    ASSERT_NO_THROW(CompileString(s, "function f() return 0 end", {}));
-    ASSERT_NO_THROW(CompileString(s, "function f(...) return select('#', ...) end", {}));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_recompile_fixed_arity_returns_zero.lua"), {}));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_recompile_vararg_select_count.lua"), {}));
     int64_t ret = 0;
     CallAll(s, "f", ret, 7);
     ASSERT_EQ(ret, 1);
@@ -396,7 +396,7 @@ TEST(state, reset_reuse_state) {
     auto *s = guard.GetState();
 
     // Phase 1: compile and call a function
-    ASSERT_NO_THROW(CompileString(s, "function first() return 111 end", {}));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_reset_reuse_first_function.lua"), {}));
     {
         int64_t ret = 0;
         CallAll(s, "first", ret);
@@ -407,7 +407,7 @@ TEST(state, reset_reuse_state) {
     inter::Reset(s);
 
     // Phase 2: compile and call a DIFFERENT function
-    ASSERT_NO_THROW(CompileString(s, "function second() return 222 end", {}));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_reset_reuse_second_function.lua"), {}));
     {
         int64_t ret = 0;
         CallAll(s, "second", ret);
@@ -416,7 +416,7 @@ TEST(state, reset_reuse_state) {
 
     // Phase 3: a second Reset and yet another compilation should work
     inter::Reset(s);
-    ASSERT_NO_THROW(CompileString(s, "function third() return 333 end", {}));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_reset_reuse_third_function.lua"), {}));
     {
         int64_t ret = 0;
         CallAll(s, "third", ret);
@@ -567,83 +567,9 @@ TEST(state, two_states_same_thread_same_function_names) {
     RegisterNativeFunction(s2, "host_tag", false, std::function<int64_t(State *, int64_t)>([](State *, int64_t x) -> int64_t { return x * 1000; }));
     RegisterNativeFunction(s2, "host_combine", false, std::function<int64_t(State *, int64_t, int64_t)>([](State *, int64_t a, int64_t b) -> int64_t { return a - b; }));
 
-    const char *script1 = R"(
-        local g_bias = 7
+    const std::string script1 = ReadLuaSource("./basic/test_state_two_states_first_host_functions.lua");
 
-        function compute(a, b)
-            return a + b + g_bias
-        end
-
-        function transform_label(name)
-            return "s1:" .. name
-        end
-
-        function make_step_sum(base, n)
-            local acc = base
-            local function step(v)
-                acc = acc + v
-                return acc
-            end
-            for i = 1, n do
-                step(i)
-            end
-            return acc
-        end
-
-        function tail_acc(n, acc)
-            if n <= 0 then
-                return acc
-            end
-            return tail_acc(n - 1, acc + n)
-        end
-
-        function run_suite(x, y)
-            local c = compute(x, y)
-            local h = host_tag(x)
-            local m = make_step_sum(10, y)
-            local t = tail_acc(y, 0)
-            return host_combine(c, h) + m + t
-        end
-    )";
-
-    const char *script2 = R"(
-        local g_bias = 50
-
-        function compute(a, b)
-            return a * b + g_bias
-        end
-
-        function transform_label(name)
-            return "s2[" .. name .. "]"
-        end
-
-        function make_step_sum(base, n)
-            local acc = base
-            local function step(v)
-                acc = acc + v * 10
-                return acc
-            end
-            for i = 1, n do
-                step(i)
-            end
-            return acc
-        end
-
-        function tail_acc(n, acc)
-            if n <= 0 then
-                return acc
-            end
-            return tail_acc(n - 1, acc + n * 2)
-        end
-
-        function run_suite(x, y)
-            local c = compute(x, y)
-            local h = host_tag(x)
-            local m = make_step_sum(10, y)
-            local t = tail_acc(y, 0)
-            return host_combine(c, h) + m + t
-        end
-    )";
+    const std::string script2 = ReadLuaSource("./basic/test_state_two_states_second_host_functions.lua");
 
     ASSERT_NO_THROW(CompileString(s1, script1, {}));
     ASSERT_NO_THROW(CompileString(s2, script2, {}));
@@ -714,34 +640,9 @@ TEST(state, two_states_same_thread_interleaved_interp_reentry) {
     }));
     RegisterNativeFunction(s2, "bridge_call", false, std::function<int64_t(State *, int64_t)>([](State *, int64_t x) -> int64_t { return x + 5; }));
 
-    const char *script1 = R"(
-        function boxed_tail(v)
-            local box = v * 2
-            local function read_box()
-                return box
-            end
-            local sub = bridge_call(v)
-            return read_box() + sub
-        end
+    const std::string script1 = ReadLuaSource("./basic/test_state_interleaved_reentry_first_state.lua");
 
-        function outer_boxed(x)
-            return boxed_tail(x + 1)
-        end
-    )";
-
-    const char *script2 = R"(
-        function boxed_tail(v)
-            local box = v * 10
-            local function read_box()
-                return box
-            end
-            return read_box() + bridge_call(v)
-        end
-
-        function outer_boxed(x)
-            return boxed_tail(x * 3)
-        end
-    )";
+    const std::string script2 = ReadLuaSource("./basic/test_state_interleaved_reentry_second_state.lua");
 
     ASSERT_NO_THROW(CompileString(s1, script1, {}));
     ASSERT_NO_THROW(CompileString(s2, script2, {}));
@@ -852,12 +753,7 @@ TEST(state, program_args_external_modules_and_frame_reset_preserve) {
 TEST(state, cvar_string_preserve_before_reset_and_const_native_object) {
     FakeluaStateGuard state;
     State *s = state.GetState();
-    CompileString(s, R"(
-        package "main"
-        function echo_cvar_str(a, b)
-            return a .. ":" .. tostring(b)
-        end
-    )", {});
+    CompileString(s, ReadLuaSource("./basic/test_state_cvar_string_preserve.lua"), {});
 
     CVar str_arg = inter::NativeToFakeluaString(s, "preserved_payload");
     CVar int_arg = inter::NativeToFakeluaInt(s, 77);

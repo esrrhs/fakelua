@@ -1,0 +1,1 @@
+function cache_other() return 93 end

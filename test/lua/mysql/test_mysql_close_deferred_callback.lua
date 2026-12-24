@@ -1,0 +1,1 @@
+function mysql_close_deferred_cb(conn, err, result) record_mysql_close_deferred(err, result) end
