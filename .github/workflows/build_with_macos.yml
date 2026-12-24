@@ -11,6 +11,10 @@ permissions:
 
 jobs:
   build:
+    # macOS runner 资源有限：同一时间只运行一个 macOS job，其余平台的 job 仍照常并发。
+    concurrency:
+      group: macos-jobs
+      cancel-in-progress: false
     runs-on: macos-latest
     timeout-minutes: 90
 
