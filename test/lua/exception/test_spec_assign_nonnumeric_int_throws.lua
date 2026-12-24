@@ -1,17 +1,13 @@
 -- Runtime exception path: a helper that always returns a non-numeric string is
--- assigned to a typed-int specialisation parameter via the CVar fallback path.
--- The generated guard must fire FakeluaThrowError so that a std::exception is
--- thrown with the message "attempt to assign non-numeric value to typed int
--- variable".
+-- assigned to a math-specialised int parameter.  The reassigned parameter is
+-- widened to a dynamic CVar slot, so (as in Lua) the string assignment itself
+-- succeeds and the following arithmetic raises
+-- "attempt to perform arithmetic on non-numeric value".
 --
--- n is a math param (n + 1 triggers int specialisation → test_0(int64_t n)).
--- Inside the int spec, `n = make_string_val()` goes through the CVar fallback
--- and the CVar has type VAR_STRING.  The if/else chain:
---   if (tmp.type_ == VAR_INT) { ... }
---   else if (tmp.type_ == VAR_FLOAT) { ... }
---   else { FakeluaThrowError(...); }   ← this branch fires
+-- n is a math param, so the specialised clone is generated with the entry
+-- signature taking __fl_param_n, which is copied into the widened CVar slot n.
 --
--- Calling test(5) must throw; the return statement is never reached.
+-- Calling test(...) must throw; the return statement is never reached.
 
 function make_string_val()
     return "hello"

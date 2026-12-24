@@ -1566,25 +1566,25 @@ TEST(exception, spec_assign_nonnumeric_float_throws) {
             ASSERT_TRUE(false);
         } catch (const std::exception &e) {
             std::cout << e.what() << std::endl;
-            ASSERT_TRUE(std::string(e.what()).find("attempt to assign non-numeric value to typed float variable") != std::string::npos);
+            // The reassigned parameter is widened to a dynamic CVar slot, so the string
+            // assignment succeeds (as in Lua) and the arithmetic on the next line throws.
+            ASSERT_TRUE(std::string(e.what()).find("attempt to perform arithmetic on non-numeric value") != std::string::npos);
         }
     }
 }
 
 TEST(exception, spec_assign_nonnumeric_int_throws) {
     const auto code = GetRecordedCCode("./exception/test_spec_assign_nonnumeric_int_throws.lua");
-    // n is a math param: the int specialization must be generated.
-    ASSERT_NE(code.find("test_0(int64_t n)"), std::string::npos);
+    // n is a math param: the int specialization must be generated. n is reassigned
+    // from a CVar-returning call, so the clone takes it via __fl_param_n and widens
+    // it into a dynamic CVar slot.
+    ASSERT_NE(code.find("test_0(int64_t __fl_param_n)"), std::string::npos);
+    ASSERT_NE(code.find("CVar n = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)(__fl_param_n)};"), std::string::npos);
     // x is a native int64_t accumulator initialized via native arithmetic.
-    ASSERT_NE(code.find("int64_t x = FL_INT_ADD((n), (1))"), std::string::npos);
-    // CVar guard – int branch.
-    ASSERT_NE(code.find(".type_ == VAR_INT)"), std::string::npos);
-    // CVar guard – float branch casts to int64_t.
-    ASSERT_NE(code.find("(int64_t)"), std::string::npos);
-    // Error branch for non-numeric CVar.
-    ASSERT_NE(code.find("attempt to assign non-numeric value to typed int variable"), std::string::npos);
-    // Return uses native addition. 特化函数的 return 先落到临时量，TCC 才能在返回前弹出 Lua 帧。
-    ASSERT_NE(code.find("__fl_frame_ret = FL_INT_ADD((n), (x))"), std::string::npos);
+    ASSERT_NE(code.find("int64_t x = FL_INT_ADD((n.data_.i), (1))"), std::string::npos);
+    // Return uses dynamic OpAdd since n was widened to CVar. 特化函数的 return 先落到临时量，TCC 才能在返回前弹出 Lua 帧。
+    ASSERT_NE(code.find("OpAdd((n), ((CVar){.type_ = VAR_INT, .data_.i = (int64_t)(x)})"), std::string::npos);
+    ASSERT_NE(code.find("CVar __fl_frame_ret ="), std::string::npos);
 
     FakeluaStateGuard sg;
     auto s = sg.GetState();
@@ -1599,7 +1599,9 @@ TEST(exception, spec_assign_nonnumeric_int_throws) {
             ASSERT_TRUE(false);
         } catch (const std::exception &e) {
             std::cout << e.what() << std::endl;
-            ASSERT_TRUE(std::string(e.what()).find("attempt to assign non-numeric value to typed int variable") != std::string::npos);
+            // The reassigned parameter is widened to a dynamic CVar slot, so the string
+            // assignment succeeds (as in Lua) and the arithmetic on the next line throws.
+            ASSERT_TRUE(std::string(e.what()).find("attempt to perform arithmetic on non-numeric value") != std::string::npos);
         }
     }
 }
