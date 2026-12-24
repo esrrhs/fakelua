@@ -1,5 +1,6 @@
 #include "compile/compiler.h"
 #include "fakelua.h"
+#include "test_jit.h"
 #include "gtest/gtest.h"
 
 #include <functional>
@@ -47,32 +48,10 @@ TEST(package, three_declaration_forms_cross_call) {
     SetDebugLogLevel(s, LogLevel::Off);
     CompileConfig cfg;
     cfg.debug_mode = false;
-    ASSERT_NO_THROW(CompileString(s, R"(
-package "Left"
-function add(a, b)
-    return a + b
-end
-)", cfg));
-    ASSERT_NO_THROW(CompileString(s, R"(
-package = "Right"
-function add(a, b)
-    return a - b
-end
-)", cfg));
-    ASSERT_NO_THROW(CompileString(s, R"(
-package("Mid")
-function add(a, b)
-    return a * b
-end
-)", cfg));
-    ASSERT_NO_THROW(CompileString(s, R"(
-function use_packages()
-    if Left.add(2, 3) ~= 5 then return 1 end
-    if Right.add(5, 1) ~= 4 then return 2 end
-    if Mid.add(3, 4) ~= 12 then return 3 end
-    return 0
-end
-)", cfg));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./package/test_package_declaration_quoted_call_form.lua"), cfg));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./package/test_package_declaration_assignment_form.lua"), cfg));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./package/test_package_declaration_paren_form.lua"), cfg));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./package/test_package_cross_package_calls.lua"), cfg));
     for (const auto jit: AllJitTypes()) {
         int ret = -1;
         Call(s, jit, "use_packages", ret);
@@ -86,7 +65,7 @@ TEST(package, missing_declaration_still_compiles) {
     SetDebugLogLevel(s, LogLevel::Off);
     CompileConfig cfg;
     cfg.debug_mode = false;
-    ASSERT_NO_THROW(CompileString(s, "function bare() return 1 end\n", cfg));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./package/test_package_bare_function_without_declaration.lua"), cfg));
     for (const auto jit: AllJitTypes()) {
         int ret = 0;
         Call(s, jit, "bare", ret);
@@ -99,7 +78,7 @@ TEST(package, declaration_must_be_first) {
     auto *s = sg.GetState();
     SetDebugLogLevel(s, LogLevel::Off);
     try {
-        CompileString(s, "local x = 1\npackage \"Late\"\nfunction f() return x end\n", {.debug_mode = false});
+        CompileString(s, ReadLuaSource("./package/test_package_declaration_after_local.lua"), {.debug_mode = false});
         FAIL() << "a package declaration after another statement should fail";
     } catch (const std::exception &e) {
         EXPECT_NE(std::string(e.what()).find("unsupported file-level statement"), std::string::npos) << e.what();

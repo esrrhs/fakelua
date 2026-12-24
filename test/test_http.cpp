@@ -7,7 +7,11 @@
 #include "state/state.h"
 #include "test_jit.h"
 #include "gtest/gtest.h"
+#include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <thread>
 
 using namespace fakelua;
@@ -150,10 +154,7 @@ TEST(test_http, close_delimited_response_waits_for_eof_and_preserves_body) {
     });
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
-    CompileString(s, R"(
-        function close_delimited_http_done(req, err, response) record_close_delimited_http(req, err, response) end
-        function start_close_delimited_http() return http.get("http://127.0.0.1:19975/", "close_delimited_http_done") end
-    )",
+    CompileString(s, ReadLuaSource("./http/test_http_close_delimited_response.lua"),
                   config);
     net::NetConfig server_config;
     server_config.port = 19975;
@@ -194,18 +195,7 @@ TEST(test_http, bodyless_requests_scalar_reply_and_unknown_status_reason) {
     auto *s = state.GetState();
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
-    CompileString(s, R"(
-        function bodyless_http_handler(kind, connid, request)
-            assert(kind == "request" and request.method == "GET" and request.body == "")
-            if request.path == "/scalar" then return "scalar body" end
-            return {status = 599, body = "custom body"}
-        end
-        function start_bodyless_http_server()
-            local server = http.server({ip = "127.0.0.1", port = 19976})
-            server:dispatch("bodyless_http_handler")
-            return 1
-        end
-    )",
+    CompileString(s, ReadLuaSource("./http/test_http_bodyless_requests_scalar_reply.lua"),
                   config);
     int64_t started = 0;
     Call(s, JIT_GCC, "start_bodyless_http_server", started);
@@ -237,11 +227,148 @@ TEST(test_http, bodyless_requests_scalar_reply_and_unknown_status_reason) {
 
 TEST(test_http, explicit_group_destruction_unregisters_live_wrapper) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(function live_wrapper_factory() return http.server({ip = "127.0.0.1", port = 0}) end)", {});
+    CompileString(state.GetState(), ReadLuaSource("./http/test_http_live_wrapper_factory.lua"), {});
     CVar value = CallByNameArgs(state.GetState(), JIT_INTERP, "live_wrapper_factory", 0, nullptr);
     auto *object = NativeObject::Unwrap(value);
     ASSERT_NE(object, nullptr);
     const auto group = object->GetGroupId();
     EXPECT_EQ(state.GetState()->GetNativeObjectManager().DestroyGroup(group), 1u);
     EXPECT_EQ(state.GetState()->GetNativeObjectManager().DestroyGroup(group), 0u);
+}
+
+namespace {
+
+struct TempSanTlsFiles {
+    std::filesystem::path dir;
+    std::string cert_path;
+    std::string key_path;
+
+    TempSanTlsFiles() {
+        static std::atomic<uint64_t> seq{0};
+        const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
+        dir = std::filesystem::temp_directory_path() /
+              ("fakelua_san_tls_" + std::to_string(id) + "_" + std::to_string(seq.fetch_add(1)));
+        std::filesystem::create_directories(dir);
+        const auto cert_file = dir / "san_cert.pem";
+        const auto key_file = dir / "san_key.pem";
+        // Self-signed test cert with SAN: DNS:localhost, IP:127.0.0.1, IP:::1 (valid 2026-2126)
+        static const char kSanCertPem[] = R"PEM(
+-----BEGIN CERTIFICATE-----
+MIIDOjCCAiKgAwIBAgIUXxMqoRrm/gRrIDIENb3RCXf9HQ8wDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyMzEwNTYwOFoYDzIxMjYx
+MTI5MTA1NjA4WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEB
+AQUAA4IBDwAwggEKAoIBAQCoWFs/LWaJafM5uhz5WDBBUO1PFFpsn1BpjuN6t/98
+2UiJf5+f2GbpCDD/2y88ohHUrOMdO4z00ts8h/H+HW1tCrY/wJNSsPsdc6aghGF/
+8qX9L7GZvqOm4wvu4t+oiOP6XeF7H04Rcqbnp7uEbINcIXPy2avJaLz2P68LaSVU
+74X3ZyV6nsYHVu1ZRTsp6NDxmoOtVDBWDkEQYiylZg5ru9RJmE2O6M246RgDIifO
+/cPOxT5lk0xew1eNitvr2JwkWkrQ5pVHIEZ3MkZHzL+lhhIrgHb4BnwvHityALJI
+WrzwR6tXHIbx42IXD8mWapoNLEol+TKz8qF4JbcuM4uBAgMBAAGjgYEwfzAdBgNV
+HQ4EFgQUiTLCmBma3ifroszsjVVosV45PlYwHwYDVR0jBBgwFoAUiTLCmBma3ifr
+oszsjVVosV45PlYwDwYDVR0TAQH/BAUwAwEB/zAsBgNVHREEJTAjgglsb2NhbGhv
+c3SHBH8AAAGHEAAAAAAAAAAAAAAAAAAAAAEwDQYJKoZIhvcNAQELBQADggEBACRv
+KH0hfciqmy5wslAIzt733VnGSlKcNwrWDWWUoiAW8rrCVoNcCtmI9Jujzn2s1sAq
+lWMO3Bklq0Kqbjw3tGmUJXLVXumoD3tBlgciKmlTNzNTAgJBJc1Zx1yGqkGmq2fa
+x0uLAGfbfMa2YvQhikl2YfIPqsODxA1lK+HOevYcaxDPlhAwfSC16CB3F/DbDugp
+j+BRwaELxogD9Oko6Xt0X94WIwqDnrEbes0zUEeC1zNX4Fyt7aZTy1ABU4uD2jdF
+dNris0TSojUWklkShsMqSMwIiRxipQrYuv2fTUQHNqfxvkNznmiYC6Kd27FRcFQv
+p0Z0mDJ/z+sAXuc/ac8=
+-----END CERTIFICATE-----
+)PEM";
+        static const char kSanKeyPem[] = R"PEM(
+-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCoWFs/LWaJafM5
+uhz5WDBBUO1PFFpsn1BpjuN6t/982UiJf5+f2GbpCDD/2y88ohHUrOMdO4z00ts8
+h/H+HW1tCrY/wJNSsPsdc6aghGF/8qX9L7GZvqOm4wvu4t+oiOP6XeF7H04Rcqbn
+p7uEbINcIXPy2avJaLz2P68LaSVU74X3ZyV6nsYHVu1ZRTsp6NDxmoOtVDBWDkEQ
+YiylZg5ru9RJmE2O6M246RgDIifO/cPOxT5lk0xew1eNitvr2JwkWkrQ5pVHIEZ3
+MkZHzL+lhhIrgHb4BnwvHityALJIWrzwR6tXHIbx42IXD8mWapoNLEol+TKz8qF4
+JbcuM4uBAgMBAAECggEAAJ740TIX7XxWURlyZ2oPnYIQqgjDb6Cj0YvdI3P/zYRY
+q+csXdDUylnFIoB6u2DGq4/qs44nbjTD6cR/nEYcA/m04+XQNU8hUgG99NwgJvJs
+cdNl9pD5NhGi1uH/3LWKj78eaI+cQFy5qGOaQboLvwCBlrz+UPshrU/dU6+y204Y
+V8/cObcJR+6fJQyb+gjRZLnMuTt3s4qXtPJR7SeV/kvZhw6soZ7fIQqBn9SydQ1O
+n6tMvyKDwZq+1Zs1KgChBrJsG9G7A6prT1cSRY5KnxtjNFDjSIW4Qwiilzak65NZ
+pDjcnhZ3/vagoJjMFgD1K198GOzbcICCxEO0GpRo9QKBgQDpyQlXXTzTnHIw10k4
+SmYZFkPvhVYFGl8u6Bb7RUhbFo/EK+0URQzBpzHc9peS9x/tYOg65JYnEBAO5HwI
+b3F7ZMieSMPqo5Qz4c2zcgxr2Tnt7pHCYVDtc7QvOIh0JszJXPPFZcnRDRq0uC1D
+HunsBb2gL2ePQg3Ao2gDMS/KdQKBgQC4V3M1jAetFxM/os62vdeCmTbdMIbX1Otu
+xgxR9wCwBBBzwVOpOXFb2Os1Za6LlBQv72aAQ47ds9PpP2IyTcN9lx50aqe9i4bN
+vgXxvZfmTgI3FWOdH09VR9VWIWUKRlTNpERy1fbCJLgq4gJdYPQvqhTzIC49q6jD
+aySPa2UjXQKBgGdlY31BHlrU0WgqfxanSPqFb2xqwz2kiT5cpXViEfs/QjxX1RXm
+6Bpp0NLSOP1l0LgS6QLLAGGsZ/2+LeEpML6LN3NR6VxIFo7PqkNYCIhWXZmOruaS
+VdF/H8zWqvr8Agx40NOYDicoLYyJ/HK4JGsfqttCvAGPDDgLzT/ELEfVAoGALUzI
+Mgt0Q3PdNhEjLUMft6dBFT/8kwNuy6z9kBLb52VISbnjfj1wfvqial/Pcdt0zobN
+MI3piM/NLo916Ri1BqLhSAiBqhGkkeC1gz9tGZpn7vNhpFXyX+mkImNYehrochSB
+AZtU5Uayv08E97+AoknwlgJ9eog5k7Q7qsbgdr0CgYB+tfMKKd/qTjX5NcPDK0au
+xgi5ZLBGKdNhXIM4TJpuuMETF/Srr+y6HhoDmPkGUMe7fMquBIY/frh2apDSBpYe
+NIapawIWFe0HUuJWcGGWsaX5Ie2gfIRYIryhUbKGShT5EyQVaf27mp0ClRJQh8w8
+1PAARfZovbqCbYXv4VFZ/g==
+-----END PRIVATE KEY-----
+)PEM";
+        {
+            std::ofstream ofs(cert_file, std::ios::binary);
+            ofs << (kSanCertPem + 1);
+        }
+        {
+            std::ofstream ofs(key_file, std::ios::binary);
+            ofs << (kSanKeyPem + 1);
+        }
+        cert_path = cert_file.generic_string();
+        key_path = key_file.generic_string();
+    }
+
+    ~TempSanTlsFiles() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
+} // namespace
+
+TEST(test_http, https_requests_verify_ip_hostname_and_ipv6_peers) {
+    TempSanTlsFiles tls;
+    FakeluaStateGuard state;
+    std::string lua_code = ReadLuaSource("./http/test_https_verified_peers.lua");
+    lua_code.replace(lua_code.find("__CERT_PATH__"), std::string("__CERT_PATH__").size(), tls.cert_path);
+    lua_code.replace(lua_code.find("__KEY_PATH__"), std::string("__KEY_PATH__").size(), tls.key_path);
+    CompileString(state.GetState(), lua_code, {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_https_verified_peers", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_http, request_rejects_non_table_config_and_bracketed_ipv6_url_host) {
+    TempSanTlsFiles tls;
+    FakeluaStateGuard state;
+    std::string lua_code = ReadLuaSource("./http/test_http_request_config_ipv6_host.lua");
+    lua_code.replace(lua_code.find("__CERT_PATH__"), std::string("__CERT_PATH__").size(), tls.cert_path);
+    CompileString(state.GetState(), lua_code, {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_http_request_config_and_ipv6_host", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_http, https_request_with_missing_ca_file_reports_tls_context_failure) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, ReadLuaSource("./http/test_https_missing_ca.lua"),
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "HttpTlsCa.run_missing_ca", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_http, string_flag_values_enable_tls_verify_and_server_tls) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, ReadLuaSource("./http/test_http_string_flags.lua"),
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "HttpStrFlag.run_string_flags", r);
+    EXPECT_EQ(r, 1);
 }

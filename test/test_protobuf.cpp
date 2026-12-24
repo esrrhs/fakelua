@@ -327,3 +327,21 @@ TEST(test_protobuf, scalar_repeated_compatibility_unknown_map_fields_and_nesting
     CallAll(state.GetState(), "test_protobuf_wire_compatibility", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_protobuf, missing_arguments_are_reported_for_each_entry_point) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./protobuf/test_protobuf_missing_arguments.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_protobuf_missing_arguments", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_protobuf, leading_dot_types_package_forward_references_and_deep_message_nesting) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./protobuf/test_protobuf_parser_edges.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_protobuf_parser_edges", result);
+    EXPECT_EQ(result, 1);
+}

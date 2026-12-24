@@ -246,3 +246,22 @@ TEST(test_toml, unsupported_fields_are_skipped_and_nested_depth_is_bounded) {
     CallAll(state.GetState(), "test_toml_contracts", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_toml, decode_multiline_strings_escapes_and_comments) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileString(s, ReadLuaSource("./toml/test_toml_multiline_and_escapes.lua"),
+                  {});
+    int64_t r = 0;
+    CallAll(s, "TomlEdge.test_multiline_and_escapes", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_toml, deeply_nested_arrays_and_inline_tables_are_rejected_on_decode) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./toml/test_toml_decode_nesting.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_toml_decode_nesting", result);
+    EXPECT_EQ(result, 1);
+}

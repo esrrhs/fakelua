@@ -42,20 +42,6 @@ enum Tag : uint8_t {
 
 constexpr int kWireMaxDepth = 64;
 
-// 辅助：从 CVar 提取字符串（二进制安全）
-std::string CVarToString(CVar v) {
-    if (v.type_ == static_cast<int>(VarType::String) && v.data_.s) {
-        auto sv = v.data_.s->Str();
-        return std::string(sv.data(), sv.size());
-    }
-    if (v.type_ == static_cast<int>(VarType::StringId) && v.data_.i) {
-        const char *ptr = reinterpret_cast<const char *>(v.data_.i);
-        int sz = *reinterpret_cast<const int *>(ptr);
-        return std::string(ptr + 8, sz);
-    }
-    return {};
-}
-
 std::string_view CVarToStringView(CVar v) {
     if (v.type_ == static_cast<int>(VarType::String) && v.data_.s) {
         return v.data_.s->Str();

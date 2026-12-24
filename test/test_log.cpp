@@ -829,3 +829,12 @@ TEST(test_log, fakelua_log_lua_cvar_types) {
     std::filesystem::remove(path, ec);
     std::filesystem::remove(path + ".1", ec);
 }
+
+TEST(test_log, formats_table_function_and_nil_arguments) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./log/test_log_reference_arguments.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_log_reference_arguments", result);
+    EXPECT_EQ(result, 1);
+}

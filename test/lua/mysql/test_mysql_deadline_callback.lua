@@ -1,0 +1,1 @@
+function mysql_deadline_callback(conn, err, success) record_mysql_deadline(err) end

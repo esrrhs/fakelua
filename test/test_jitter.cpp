@@ -517,7 +517,7 @@ TEST(jitter, variadic_func_with_params) {
 
 TEST(jitter, string) {
     JitterRunHelper([](State *s, JITType type, bool debug_mode) {
-        CompileString(s, "function test() return 1 end", {.debug_mode = debug_mode});
+        CompileString(s, ReadLuaSource("./jit/test_jitter_string_returns_one.lua"), {.debug_mode = debug_mode});
         int ret = 0;
         Call(s, type, "test", ret);
         ASSERT_EQ(ret, 1);
@@ -2222,16 +2222,7 @@ TEST(jitter, global_const_int_in_expr) {
 TEST(jitter, valid_number_forms) {
     JitterRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileString(s,
-                      "function test_nums()\n"
-                      "    local a = 0x1f\n"
-                      "    local b = 1e2\n"
-                      "    local c = 08\n"
-                      "    local d = 1.5e10\n"
-                      "    local e = 0X1P-2\n"
-                      "    local f = 2.0\n"
-                      "    local g = 1 .. 2\n"
-                      "    return a + b + c + #g\n"
-                      "end\n",
+                      ReadLuaSource("./jit/test_valid_number_forms.lua"),
                       {.debug_mode = debug_mode});
         double ret = 0;
         Call(s, type, "test_nums", ret);
@@ -2243,15 +2234,7 @@ TEST(jitter, valid_number_forms) {
 TEST(jitter, long_comment_forms) {
     JitterRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileString(s,
-                      "--[[ lua style\n"
-                      "spanning lines ]]\n"
-                      "--[==[ leveled\n"
-                      "with a stray ]] inside ]==]\n"
-                      "function test_comments()\n"
-                      "    --[[ old style\n"
-                      "    still works --]]\n"
-                      "    return 7\n"
-                      "end\n",
+                      ReadLuaSource("./jit/test_long_comment_forms.lua"),
                       {.debug_mode = debug_mode});
         int ret = 0;
         Call(s, type, "test_comments", ret);
@@ -2264,13 +2247,19 @@ TEST(jitter, long_comment_forms) {
 // 行注释也必须在 \r 处结束，否则 \r 后面的真实代码会被当成注释吞掉。
 TEST(jitter, crlf_line_endings) {
     JitterRunHelper([](State *s, JITType type, bool debug_mode) {
-        CompileString(s, "function test_crlf()\r\n    local s = \"ab\"\r\n    -- comment\r\n    return #s\r\nend\r\n", {.debug_mode = debug_mode});
+        std::string crlf_src = ReadLuaSource("./jit/test_crlf_line_endings.lua");
+        for (size_t pos = 0; (pos = crlf_src.find('\n', pos)) != std::string::npos; pos += 2) {
+            crlf_src.insert(pos, "\r");
+        }
+        CompileString(s, crlf_src, {.debug_mode = debug_mode});
         int ret = 0;
         Call(s, type, "test_crlf", ret);
         ASSERT_EQ(ret, 2);
 
         // 注释在 \r 处结束，所以 \r 之后的 return 3 是真正的语句
-        CompileString(s, "function test_cr_ends_comment()\n    -- comment\rreturn 3\nend\n", {.debug_mode = debug_mode});
+        std::string cr_comment_src = ReadLuaSource("./jit/test_cr_ends_line_comment.lua");
+        cr_comment_src.replace(cr_comment_src.find("__CR__"), 6, "\r");
+        CompileString(s, cr_comment_src, {.debug_mode = debug_mode});
         Call(s, type, "test_cr_ends_comment", ret);
         ASSERT_EQ(ret, 3);
     });
@@ -3155,7 +3144,7 @@ TEST(jitter, gcc_jit_env_and_paths) {
     SetTestEnv("FAKELUA_CC", "gcc");
     CompileConfig ccfg;
     ccfg.debug_mode = true;
-    EXPECT_NO_THROW(CompileString(s, "function gcc_cov_fn()\n  return 1\nend\n", ccfg));
+    EXPECT_NO_THROW(CompileString(s, ReadLuaSource("./jit/test_gcc_libraries_config_success.lua"), ccfg));
     double res = 0;
     Call(s, JIT_GCC, "gcc_cov_fn", res);
     EXPECT_EQ(res, 1.0);
@@ -3163,7 +3152,7 @@ TEST(jitter, gcc_jit_env_and_paths) {
     // Force GCC failure to hit JoinCommand / CleanupOnError / log-read paths.
     // Use a nonexistent binary so Windows/MinGW and POSIX both fail the spawn.
     SetTestEnv("FAKELUA_CC", "fakelua_nonexistent_cc_for_cov");
-    EXPECT_THROW(CompileString(s, "function gcc_fail()\n  return 2\nend\n", ccfg), std::exception);
+    EXPECT_THROW(CompileString(s, ReadLuaSource("./jit/test_gcc_missing_compiler_failure.lua"), ccfg), std::exception);
     SetTestEnv("FAKELUA_CC", nullptr);
     FakeluaDeleteState(s);
 }
@@ -3176,7 +3165,7 @@ TEST(jitter, tcc_libraries_config_path) {
     ASSERT_NE(s, nullptr);
     CompileConfig ccfg;
     ccfg.debug_mode = true;
-    EXPECT_THROW(CompileString(s, "function tcc_lib_cov()\n  return 3\nend\n", ccfg), std::exception);
+    EXPECT_THROW(CompileString(s, ReadLuaSource("./jit/test_tcc_missing_library_failure.lua"), ccfg), std::exception);
     FakeluaDeleteState(s);
 }
 
@@ -3255,15 +3244,7 @@ CompileConfig CacheCompileConfig() {
     return cfg;
 }
 
-const std::string kCacheSource = R"(
-local text = "a\0\255\"\\\n中文"
-local config = { value = 17, name = "shared" }
-function cache_value(n) return config.value + n end
-function cache_string() return text end
-function cache_lookup(k) local t = {name="shared", value=23} return t[k] end
-function cache_closure(n) return function(x) return n+x end end
-function cache_run(n) local f=cache_closure(n) return f(3) end
-)";
+const std::string kCacheSource = ReadLuaSource("./jit/test_jit_gcc_cache_shared_source.lua");
 
 void CheckCacheState(State *s) {
     int64_t n = 0;
@@ -3363,7 +3344,7 @@ TEST(jitter, gcc_cache_default_temp_root_and_custom_override) {
     config.log_level = LogLevel::Off;
     {
         FakeluaStateGuard s(config);
-        CompileString(s.GetState(), "function cache_default_path() return 37 end", CacheCompileConfig());
+        CompileString(s.GetState(), ReadLuaSource("./jit/test_gcc_cache_default_path.lua"), CacheCompileConfig());
         int64_t n = 0;
         Call(s.GetState(), JIT_GCC, "cache_default_path", n);
         EXPECT_EQ(n, 37);
@@ -3381,7 +3362,7 @@ TEST(jitter, gcc_cache_default_temp_root_and_custom_override) {
     JitCacheTestDir custom;
     {
         FakeluaStateGuard s(custom.Config());
-        CompileString(s.GetState(), "function cache_default_path() return 37 end", CacheCompileConfig());
+        CompileString(s.GetState(), ReadLuaSource("./jit/test_gcc_cache_default_path.lua"), CacheCompileConfig());
     }
     EXPECT_EQ(custom.Entries().size(), 1u);
 }
@@ -3453,7 +3434,7 @@ TEST(jitter, gcc_cache_eviction_preserves_loaded_modules) {
     auto old = dir.Entries().at(0);
     {
         FakeluaStateGuard other(config);
-        CompileString(other.GetState(), "function cache_other() return 93 end", CacheCompileConfig());
+        CompileString(other.GetState(), ReadLuaSource("./jit/test_gcc_cache_other_state_source.lua"), CacheCompileConfig());
         CheckCacheState(live.GetState());
     }
     EXPECT_FALSE(std::filesystem::exists(old));
@@ -3661,7 +3642,7 @@ TEST(jitter, gcc_cache_external_cleanup_during_compile_and_live_execution) {
     try {
         for (int i = 0; i < 2; ++i) {
             FakeluaStateGuard other(config);
-            CompileString(other.GetState(), kCacheSource + "\nfunction cache_cleanup_extra() return " + std::to_string(i) + " end", CacheCompileConfig());
+            CompileString(other.GetState(), kCacheSource + (i == 0 ? ReadLuaSource("./jit/test_gcc_cache_cleanup_extra_zero.lua") : ReadLuaSource("./jit/test_gcc_cache_cleanup_extra_one.lua")), CacheCompileConfig());
             CheckCacheState(other.GetState());
             CheckCacheState(live.GetState());
         }
@@ -3712,7 +3693,7 @@ TEST(jitter, gcc_cache_interned_identity_survives_actual_module_unload) {
     auto cfg = CacheCompileConfig();
     FakeluaStateGuard state(dir.Config());
     auto *s = state.GetState();
-    const std::string producer = R"(function cache_export_id() return "shared\0identity" end)";
+    const std::string producer = ReadLuaSource("./jit/test_jit_gcc_cache_export_interned_id.lua");
     CompileString(s, producer, cfg);
     const auto image = dir.Entries().at(0) / "image";
     const auto stamp = std::filesystem::last_write_time(image);
@@ -3722,10 +3703,7 @@ TEST(jitter, gcc_cache_interned_identity_survives_actual_module_unload) {
     ASSERT_EQ(value.type_, static_cast<int>(VarType::StringId));
     const std::string text("shared\0identity", 15);
     EXPECT_EQ(value.data_.i, s->GetConstString().Alloc(text));
-    CompileString(s, R"(function cache_consume_id(k)
-        local t={["shared\0identity"]=71, a=1, b=2, c=3, d=4, e=5}
-        return t[k]
-    end)",
+    CompileString(s, ReadLuaSource("./jit/test_jit_gcc_cache_consume_interned_id.lua"),
                   cfg);
     // Replace every producer export (including init): the weak handle proves
     // this really unloads the first image, not merely loads another module.
@@ -3746,11 +3724,7 @@ TEST(jitter, gcc_cache_interned_identity_survives_actual_module_unload) {
 TEST(jitter, gcc_cache_nonnumeric_initializers_are_per_load_and_per_state) {
     JitCacheTestDir dir;
     auto cfg = CacheCompileConfig();
-    const std::string source = R"(
-        local text = cache_load_seed()
-        local config = {name=text, enabled=true}
-        function cache_read_seed() return config.name end
-    )";
+    const std::string source = ReadLuaSource("./jit/test_jit_gcc_cache_nonnumeric_initializer_table.lua");
     int calls_a = 0, calls_b = 0;
     std::string seed_a = "first", seed_b = "second";
     FakeluaStateGuard first(dir.Config()), second(dir.Config());
@@ -3795,10 +3769,7 @@ TEST(jitter, gcc_cache_nonnumeric_initializers_are_per_load_and_per_state) {
 TEST(jitter, gcc_cache_failed_runtime_init_does_not_cache_state) {
     JitCacheTestDir dir;
     auto cfg = CacheCompileConfig();
-    const std::string source = R"(
-        local text = cache_load_seed()
-        function cache_read_seed() return text end
-    )";
+    const std::string source = ReadLuaSource("./jit/test_jit_gcc_cache_nonnumeric_initializer_local.lua");
     int calls = 0;
     bool fail = true;
     FakeluaStateGuard good(dir.Config());
@@ -3831,10 +3802,7 @@ TEST(jitter, gcc_cache_recursive_same_key_init_owns_exact_location) {
     auto cfg = CacheCompileConfig();
     FakeluaStateGuard state(dir.Config());
     auto *s = state.GetState();
-    const std::string source = R"(
-        local boot = cache_reenter()
-        function cache_recursive_value() return 11 end
-    )";
+    const std::string source = ReadLuaSource("./jit/test_jit_gcc_cache_recursive_same_key_init.lua");
     bool entered = false;
     int calls = 0;
     std::weak_ptr<JITHandle> outer;
@@ -3911,7 +3879,7 @@ TEST(jitter, gcc_cache_invalidation_corruption_and_partial_entry) {
     compile(kCacheSource);
     EXPECT_EQ(dir.Entries().size(), 2u);
     cfg.debug_mode = false;
-    compile(kCacheSource + "\nfunction extra() return 81 end\n");
+    compile(kCacheSource + ReadLuaSource("./jit/test_gcc_cache_extra_function.lua"));
     EXPECT_EQ(dir.Entries().size(), 3u);
     auto disabled = dir.Config();
     disabled.gcc_config.enable_cache = false;
@@ -4243,22 +4211,15 @@ TEST(jitter, gcc_cache_noncompiler_and_wrapper_are_not_persisted) {
 
 TEST(jitter, gcc_cache_binary_literal_strings_all_backends) {
     JitCacheTestDir dir;
-    std::string source = "function cache_all_bytes() return \"";
+    std::string source = ReadLuaSource("./jit/test_gcc_cache_all_byte_escapes_and_trigraph.lua");
+    std::string all_bytes;
     std::string expected;
     for (int i = 0; i < 256; ++i) {
-        source += std::format("\\{:03d}", i);
+        all_bytes += std::format("\\{:03d}", i);
         expected += static_cast<char>(i);
     }
-    source += "\" end\nfunction cache_trigraph() return \"" + std::string("?") + "?/\" end\n";
-    source += R"(function cache_binary_key(k) local t={["a\0b"]=42} return t[k] end
-function cache_binary_static() return cache_binary_key("a\0b") end
-function cache_collision(k)
- local t={ab=1,bA=2,c=3,d=4,e=5,f=6}
- t[k]=t[k]+10
- return t[k]
-end
-function cache_collisions() return cache_collision("ab")*100+cache_collision("bA") end
-)";
+    source.replace(source.find("__ALL_BYTES__"), std::string("__ALL_BYTES__").size(), all_bytes);
+    source += ReadLuaSource("./jit/test_jit_gcc_cache_binary_key_and_collisions.lua");
     CompileConfig cfg;
     cfg.debug_mode = false;
     for (int instance = 0; instance < 2; ++instance) {
@@ -4293,46 +4254,7 @@ TEST(jitter, fixed_prefix_vararg_expansion_and_missing_parameters) {
 
 TEST(jitter, nested_multivalue_returns_preserve_arity_when_math_specialization_is_ineligible) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        function nested_multi_elseif(n)
-            if n < 0 then return 0 elseif n > 0 then return n, n + 1 end
-            return 0
-        end
-        function nested_multi_else(n)
-            if n < 0 then return 0 else return n, n + 1 end
-        end
-        function nested_multi_while(n)
-            while n > 0 do return n, n + 1 end
-            return 0
-        end
-        function nested_multi_repeat(n)
-            repeat return n, n + 1 until true
-        end
-        function nested_multi_numeric_for(n)
-            for i = 1, n do return n, n + 1 end
-            return 0
-        end
-        function nested_multi_generic_for(n)
-            for _, value in ipairs({n}) do return value, value + 1 end
-            return 0
-        end
-        function nested_multi_do(n)
-            do return n, n + 1 end
-        end
-        function nested_multivalue_contracts()
-            local a, b = nested_multi_elseif(1) assert(a == 1 and b == 2)
-            a, b = nested_multi_else(1) assert(a == 1 and b == 2)
-            a, b = nested_multi_while(1) assert(a == 1 and b == 2)
-            a, b = nested_multi_repeat(1) assert(a == 1 and b == 2)
-            a, b = nested_multi_numeric_for(1) assert(a == 1 and b == 2)
-            a, b = nested_multi_generic_for(1) assert(a == 1 and b == 2)
-            a, b = nested_multi_do(1) assert(a == 1 and b == 2)
-            local x, y = table.unpack({3, 4, 5}, 2)
-            assert(x == 4 and y == 5)
-            repeat until true
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./jit/test_jit_nested_multivalue_returns_arity.lua"),
                   {});
     for (auto backend: AllJitTypes()) {
         int64_t result = 0;
@@ -4381,28 +4303,8 @@ TEST(jitter, call_site_cache_invalidation_and_multi_state_isolation) {
         FakeluaStateGuard guard(dir.Config());
         State *s = guard.GetState();
         RegisterNativeFunction(s, "host_scale", false, std::function<int64_t(State *, int64_t)>([](State *, int64_t x) { return x * 2; }));
-        CompileString(s, R"(
-            function helper_fn(x)
-                return x + 10
-            end
-            function two_vals(x)
-                return x, x + 1
-            end
-            function add_pair(a, b)
-                return a * 10 + b
-            end
-            function sum10(a, b, c, d, e, f, g, h, i, j)
-                return a + b + c + d + e + f + g + h + i + j
-            end
-        )", {});
-        CompileString(s, R"(
-            function driver_fn(x)
-                return helper_fn(x) + host_scale(x)
-            end
-            function call_with_trailing_expansion(x)
-                return add_pair(two_vals(x)) + add_pair(1, helper_fn(x)) + sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, helper_fn(x))
-            end
-        )", {});
+        CompileString(s, ReadLuaSource("./jit/test_jit_call_site_cache_helper_module.lua"), {});
+        CompileString(s, ReadLuaSource("./jit/test_jit_call_site_cache_driver_module.lua"), {});
         for (int iter = 0; iter < 5; ++iter) {
             int64_t out = 0;
             Call(s, JIT_GCC, "driver_fn", out, int64_t{3});
@@ -4414,22 +4316,14 @@ TEST(jitter, call_site_cache_invalidation_and_multi_state_isolation) {
         EXPECT_EQ(exp_res, 115);
         // Override both Lua helper_fn and native host_scale: cached FlCallCache sites must refresh.
         RegisterNativeFunction(s, "host_scale", false, std::function<int64_t(State *, int64_t)>([](State *, int64_t x) { return x * 100; }));
-        CompileString(s, R"(
-            function helper_fn(x)
-                return x + 1000
-            end
-        )", {});
+        CompileString(s, ReadLuaSource("./jit/test_jit_call_site_cache_helper_redefined.lua"), {});
         int64_t updated = 0;
         Call(s, JIT_GCC, "driver_fn", updated, int64_t{3});
         EXPECT_EQ(updated, 1303);
     }
 
     // Two sequential states compiling identical Lua source with GCC cache enabled must isolate targets via unique Vm versions.
-    const char *shared_src = R"(
-        function cached_dispatch(x)
-            return multi_nat(x) + 1
-        end
-    )";
+    const std::string shared_src = ReadLuaSource("./jit/test_jit_call_site_cache_shared_dispatch.lua");
     FakeluaStateGuard g1(dir.Config());
     FakeluaStateGuard g2(dir.Config());
     RegisterNativeFunction(g1.GetState(), "multi_nat", false, std::function<int64_t(State *, int64_t)>([](State *, int64_t x) { return x + 10; }));
@@ -4448,25 +4342,8 @@ TEST(jitter, call_site_cache_invalidation_and_multi_state_isolation) {
 TEST(jitter, multi_module_active_loc_across_pcall_and_errors) {
     FakeluaStateGuard guard;
     State *s = guard.GetState();
-    CompileString(s, R"(
-        function mod_leaf_fail()
-            error("leaf_boom")
-        end
-        function mod_leaf_ok(x)
-            return x + 1
-        end
-    )", {});
-    CompileString(s, R"(
-        function mod_caller_recovered(x)
-            local ok, _ = pcall(function()
-                return mod_leaf_fail()
-            end)
-            assert(not ok)
-            local y = mod_leaf_ok(x)
-            error("caller_boom")
-            return y
-        end
-    )", {});
+    CompileString(s, ReadLuaSource("./jit/test_jit_multi_module_leaf_module.lua"), {});
+    CompileString(s, ReadLuaSource("./jit/test_jit_multi_module_caller_module.lua"), {});
 
     for (auto backend: AllJitTypes()) {
         int64_t ret = 0;
@@ -4487,28 +4364,7 @@ TEST(jitter, captured_int_var_or_param_reassigned_to_float_never_reads_int_bits)
     FakeluaStateGuard guard;
     State *s = guard.GetState();
     RegisterNativeFunction(s, "dyn_width", false, std::function<double(State *)>([](State *) { return 300.5; }));
-    CompileString(s, R"(
-        function chart_like(w)
-            local function read_w()
-                return w
-            end
-            if w <= 0 then
-                w = dyn_width()
-            end
-            local iw = w - 54
-            return iw + read_w()
-        end
-
-        function captured_local_reassigned_float()
-            local a = 10
-            local function bump()
-                a = a + 0.5
-            end
-            bump()
-            local b = a - 2
-            return b
-        end
-    )", {});
+    CompileString(s, ReadLuaSource("./jit/test_jit_captured_int_reassigned_to_float.lua"), {});
 
     for (auto backend: AllJitTypes()) {
         double r1 = 0.0;
@@ -4530,42 +4386,14 @@ TEST(jitter, top_level_iife_mutable_upvalue_survives_reset_across_backends) {
         cfg.disable_jit[JIT_GCC] = (backend != JIT_GCC);
         cfg.disable_jit[JIT_INTERP] = (backend != JIT_INTERP);
 
-        CompileString(s, R"(
-            local store, load_val = (function()
-                local box = { tag = "init", n = 0 }
-                return function(v) box = v end, function() return box end
-            end)()
-
-            function save_runtime_table(prefix, num)
-                local nested = { label = prefix .. "_inner", val = num + 10 }
-                local fn = function(delta)
-                    return nested.val + delta
-                end
-                store({ msg = prefix .. "_outer", sub = nested, cb = fn })
-                return 1
-            end
-
-            function read_saved_table()
-                local t = load_val()
-                return t.msg .. ":" .. t.sub.label .. ":" .. tostring(t.cb(5))
-            end
-        )", cfg);
+        CompileString(s, ReadLuaSource("./jit/test_jit_top_level_iife_saved_table.lua"), cfg);
 
         int64_t ok = 0;
         Call(s, backend, "save_runtime_table", ok, std::string("frame1"), int64_t{32});
         EXPECT_EQ(ok, 1) << JitTypeName(backend);
 
         // Allocate churn in another top-level Call (which triggers Reset() on temp_heap)
-        CompileString(s, R"(
-            function churn_arena()
-                local acc = ""
-                for i = 1, 64 do
-                    local tmp = { a = tostring(i) .. "_overwrite_temp_arena", b = i * 3 }
-                    acc = tmp.a
-                end
-                return #acc
-            end
-        )", cfg);
+        CompileString(s, ReadLuaSource("./jit/test_jit_top_level_iife_churn_arena.lua"), cfg);
         int64_t churn_len = 0;
         Call(s, backend, "churn_arena", churn_len);
         EXPECT_GT(churn_len, 0) << JitTypeName(backend);
@@ -4593,33 +4421,15 @@ TEST(jitter, active_self_reload_and_anon_closure_module_keep_code_alive) {
         EXPECT_EQ(GetNativeObjectManager(s).Get("Holder", 100), nullptr);
         EXPECT_EQ(GetNativeObjectManager(s).Get("Holder", 202), holder);
 
-        CompileString(s, R"(
-            local secret = 70
-            local exported = function(x) return x + secret end
-            function install_exported()
-                return exported(7)
-            end
-        )", cfg);
+        CompileString(s, ReadLuaSource("./jit/test_jit_install_exported_anon_closure.lua"), cfg);
 
         // Second file also defines __fl_func_1 and overwrites install_exported while running via host callback
         RegisterNativeFunction(s, "host_reload_fn", false, std::function<int64_t(State *)>([cfg](State *st) -> int64_t {
-            CompileString(st, R"(
-                local other = 1000
-                local f = function(y) return y + other end
-                function self_reloader()
-                    return f(9)
-                end
-            )", cfg);
+            CompileString(st, ReadLuaSource("./jit/test_jit_reload_anon_closure_module.lua"), cfg);
             return 5;
         }));
 
-        CompileString(s, R"(
-            function self_reloader()
-                local before = 40
-                local added = host_reload_fn()
-                return before + added
-            end
-        )", cfg);
+        CompileString(s, ReadLuaSource("./jit/test_jit_self_reloader_calls_host_reload.lua"), cfg);
 
         int64_t first = 0;
         Call(s, backend, "self_reloader", first);
@@ -4646,32 +4456,7 @@ TEST(jitter, tcc_freestanding_math_string_vararg_closure_table) {
     cfg.disable_jit[JIT_GCC] = true;
     cfg.disable_jit[JIT_INTERP] = true;
 
-    CompileString(s, R"(
-        local function add_all(...)
-            local sum = 0
-            for i = 1, select("#", ...) do
-                sum = sum + select(i, ...)
-            end
-            return sum
-        end
-
-        local function make_adder(n)
-            return function(x) return x + n end
-        end
-
-        function portable_smoke()
-            local t = { 10, 20, 30, a = 1, b = 2, c = "xy" }
-            local add5 = make_adder(5)
-            local s = string.upper(t.c) .. tostring(t.a)
-            local m = math.sin(0) + math.pow(2, 3) + math.floor(3.7) + math.sqrt(9)
-            local v = add_all(1, 2, 3, 4)
-            local clk = os.clock()
-            local now = os.time()
-            local clk_ok = type(clk) == "number" and 1 or 0
-            local time_ok = type(now) == "number" and 1 or 0
-            return s, m, v, add5(10), #t, clk_ok, time_ok
-        end
-    )", cfg);
+    CompileString(s, ReadLuaSource("./jit/test_jit_tcc_freestanding_smoke.lua"), cfg);
 
     std::string sret;
     double mret = 0;
@@ -4690,3 +4475,154 @@ TEST(jitter, tcc_freestanding_math_string_vararg_closure_table) {
     EXPECT_EQ(time_ok, 1);
 }
 
+
+#ifndef _WIN32
+TEST(jit, gcc_cache_hit_direct_copy_and_corrupt_invalidation) {
+    const auto cache_dir = std::filesystem::temp_directory_path() /
+                           ("fakelua_gcc_cache_test_" + std::to_string(::getpid()));
+    std::filesystem::remove_all(cache_dir);
+    std::filesystem::create_directories(cache_dir);
+
+    const char *prev_cache = std::getenv("FAKELUA_GCC_CACHE");
+    const std::string saved_cache = prev_cache ? prev_cache : "";
+    ::setenv("FAKELUA_GCC_CACHE", cache_dir.c_str(), 1);
+    struct EnvRestore {
+        const char *prev;
+        std::string saved;
+        std::filesystem::path dir;
+        ~EnvRestore() {
+            if (prev) ::setenv("FAKELUA_GCC_CACHE", saved.c_str(), 1);
+            else ::unsetenv("FAKELUA_GCC_CACHE");
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } guard{prev_cache, saved_cache, cache_dir};
+
+    const std::string src = ReadLuaSource("./jit/test_gcc_cache_hit_and_corrupt.lua");
+
+    auto run_once = [&]() -> int64_t {
+        FakeluaStateGuard st;
+        CompileString(st.GetState(), src, {});
+        int64_t out = 0;
+        Call(st.GetState(), JIT_GCC, "add_cached", out, int64_t(10), int64_t(20));
+        return out;
+    };
+
+    // 1st compile: miss -> build & publish cache
+    EXPECT_EQ(run_once(), 72);
+    // 2nd compile: hit -> direct image path claimed
+    EXPECT_EQ(run_once(), 72);
+    // 3rd compile: hit -> direct image path already claimed in this process -> copy fallback
+    EXPECT_EQ(run_once(), 72);
+
+    // Corrupt cached image file to exercise cache invalidation + recompile fallback
+    for (auto &ent: std::filesystem::recursive_directory_iterator(cache_dir)) {
+        if (ent.is_regular_file() && ent.path().filename() == "image") {
+            std::ofstream ofs(ent.path(), std::ios::trunc | std::ios::binary);
+            ofs << "corrupt_shared_object_bytes";
+        }
+    }
+    EXPECT_EQ(run_once(), 72);
+}
+#endif
+
+// RestoreForLoad / TryClaimPublishedImage: direct cached-image claim on the first
+// load of a published image, byte-copy fallback once the path is already claimed,
+// and cache misses for keys that were never published.
+TEST(jitter, gcc_cache_restore_for_load_direct_claim_then_copy_fallback) {
+    CacheArtifactFixture f;
+    auto cfg = f.dir.Config().gcc_config;
+    cfg.cache_max_entries = 4;
+
+    {
+        GccCache missing(cfg, f.compiler, "never published key", false);
+        std::string load_path = "stale";
+        bool is_direct = true;
+        EXPECT_FALSE(missing.RestoreForLoad(f.restored, load_path, is_direct));
+        EXPECT_TRUE(load_path.empty());
+        EXPECT_FALSE(is_direct);
+        EXPECT_TRUE(missing.TryClaimPublishedImage().empty());
+    }
+
+    {
+        GccCache publisher(cfg, f.compiler, "direct claim key", false);
+        publisher.Publish(f.binary, f.deps, f.source);
+        const std::string claimed = publisher.TryClaimPublishedImage();
+#if defined(_WIN32)
+        // Direct cached-image loading is disabled on Windows because loaded DLLs lock the file.
+        EXPECT_TRUE(claimed.empty());
+#else
+        EXPECT_FALSE(claimed.empty());
+        EXPECT_EQ(std::filesystem::path(claimed).filename(), "image");
+        // The published image path can be claimed only once per process.
+        EXPECT_TRUE(publisher.TryClaimPublishedImage().empty());
+#endif
+    }
+
+    const std::string first_dest = (f.dir.path / "load-first.so").string();
+    const std::string second_dest = (f.dir.path / "load-second.so").string();
+    {
+        GccCache loader(cfg, f.compiler, "direct claim key", false);
+        std::string load_path;
+        bool is_direct = false;
+        ASSERT_TRUE(loader.RestoreForLoad(first_dest, load_path, is_direct));
+        // Already claimed by TryClaimPublishedImage above (or always copy on Windows).
+        EXPECT_FALSE(is_direct);
+        EXPECT_EQ(load_path, first_dest);
+        EXPECT_TRUE(std::filesystem::exists(first_dest));
+    }
+
+    std::error_code rm_ec;
+    std::filesystem::remove(first_dest, rm_ec);
+    f.Publish("fresh claim key", 4);
+    {
+        GccCache loader(cfg, f.compiler, "fresh claim key", false);
+        std::string load_path;
+        bool is_direct = false;
+        bool ensured = false;
+        ASSERT_TRUE(loader.RestoreForLoad(first_dest, load_path, is_direct, [&]() { ensured = true; }));
+#if defined(_WIN32)
+        EXPECT_FALSE(is_direct);
+        EXPECT_TRUE(ensured);
+        EXPECT_EQ(load_path, first_dest);
+        EXPECT_TRUE(std::filesystem::exists(first_dest));
+#else
+        EXPECT_TRUE(is_direct);
+        EXPECT_FALSE(ensured);
+        EXPECT_EQ(std::filesystem::path(load_path).filename(), "image");
+#endif
+    }
+    {
+        std::string load_path;
+        bool is_direct = false;
+        bool ensured = false;
+        GccCache again(cfg, f.compiler, "fresh claim key", false);
+        ASSERT_TRUE(again.RestoreForLoad(second_dest, load_path, is_direct, [&]() { ensured = true; }));
+        EXPECT_FALSE(is_direct);
+        EXPECT_TRUE(ensured);
+        EXPECT_EQ(load_path, second_dest);
+        EXPECT_TRUE(std::filesystem::exists(second_dest));
+    }
+}
+
+// With an empty cache_directory the cache lives under <tmp>/fakelua/cache[/uid-N].
+TEST(jitter, gcc_cache_empty_directory_uses_default_temp_root) {
+    CacheArtifactFixture f;
+    CacheTestEnvironment env;
+    for (auto name: {"TMPDIR", "TMP", "TEMP"}) env.Set(name, f.dir.path.string());
+    auto cfg = f.dir.Config().gcc_config;
+    cfg.cache_directory.clear();
+    cfg.cache_max_entries = 4;
+    {
+        GccCache cache(cfg, f.compiler, "default root key", false);
+        cache.Publish(f.binary, f.deps, f.source);
+    }
+    GccCache reader(cfg, f.compiler, "default root key", false);
+    EXPECT_TRUE(reader.Restore(f.restored));
+    EXPECT_TRUE(std::filesystem::exists(f.restored));
+    auto root = f.dir.path / "fakelua" / "cache";
+#if !defined(_WIN32)
+    root /= "uid-" + std::to_string(getuid());
+#endif
+    EXPECT_TRUE(std::filesystem::is_directory(root));
+}

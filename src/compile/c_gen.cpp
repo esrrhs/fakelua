@@ -782,8 +782,13 @@ void CGen::GenerateDecls(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
                 for (int bitmask = 0; bitmask < num_specs; ++bitmask) {
                     const auto spec_name = SpecFuncName(name, math_params, bitmask);
                     const auto spec_ret = GetSpecReturnType(func->name, bitmask);
+                    const SyntaxTreeInterface *parlist_ptr = nullptr;
+                    if (func->funcbody) {
+                        const auto fb = std::dynamic_pointer_cast<SyntaxTreeFuncbody>(func->funcbody);
+                        if (fb && fb->Parlist()) parlist_ptr = fb->Parlist().get();
+                    }
                     Out() << linkage << SpecReturnCTypeName(spec_ret) << " " << spec_name << "(";
-                    EmitSpecParamList(cparams, math_params, bitmask);
+                    EmitSpecParamList(func->params, cparams, math_params, bitmask, FindSpecFuncContext(func->name, bitmask), parlist_ptr);
                     Out() << ");\n";
                     // 注册特化函数名，使 CompileFunctioncall 能将其识别为
                     // 本地调用（同文件直接调用）。
@@ -900,7 +905,7 @@ void CGen::GenerateImpl(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
                 const auto spec_name = SpecFuncName(name, math_params, bitmask);
                 const auto spec_ret = GetSpecReturnType(func->name, bitmask);
                 Out() << (aot_mode_ ? "static " : "") << SpecReturnCTypeName(spec_ret) << " " << spec_name << "(";
-                EmitSpecParamList(c_func_params, math_params, bitmask);
+                EmitSpecParamList(func_params, c_func_params, math_params, bitmask, FindSpecFuncContext(func->name, bitmask), parlist ? parlist.get() : nullptr);
                 Out() << ") {\n";
                 CompileFuncBody(func->name, func_block, bitmask, sections_[static_cast<size_t>(Section::Impls)]);
                 if (!BlockEndsWithReturn(func_block)) {
@@ -1259,11 +1264,11 @@ void CGen::CompileFuncBody(const std::string &func_name, const SyntaxTreeInterfa
         if (parlist_ptr) {
             for (size_t pi = 0; pi < cur_func_info_->params.size(); ++pi) {
                 const auto &pname = cur_func_info_->params[pi];
+                const auto cpname = DefSlotCIdent(parlist_ptr, pi, pname);
                 if (IsSlotCapturedInStmt(parlist_ptr, pi, pname)) {
-                    const auto cpname = DefSlotCIdent(parlist_ptr, pi, pname);
                     func_temp_decls_ << "    CVar *__box_" << cpname << " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);\n";
                     if (cur_spec_ctx_) {
-                        if (const auto pit = cur_spec_ctx_->param_types.find(pname); pit != cur_spec_ctx_->param_types.end()) {
+                        if (const auto pit = cur_spec_ctx_->entry_param_types.find(pname); pit != cur_spec_ctx_->entry_param_types.end()) {
                             if (pit->second == T_INT) {
                                 func_temp_decls_ << std::format("    FlStoreUpvalueBox(_S, __box_{0}, (CVar){{.type_ = VAR_INT, .data_.i = {0}}});\n", cpname);
                                 continue;
@@ -1274,6 +1279,17 @@ void CGen::CompileFuncBody(const std::string &func_name, const SyntaxTreeInterfa
                         }
                     }
                     func_temp_decls_ << "    FlStoreUpvalueBox(_S, __box_" << cpname << ", " << cpname << ");\n";
+                } else if (cur_spec_ctx_) {
+                    const auto eit = cur_spec_ctx_->entry_param_types.find(pname);
+                    const auto bit = cur_spec_ctx_->param_types.find(pname);
+                    if (eit != cur_spec_ctx_->entry_param_types.end() && bit != cur_spec_ctx_->param_types.end() && bit->second != eit->second) {
+                        const std::string in_name = "__fl_param_" + cpname;
+                        if (bit->second == T_FLOAT) {
+                            func_temp_decls_ << "    double " << cpname << " = (double)" << in_name << ";\n";
+                        } else {
+                            func_temp_decls_ << "    CVar " << cpname << " = " << BoxNativeValue(in_name, eit->second) << ";\n";
+                        }
+                    }
                 }
             }
         }
@@ -1651,16 +1667,40 @@ bool CGen::IsPureNativeNumericExp(const SyntaxTreeInterfacePtr &exp) const {
     }
 }
 
-void CGen::EmitSpecParamList(const std::vector<std::string> &params, const std::vector<int> &math_params, int bitmask) {
-    for (size_t i = 0; i < params.size(); ++i) {
+const SpecFuncContext *CGen::FindSpecFuncContext(const std::string &func_name, int bitmask) const {
+    if (bitmask < 0) {
+        return nullptr;
+    }
+    if (const auto it = ir().spec_func_context.find(func_name); it != ir().spec_func_context.end()) {
+        if (static_cast<size_t>(bitmask) < it->second.size()) {
+            return &it->second[static_cast<size_t>(bitmask)];
+        }
+    }
+    return nullptr;
+}
+
+bool CGen::IsWidenedSpecParam(const SpecFuncContext *ctx, const std::string &lua_name, bool is_captured) {
+    if (!ctx || is_captured) {
+        return false;
+    }
+    const auto eit = ctx->entry_param_types.find(lua_name);
+    const auto bit = ctx->param_types.find(lua_name);
+    return eit != ctx->entry_param_types.end() && bit != ctx->param_types.end() && bit->second != eit->second;
+}
+
+void CGen::EmitSpecParamList(const std::vector<std::string> &lua_params, const std::vector<std::string> &c_params, const std::vector<int> &math_params, int bitmask,
+                             const SpecFuncContext *spec_ctx, const SyntaxTreeInterface *parlist_ptr) {
+    for (size_t i = 0; i < c_params.size(); ++i) {
         if (i > 0) {
             Out() << ", ";
         }
         if (const auto mp_it = std::ranges::find(math_params, static_cast<int>(i)); mp_it != math_params.end()) {
             const int mp_idx = static_cast<int>(mp_it - math_params.begin());
-            Out() << MathParamCTypeName(MathParamKindOf(bitmask, mp_idx)) << " " << params[i];
+            const bool is_cap = (parlist_ptr != nullptr && i < lua_params.size()) && IsSlotCapturedInStmt(parlist_ptr, i, lua_params[i]);
+            const bool widened = (i < lua_params.size()) && IsWidenedSpecParam(spec_ctx, lua_params[i], is_cap);
+            Out() << MathParamCTypeName(MathParamKindOf(bitmask, mp_idx)) << " " << (widened ? ("__fl_param_" + c_params[i]) : c_params[i]);
         } else {
-            Out() << "CVar " << params[i];
+            Out() << "CVar " << c_params[i];
         }
     }
 }

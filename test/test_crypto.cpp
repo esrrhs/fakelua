@@ -545,3 +545,24 @@ TEST(test_crypto, aes_192_and_256_known_answers_and_mode_roundtrips) {
     EXPECT_THROW(crypto::AesEncryptCbc(plain.data(), plain.size(), key.data(), invalid, iv.data()), std::exception);
     EXPECT_THROW(crypto::AesEncryptCtr(plain.data(), plain.size(), key.data(), invalid, iv.data()), std::exception);
 }
+
+TEST(test_crypto, cipher_digest_and_aes_invalid_inputs_and_tampered_tag) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileString(s, ReadLuaSource("./crypto/test_crypto_invalid_inputs.lua"),
+                  {});
+    for (auto jt: AllJitTypes()) {
+        int64_t r = 0;
+        Call(s, jt, "CryptoErr.test_errors", r);
+        EXPECT_EQ(r, 1);
+    }
+}
+
+TEST(test_crypto, base64_decode_rejects_lengths_that_leave_one_symbol) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./crypto/test_crypto_base64_single_symbol.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_crypto_base64_single_symbol", result);
+    EXPECT_EQ(result, 1);
+}

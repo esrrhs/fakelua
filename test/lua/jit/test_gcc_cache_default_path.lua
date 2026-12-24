@@ -1,0 +1,1 @@
+function cache_default_path() return 37 end

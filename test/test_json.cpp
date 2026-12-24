@@ -763,3 +763,21 @@ TEST(test_json, decode_nul_object_key) {
     EXPECT_EQ(ret, 1);
     FakeluaDeleteState(s);
 }
+
+TEST(test_json, object_keys_of_integer_float_and_boolean_types_encode_as_text) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./json/test_json_scalar_object_keys.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_json_scalar_object_keys", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_json, encode_rejects_table_used_as_object_key) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./json/test_json_table_object_key.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_json_table_key", result);
+    EXPECT_EQ(result, 1);
+}

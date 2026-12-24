@@ -91,17 +91,7 @@ TEST(test_process, argument_validation_environment_override_and_working_director
 #if !defined(_WIN32)
 TEST(test_process, completed_and_signaled_children_with_and_without_deadlines) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        function child_exit_contracts()
-            local output, errors, code = process.run({"sh", "-c", "exit 7"}, {timeout_ms = 1000})
-            assert(output == "" and errors == "" and code == 7)
-            output, errors, code = process.run({"sh", "-c", "kill -TERM $$"}, {timeout_ms = 1000})
-            assert(output == "" and errors == "" and code == 143)
-            output, errors, code = process.run({"sh", "-c", "sleep 0.05; kill -TERM $$"}, {timeout_ms = 0})
-            assert(output == "" and errors == "" and code == 143)
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./process/test_process_child_exit_contracts.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "child_exit_contracts", result);

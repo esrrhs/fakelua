@@ -45,6 +45,7 @@ static int64_t GetIntArg(State *state, CVar *args, int n, int index, int64_t def
 
 // boost::filesystem::unique_path 的替代：把 model 里的每个 '%' 换成随机十六进制数字。
 // std::filesystem 没有 unique_path（MinGW 的 libstdc++ 也没有），只能手写。
+#ifdef _WIN32
 static fs::path UniquePathModel(const std::string &model) {
     thread_local std::mt19937_64 rng([] {
         std::random_device rd;
@@ -61,6 +62,7 @@ static fs::path UniquePathModel(const std::string &model) {
     }
     return fs::path(out);
 }
+#endif
 
 static fs::path PathArg(State *state, CVar *args, int n, int index, const char *fname) {
     if (index >= n) ThrowBadArgument(index + 1, fname, "string expected");

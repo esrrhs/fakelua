@@ -1,4 +1,5 @@
 #include "fakelua.h"
+#include "test_jit.h"
 #include "gtest/gtest.h"
 
 using namespace fakelua;
@@ -206,4 +207,26 @@ TEST(test_xml, repeated_siblings_nested_arrays_and_scalar_roots) {
         Call(state.GetState(), backend, "test_xml_structure_contracts", result);
         EXPECT_EQ(result, 1) << JitTypeName(backend);
     }
+}
+
+TEST(test_xml, decode_documents_without_elements_and_encode_sparse_or_keyed_lists) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./xml/test_xml_no_element_and_sparse_lists.lua"),
+                  {});
+    int64_t result = 0;
+    for (auto backend: {JIT_INTERP, JIT_TCC, JIT_GCC}) {
+        result = 0;
+        Call(state.GetState(), backend, "test_xml_document_shapes", result);
+        EXPECT_EQ(result, 1) << JitTypeName(backend);
+    }
+    return;
+}
+
+TEST(test_xml, single_root_with_scalar_value_and_unsupported_child_values) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./xml/test_xml_single_root_scalar_unsupported_children.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_xml_scalar_root_values", result);
+    EXPECT_EQ(result, 1);
 }

@@ -1,0 +1,1 @@
+function wire_closure_factory() return function() return 1 end end

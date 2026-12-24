@@ -95,19 +95,13 @@ jobs:
           sudo make install
           cd ..
 
-      - name: Setup lcov
+      - name: Install pinned coverage reporter
         if: matrix.build_type == 'cov'
         run: |
-          wget https://github.com/linux-test-project/lcov/releases/download/v2.0/lcov-2.0.tar.gz
-          tar -xf lcov-2.0.tar.gz
-          cd lcov-2.0/
-          sudo make install
-          yes|sudo perl -MCPAN -e 'install Capture::Tiny'
-          sudo apt-get install libdatetime-perl -y
-          sudo rm /usr/bin/lcov -f
-          sudo ln -s /usr/local/bin/lcov /usr/bin/lcov
-          lcov --version
-          cd ..
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv gcc-14 g++-14
+          python3 -m venv .deps/coverage-venv
+          .deps/coverage-venv/bin/pip install gcovr==8.4
 
       - name: Setup MySQL
         run: |
@@ -170,7 +164,9 @@ jobs:
               export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
               ;;
             cov)
-              CMAKE_FLAGS="-DUSE_COV=ON"
+              # GCC 14 block locations are what tools/coverage_blocks.py unions.
+              export CC=gcc-14 CXX=g++-14
+              CMAKE_FLAGS="-DUSE_COV=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
               ;;
             static)
               CMAKE_FLAGS="-DCMAKE_BUILD_TYPE=Release -DFAKELUA_BUILD_SHARED=OFF"
@@ -210,8 +206,12 @@ jobs:
       # If PR #395 adds test groups, Group D's mysql tests need to exclude flaky integration tests:
       # -test_mysql.integration_* (prepared_statements, multi_result, pool are flaky)
 
-      - name: Coverage report
+      # Aligned owned-library physical line coverage (src/**, include/**, libs/**),
+      # same metric as fake2d: gcovr 8.4 + GCC 14 block-location union.
+      - name: Coverage report (owned-library line coverage, 95% redline)
         if: matrix.build_type == 'cov'
+        env:
+          GCOV: gcov-14
         run: |
           set -eux
           cd build
@@ -219,30 +219,26 @@ jobs:
           printf 'package "main"\nfunction init() return 0 end\nfunction fini() return 0 end\n' > test.lua
           ./bin/flua test.lua --once
           cd "$GITHUB_WORKSPACE"
-          # Host sources + optional GCC JIT temps. --no-external drops /usr and CPM.
-          # Fl* runtime arcs are #line-mapped onto src/compile/c_runtime_cov.h
-          # (checked-in view header); extract src/* covers that. build/jit_cov/*
-          # kept as a safety net for any residual temp-.c hits (preamble).
-          # #line→.lua remaps stay excluded. inconsistent: Lua #line end-line
-          # checks + some host TU gcov noise.
-          lcov --directory build --capture --output-file coverage.info \
-            --base-directory "$GITHUB_WORKSPACE" --no-external \
-            --ignore-errors source,mismatch,inconsistent
-          lcov --extract coverage.info \
-            "$GITHUB_WORKSPACE/src/*" \
-            "$GITHUB_WORKSPACE/include/*" \
-            "$GITHUB_WORKSPACE/build/jit_cov/*" \
-            --output-file coverage.info \
-            --ignore-errors unused,inconsistent
-          ls -l coverage.info
-          lcov --list coverage.info
+          export PATH="$PWD/.deps/coverage-venv/bin:$PATH"
+          python3 tools/coverage_report.py --build-dir build --output reports/coverage/current --gcov gcov-14 --check
 
-      - name: Upload coverage to Codecov
-        if: matrix.build_type == 'cov'
+      # Publish the same post-gate line-only Cobertura report so the Codecov
+      # badge matches the CI line metric. This does not replace or relax the
+      # 95% check in tools/coverage_report.py.
+      - name: Upload coverage reports to Codecov
+        if: ${{ matrix.build_type == 'cov' && always() && hashFiles('reports/coverage/current/cobertura.xml') != '' }}
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: coverage.info
+          files: reports/coverage/current/cobertura.xml
           disable_search: true
+          flags: owned-library
           fail_ci_if_error: true
-          verbose: true
+
+      - name: Upload coverage evidence even when the target is unmet
+        if: ${{ matrix.build_type == 'cov' && always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-owned-library-coverage
+          path: reports/coverage/current/
+          if-no-files-found: warn

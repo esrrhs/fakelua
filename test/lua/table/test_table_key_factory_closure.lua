@@ -1,0 +1,1 @@
+function table_key_factory() return function() return 1 end end

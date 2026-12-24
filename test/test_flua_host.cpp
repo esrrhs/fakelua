@@ -1,3 +1,5 @@
+#include "test_jit.h"
+using fakelua::ReadLuaSource;
 #include "gtest/gtest.h"
 
 // fork / pipe / poll 只在 POSIX 上有。Windows CI 没有 poll.h。
@@ -120,7 +122,7 @@ FluaResult RunFlua(const std::string &bin, const std::vector<std::string> &args)
     return result;
 }
 
-std::filesystem::path WriteScript(const std::filesystem::path &dir, const char *name, const char *body) {
+std::filesystem::path WriteScript(const std::filesystem::path &dir, const char *name, const std::string &body) {
     std::filesystem::create_directories(dir);
     const auto path = dir / name;
     std::ofstream out(path);
@@ -137,26 +139,7 @@ TEST(flua_host, set_exit_code_after_frames) {
     ASSERT_TRUE(std::filesystem::exists(flua)) << flua;
 
     const auto dir = std::filesystem::temp_directory_path() / "fakelua_flua_host";
-    const auto script = WriteScript(dir, "set_exit.lua", R"(package "main"
-local st = container.map()
-function init()
-    return 0
-end
-function update()
-    local n = (st:get("n") or 0) + 1
-    st:set("n", n)
-    if n >= 2 then
-        flua.set_exit(4)
-    end
-    return 0
-end
-function fini()
-    if st:get("n") ~= 2 then
-        error("expected 2 updates, got " .. tostring(st:get("n")))
-    end
-    return 0
-end
-)");
+    const auto script = WriteScript(dir, "set_exit.lua", ReadLuaSource("./basic/test_flua_host_set_exit_after_frames.lua"));
 
     const auto result = RunFlua(flua, {"--jit_type=2", script.string()});
     EXPECT_EQ(result.code, 4) << result.err;
@@ -167,16 +150,7 @@ TEST(flua_host, missing_return_is_a_host_error) {
     const auto flua = FluaBinary();
     ASSERT_TRUE(std::filesystem::exists(flua)) << flua;
     const auto dir = std::filesystem::temp_directory_path() / "fakelua_flua_host";
-    const auto script = WriteScript(dir, "missing_return.lua", R"(package "main"
-function init()
-end
-function update()
-    return 0
-end
-function fini()
-    return 0
-end
-)");
+    const auto script = WriteScript(dir, "missing_return.lua", ReadLuaSource("./basic/test_flua_host_missing_return.lua"));
     const auto result = RunFlua(flua, {"--jit_type=2", script.string()});
     EXPECT_EQ(result.code, 1) << result.out << result.err;
     EXPECT_NE(result.err.find("FakeluaToNativeInt failed"), std::string::npos) << result.err;
@@ -186,18 +160,7 @@ TEST(flua_host, update_return_wins_over_set_exit) {
     const auto flua = FluaBinary();
     ASSERT_TRUE(std::filesystem::exists(flua)) << flua;
     const auto dir = std::filesystem::temp_directory_path() / "fakelua_flua_host";
-    const auto script = WriteScript(dir, "update_wins.lua", R"(package "main"
-function init()
-    return 0
-end
-function update()
-    flua.set_exit(3)
-    return 5
-end
-function fini()
-    return 0
-end
-)");
+    const auto script = WriteScript(dir, "update_wins.lua", ReadLuaSource("./basic/test_flua_host_update_return_wins_over_set_exit.lua"));
     const auto result = RunFlua(flua, {"--jit_type=2", script.string()});
     EXPECT_EQ(result.code, 5) << result.err;
 }
@@ -206,19 +169,7 @@ TEST(flua_host, set_exit_during_init_skips_update) {
     const auto flua = FluaBinary();
     ASSERT_TRUE(std::filesystem::exists(flua)) << flua;
     const auto dir = std::filesystem::temp_directory_path() / "fakelua_flua_host";
-    const auto script = WriteScript(dir, "init_exit.lua", R"(package "main"
-function init()
-    flua.set_exit(9)
-    return 0
-end
-function update()
-    error("update must not run")
-    return 0
-end
-function fini()
-    return 0
-end
-)");
+    const auto script = WriteScript(dir, "init_exit.lua", ReadLuaSource("./basic/test_flua_host_set_exit_during_init.lua"));
     const auto result = RunFlua(flua, {"--jit_type=2", script.string()});
     EXPECT_EQ(result.code, 9) << result.err;
     EXPECT_EQ(result.err.find("update must not run"), std::string::npos) << result.err;
@@ -228,35 +179,12 @@ TEST(flua_host, kernel_mode_rejects_float_division) {
     const auto flua = FluaBinary();
     ASSERT_TRUE(std::filesystem::exists(flua)) << flua;
     const auto dir = std::filesystem::temp_directory_path() / "fakelua_flua_host";
-    const auto script = WriteScript(dir, "kernel_div.lua", R"(package "main"
-function init()
-    local x = 1 / 2
-    if x == 0.5 then return 0 end
-    return 1
-end
-function update()
-    return 0
-end
-function fini()
-    return 0
-end
-)");
+    const auto script = WriteScript(dir, "kernel_div.lua", ReadLuaSource("./basic/test_flua_host_kernel_mode_float_division.lua"));
     const auto kernel = RunFlua(flua, {"--mode=kernel", "--once", "--jit_type=2", script.string()});
     EXPECT_EQ(kernel.code, 1) << kernel.err;
     EXPECT_NE(kernel.err.find("float division '/' is forbidden in --mode=kernel"), std::string::npos) << kernel.err;
 
-    const auto literal = WriteScript(dir, "kernel_lit.lua", R"(package "main"
-function init()
-    local x = 3.14
-    return 0
-end
-function update()
-    return 0
-end
-function fini()
-    return 0
-end
-)");
+    const auto literal = WriteScript(dir, "kernel_lit.lua", ReadLuaSource("./basic/test_flua_host_kernel_mode_float_literal.lua"));
     const auto lit = RunFlua(flua, {"--mode=kernel", "--once", "--jit_type=2", literal.string()});
     EXPECT_EQ(lit.code, 1) << lit.err;
     EXPECT_NE(lit.err.find("floating-point literal is forbidden in --mode=kernel"), std::string::npos) << lit.err;
@@ -288,21 +216,7 @@ TEST(flua_host, aot_executable_runs_standalone) {
     const auto flua = FluaBinary();
     ASSERT_TRUE(std::filesystem::exists(flua)) << flua;
     const auto dir = std::filesystem::temp_directory_path() / "fakelua_flua_host_aot";
-    const auto script = WriteScript(dir, "aot_hello.lua", R"(package "main"
-function init()
-    local a = flua.args()
-    print("AOT-INIT", #a)
-    if #a > 0 then
-        print("AOT-ARG", a[1])
-    end
-    flua.set_exit(7)
-    return 0
-end
-function fini()
-    print("AOT-FINI")
-    return 0
-end
-)");
+    const auto script = WriteScript(dir, "aot_hello.lua", ReadLuaSource("./basic/test_flua_host_aot_standalone.lua"));
     const auto exe = dir / "aot_hello.bin";
     const auto built = RunFlua(flua, {script.string(), "--aot_out=" + exe.string()});
     ASSERT_EQ(built.code, 0) << built.err;

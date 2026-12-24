@@ -609,11 +609,12 @@ struct SpecTypeMetadata {
 // 与节点类型快照。由 TypeInferencer 预计算，供 CGen 的 CompileFuncBody 消费——
 // CGen 不再自行做 MathParamKindOf 推导、snapshot 选择或 param_types 初始填充。
 struct SpecFuncContext {
-    std::string func_name;                                    // 函数名
-    int bitmask = -1;                                         // 特化位掩码
-    const EvalTypeSnapshot *snapshot = nullptr;               // 该版本所有 AST 节点的推断类型快照
-    std::unordered_map<std::string, InferredType> param_types;// 参数名 → 初始特化类型（int/float）
-    std::vector<std::string> param_names;                     // 所有参数名（按位置顺序），供 CGen 初始化 spec_param_types_ 使用
+    std::string func_name;                                          // 函数名
+    int bitmask = -1;                                               // 特化位掩码
+    const EvalTypeSnapshot *snapshot = nullptr;                     // 该版本所有 AST 节点的推断类型快照
+    std::unordered_map<std::string, InferredType> entry_param_types;// 数学参数名 → 入口 C 签名类型（int/float）
+    std::unordered_map<std::string, InferredType> param_types;      // 数学参数名 → 函数体内实际变量槽类型（拓宽后可能为 float/dynamic）
+    std::vector<std::string> param_names;                           // 所有参数名（按位置顺序），供 CGen 初始化 spec_param_types_ 使用
 };
 
 // 字段 key 描述符（与 CGen::GetKeyDescriptor / TypeInferencer::FieldKeyDescriptor 一致）。
@@ -691,6 +692,9 @@ struct InferResult {
     // 由 TypeInferencer::InferTypes 通过不动点迭代填充，
     // 供 CGen::GetType 在函数调用节点处查询被调用函数的实际返回类型。
     std::unordered_map<std::string, std::vector<InferredType>> specialization_return_types;
+    // 特化形参体内槽类型：函数名 → 按 bitmask 索引的 参数名→拓宽后体内槽类型 映射数组（共 2^k 个）。
+    // 当函数体内对特化形参重赋值导致类型变宽时，与入口签名类型区分开，供 CGen 在函数体开头用宽类型局部变量承接。
+    std::unordered_map<std::string, std::vector<std::unordered_map<std::string, InferredType>>> specialization_param_types;
     // 全局类型推断结果：节点指针 → 推断类型。
     // 由 TypeInferencer::InferTypes 在全局（非试推断）推断完成后填充，
     // 供 CGen 在非特化编译路径中查询任意节点的类型，替代原先内嵌在 AST 节点的 eval_type_ 字段。

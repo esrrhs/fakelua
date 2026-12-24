@@ -1,0 +1,1 @@
+function mysql_inflight_cb(conn, err, result) record_mysql_inflight(err, result) end

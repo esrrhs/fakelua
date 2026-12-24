@@ -1,4 +1,5 @@
 #include "fakelua.h"
+#include "test_jit.h"
 #include "gtest/gtest.h"
 
 using namespace fakelua;
@@ -203,4 +204,25 @@ TEST(test_yaml, encode_cycles_depth_and_unsupported_values) {
         Call(state.GetState(), backend, "test_yaml_encoding_rejections", result);
         EXPECT_EQ(result, 1) << JitTypeName(backend);
     }
+}
+
+TEST(test_yaml, quoted_multiline_scalars_and_sparse_sequence_encoding) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./yaml/test_yaml_multiline_and_sparse.lua"),
+                  {});
+    int64_t result = 0;
+    for (auto backend: {JIT_INTERP, JIT_TCC, JIT_GCC}) {
+        result = 0;
+        Call(state.GetState(), backend, "test_yaml_multiline_and_sparse", result);
+        EXPECT_EQ(result, 1) << JitTypeName(backend);
+    }
+}
+
+TEST(test_yaml, deep_block_sequence_indentation_is_rejected) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./yaml/test_yaml_deep_block_sequence.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_yaml_deep_block_and_nodes", result);
+    EXPECT_EQ(result, 1);
 }

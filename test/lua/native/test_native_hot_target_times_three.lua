@@ -1,0 +1,1 @@
+function hot_target(x) return x * 3 end

@@ -305,14 +305,7 @@ TEST(test_io, delete_state_without_close) {
     State *s = FakeluaNewState();
     ASSERT_NE(s, nullptr);
     CompileConfig config;
-    CompileString(s, R"(
-function test_io_delete_state_without_close()
-    local f = io.tmpfile()
-    if f == nil then return 0 end
-    f:write("hello")
-    return 6000
-end
-)",
+    CompileString(s, ReadLuaSource("./io/test_io_delete_state_without_close.lua"),
                   config);
     double res = 0;
     CallAll(s, "test_io_delete_state_without_close", res);
@@ -1060,23 +1053,7 @@ TEST(test_io, numeric_read_formats_default_input_and_current_lines) {
 
 TEST(test_io, iterator_after_group_destruction_and_standard_handle_close_contracts) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        function io_iterator_factory()
-            local file = io.tmpfile()
-            assert(file:write("line\n"))
-            assert(file:seek("set", -1) == nil)
-            file:seek("set", 0)
-            io.input(file)
-            return file, file:lines()
-        end
-        function io_standard_close_contracts()
-            assert(io.stdin:close() and io.stdout:close() and io.stderr:close())
-            assert(not pcall(function() return io.read("invalid-format") end))
-            local pending = io.popen("echo io_lifecycle", "r")
-            assert(pending ~= nil)
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./io/test_io_iterator_after_group_destruction.lua"),
                   {});
     CVar result = CallByNameArgs(state.GetState(), JIT_INTERP, "io_iterator_factory", 0, nullptr);
     CVar file = inter::GetMultiCVarElement(result, 0);
@@ -1095,16 +1072,37 @@ TEST(test_io, iterator_after_group_destruction_and_standard_handle_close_contrac
 #if !defined(_WIN32)
 TEST(test_io, popen_rejects_invalid_mode_without_spawning) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        function invalid_pipe_mode_contract()
-            local file, message = io.popen("unused_command", "invalid-mode")
-            assert(file == nil and type(message) == "string" and #message > 0)
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./io/test_io_popen_invalid_mode.lua"),
                   {});
     int64_t result = 0;
     CallAll(state.GetState(), "invalid_pipe_mode_contract", result);
     EXPECT_EQ(result, 1);
 }
 #endif
+
+TEST(test_io, file_read_numeric_byte_counts_and_limits) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileString(s, ReadLuaSource("./io/test_file_read_numeric_byte_counts.lua"),
+                  {});
+    int64_t r = 0;
+    CallAll(s, "IoReadNum.test_numeric_reads", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_io, multi_format_numeric_reads) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./io/test_multi_format_numeric_reads.lua"), {});
+    int64_t r = 0;
+    Call(state.GetState(), JIT_TCC, "test_multi_num_read", r);
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_io, numeric_byte_counts_zero_negative_and_past_end_reads) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./io/test_numeric_reads_zero_negative_past_end.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_io_numeric_reads", result);
+    EXPECT_EQ(result, 1);
+}

@@ -123,7 +123,7 @@ TEST(test_timer, native_callbacks_validation_and_exception_recovery) {
     EXPECT_NO_THROW(timer::TickAll(s));
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
-    CompileString(s, "function gcc_timer_callback(kind, id) cpp_timer_record(kind, id) end", config);
+    CompileString(s, ReadLuaSource("./timer/test_gcc_timer_callback.lua"), config);
     set("gcc_timer_callback");
     timer::TickAll(s);
     EXPECT_EQ(calls, 2);
@@ -139,4 +139,39 @@ TEST(test_timer, native_callbacks_validation_and_exception_recovery) {
     CVar invalid = inter::NativeToFakeluaInt(s, -1);
     EXPECT_THROW(CallByNameArgs(s, JIT_INTERP, "timer.del", 1, &invalid), std::exception);
     EXPECT_THROW(CallByNameArgs(s, JIT_INTERP, "timer.register_obj_methods", 1, &invalid), std::exception);
+}
+
+TEST(test_timer, delete_expired_timer_still_waiting_in_ready_queue) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./timer/test_delete_ready_queue_timer.lua"),
+                  {});
+    int64_t result = 0;
+    Call(state.GetState(), JIT_INTERP, "test_delete_ready_timer", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_timer, callbacks_with_fewer_or_more_parameters_than_delivered_arguments) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, ReadLuaSource("./timer/test_callback_parameter_arity.lua"),
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "TimerArity.run_arity", r);
+    EXPECT_EQ(r, 3);
+}
+
+TEST(test_timer, vararg_callbacks_receive_delivered_arguments_packed_as_multi) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, ReadLuaSource("./timer/test_vararg_callbacks_multi.lua"),
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "TimerVararg.run_vararg", r);
+    EXPECT_EQ(r, 1);
 }

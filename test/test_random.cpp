@@ -100,3 +100,21 @@ TEST(test_random, full_signed_range_state_spelling_and_overflow_validation) {
     CallAll(state.GetState(), "test_random_contracts", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_random, weighted_rejects_non_finite_and_non_positive_totals) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./random/test_weighted_validation.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_weighted_validation", result);
+    EXPECT_EQ(result, 1);
+}
+
+TEST(test_random, explicit_close_releases_rng_instance) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./random/test_random_explicit_close.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_random_explicit_close", result);
+    EXPECT_EQ(result, 1);
+}

@@ -1,4 +1,5 @@
 #include "fakelua.h"
+#include "test_jit.h"
 #include "gtest/gtest.h"
 
 using namespace fakelua;
@@ -102,4 +103,13 @@ TEST(test_ini, scalar_array_encoding_and_invalid_input) {
         Call(state.GetState(), backend, "test_ini_encoding_contracts", result);
         EXPECT_EQ(result, 1) << JitTypeName(backend);
     }
+}
+
+TEST(test_ini, nil_values_encode_as_empty_strings) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./ini/test_ini_nil_values.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_ini_nil_values", result);
+    EXPECT_EQ(result, 1);
 }

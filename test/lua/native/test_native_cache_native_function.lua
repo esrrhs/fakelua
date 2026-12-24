@@ -1,0 +1,1 @@
+function cache_native(n) return cache_host(n) end

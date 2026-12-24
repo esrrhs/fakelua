@@ -2,6 +2,7 @@
 #include "compile/semantic_analysis.h"
 #include "compile/syntax_tree.h"
 #include "fakelua.h"
+#include "test_jit.h"
 #include "gtest/gtest.h"
 #include <memory>
 #include <string>
@@ -15,7 +16,7 @@ TEST(syntax_tree, CompileString) {
     ASSERT_NE(s, nullptr);
 
     Compiler c(s);
-    const auto chunk = c.CompileString("a = 1", {true}).chunk;
+    const auto chunk = c.CompileString(ReadLuaSource("./syntax/test_syntax_compile_string_assignment.lua"), {true}).chunk;
     ASSERT_NE(chunk, nullptr);
 
     auto dumpstr = chunk->Dump(0);
@@ -1992,7 +1993,7 @@ TEST(syntax_tree, parse_failure_throws) {
     ASSERT_NE(s, nullptr);
 
     Compiler c(s);
-    EXPECT_THROW(c.CompileString("function @invalid", {}), std::exception);
+    EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_invalid_function_name_character.lua"), {}), std::exception);
 }
 
 // preprocessor.cpp line 81: var count != exp count in assignment.
@@ -2002,7 +2003,7 @@ TEST(syntax_tree, preprocess_assign_count_mismatch) {
     ASSERT_NE(s, nullptr);
 
     Compiler c(s);
-    EXPECT_THROW(c.CompileString("a, b = 1", {}), std::exception);
+    EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_assign_var_exp_count_mismatch.lua"), {}), std::exception);
 }
 
 // preprocessor.cpp line 246: colon method definition is not supported.
@@ -2012,7 +2013,7 @@ TEST(syntax_tree, preprocess_colon_method_unsupported) {
     ASSERT_NE(s, nullptr);
 
     Compiler c(s);
-    EXPECT_THROW(c.CompileString("function a:b() end", {}), std::exception);
+    EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_colon_method_definition.lua"), {}), std::exception);
 }
 
 // preprocessor.cpp line 250: multi-part function name is not supported.
@@ -2022,7 +2023,7 @@ TEST(syntax_tree, preprocess_multipart_funcname_unsupported) {
     ASSERT_NE(s, nullptr);
 
     Compiler c(s);
-    EXPECT_THROW(c.CompileString("function a.b.c() end", {}), std::exception);
+    EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_multipart_function_name.lua"), {}), std::exception);
 }
 
 // 原生函数出现在值位置（非直接调用位）必须在编译期明确报错。
@@ -2050,10 +2051,10 @@ TEST(syntax_tree, semantic_native_function_as_value_simple_name) {
 
     Compiler c(s);
     // 裸原生名（type/print/pairs/next ...）
-    ExpectNativeValueError(c, "function f()\n    local t = type\n    return t(1)\nend\n", "native function 'type'");
-    ExpectNativeValueError(c, "function f()\n    return next\nend\n", "native function 'next'");
+    ExpectNativeValueError(c, ReadLuaSource("./syntax/test_syntax_native_type_as_value.lua"), "native function 'type'");
+    ExpectNativeValueError(c, ReadLuaSource("./syntax/test_syntax_native_next_as_value.lua"), "native function 'next'");
     // 传给 pcall 的常见写法
-    ExpectNativeValueError(c, "function f()\n    return pcall(print, \"x\")\nend\n", "native function 'print'");
+    ExpectNativeValueError(c, ReadLuaSource("./syntax/test_syntax_native_print_passed_to_pcall.lua"), "native function 'print'");
 }
 
 TEST(syntax_tree, semantic_native_function_as_value_dotted) {
@@ -2063,10 +2064,10 @@ TEST(syntax_tree, semantic_native_function_as_value_dotted) {
 
     Compiler c(s);
     // 点号原生库函数：local f = table.concat / pcall(table.concat, t) / { cb = string.format }
-    ExpectNativeValueError(c, "function f()\n    local g = table.concat\n    return g\nend\n", "native function 'table.concat'");
-    ExpectNativeValueError(c, "function f()\n    local t = { 1, 2 }\n    return pcall(table.concat, t, \"-\")\nend\n", "native function 'table.concat'");
-    ExpectNativeValueError(c, "function f()\n    return { cb = string.format }\nend\n", "native function 'string.format'");
-    ExpectNativeValueError(c, "function f()\n    return math.floor\nend\n", "native function 'math.floor'");
+    ExpectNativeValueError(c, ReadLuaSource("./syntax/test_syntax_native_table_concat_as_value.lua"), "native function 'table.concat'");
+    ExpectNativeValueError(c, ReadLuaSource("./syntax/test_syntax_native_table_concat_passed_to_pcall.lua"), "native function 'table.concat'");
+    ExpectNativeValueError(c, ReadLuaSource("./syntax/test_syntax_native_string_format_in_table.lua"), "native function 'string.format'");
+    ExpectNativeValueError(c, ReadLuaSource("./syntax/test_syntax_native_math_floor_as_value.lua"), "native function 'math.floor'");
 }
 
 // 值位置检查不能误伤合法写法：局部表字段、局部遮蔽原生名、模块常量、直接调用、冒号调用。
@@ -2077,18 +2078,17 @@ TEST(syntax_tree, semantic_native_function_value_position_allows_legit_uses) {
 
     Compiler c(s);
     // 局部表的字段函数（根名是局部变量，走普通字段访问）
-    EXPECT_NO_THROW(c.CompileString("function f()\n    local t = {}\n    t.concat = function(a, b) return a .. b end\n"
-                                    "    local g = t.concat\n    return g(\"x\", \"y\")\nend\n",
+    EXPECT_NO_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_local_table_field_function_as_value.lua"),
                                     {}));
     // local 遮蔽原生函数名
-    EXPECT_NO_THROW(c.CompileString("function f()\n    local type = 5\n    return type + 1\nend\n", {}));
+    EXPECT_NO_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_local_shadows_native_type.lua"), {}));
     // 模块常量（math.pi / string.charpattern 等不在原生函数注册表里）
-    EXPECT_NO_THROW(c.CompileString("function f()\n    return math.pi\nend\n", {}));
-    EXPECT_NO_THROW(c.CompileString("function f()\n    return string.charpattern\nend\n", {}));
+    EXPECT_NO_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_module_constant_math_pi.lua"), {}));
+    EXPECT_NO_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_module_constant_string_charpattern.lua"), {}));
     // 直接调用位（含点号链与字符串冒号方法）
-    EXPECT_NO_THROW(c.CompileString("function f()\n    return table.concat({ 1, 2 }, \"-\")\nend\n", {}));
-    EXPECT_NO_THROW(c.CompileString("function f()\n    local s = \"hi\"\n    return s:upper()\nend\n", {}));
-    EXPECT_NO_THROW(c.CompileString("function f()\n    print(\"x\")\n    return 0\nend\n", {}));
+    EXPECT_NO_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_direct_call_table_concat.lua"), {}));
+    EXPECT_NO_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_string_colon_method_call.lua"), {}));
+    EXPECT_NO_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_direct_call_print.lua"), {}));
 }
 
 // Covers SyntaxTreeTypeToString for all enum values (syntax_tree.h lines 55-128).
@@ -2101,23 +2101,23 @@ TEST(syntax_tree, constructor_repeated_separator_rejected) {
 
     {
         Compiler c(s);
-        EXPECT_THROW(c.CompileString("a = {1,,2}", {}), std::exception);
+        EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_constructor_repeated_comma.lua"), {}), std::exception);
     }
     {
         Compiler c(s);
-        EXPECT_THROW(c.CompileString("a = {,}", {}), std::exception);
+        EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_constructor_leading_comma_only.lua"), {}), std::exception);
     }
     {
         Compiler c(s);
-        EXPECT_THROW(c.CompileString("a = {,1}", {}), std::exception);
+        EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_constructor_leading_comma_before_value.lua"), {}), std::exception);
     }
     {
         Compiler c(s);
-        EXPECT_THROW(c.CompileString("a = {1;,}", {}), std::exception);
+        EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_constructor_semicolon_then_comma.lua"), {}), std::exception);
     }
     {
         Compiler c(s);
-        EXPECT_THROW(c.CompileString("a = {1;,,2;}", {}), std::exception);
+        EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_constructor_repeated_comma_after_semicolon.lua"), {}), std::exception);
     }
 }
 
@@ -2130,15 +2130,15 @@ TEST(syntax_tree, trailing_separator_outside_constructor_rejected) {
 
     {
         Compiler c(s);
-        EXPECT_THROW(c.CompileString("a = f(1,2,)", {}), std::exception);
+        EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_trailing_comma_in_call_arguments.lua"), {}), std::exception);
     }
     {
         Compiler c(s);
-        EXPECT_THROW(c.CompileString("function g(a,b,) end", {}), std::exception);
+        EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_trailing_comma_in_parameter_list.lua"), {}), std::exception);
     }
     {
         Compiler c(s);
-        EXPECT_THROW(c.CompileString("function g() return 1,2, end", {}), std::exception);
+        EXPECT_THROW(c.CompileString(ReadLuaSource("./syntax/test_syntax_trailing_comma_in_return_list.lua"), {}), std::exception);
     }
 }
 
@@ -2316,34 +2316,7 @@ TEST(syntax_tree, semantic_collect_returns_all_shapes) {
     auto *s = guard.GetState();
     Compiler c(s);
     // skip_jit: parse-only so file-level control flow is allowed for CollectReturns coverage.
-    const char *src = R"(
-return 1
-if true then
-  return 2
-elseif false then
-  return 3
-else
-  return 4
-end
-while false do
-  return 5
-end
-repeat
-  return 6
-until true
-for i = 1, 2 do
-  return 7
-end
-for k, v in pairs({}) do
-  return 8
-end
-function nested()
-  return 9
-end
-local function inner()
-  return 10
-end
-)";
+    const std::string src = ReadLuaSource("./syntax/test_syntax_collect_returns_all_shapes.lua");
     auto pr = c.CompileString(src, {true});
     ASSERT_NE(pr.chunk, nullptr);
     SemanticAnalysis sa(s);
@@ -2369,7 +2342,7 @@ TEST(syntax_tree, unfinished_short_string_reports_reason_and_location) {
     FakeluaStateGuard state;
     CompileConfig cfg;
     cfg.skip_jit = true;
-    for (const auto &source: {"local value = \"unfinished", "local value = 'unfinished"}) {
+    for (const auto &source: {ReadLuaSource("./syntax/test_syntax_unfinished_double_quoted_string.lua"), ReadLuaSource("./syntax/test_syntax_unfinished_single_quoted_string.lua")}) {
         try {
             CompileString(state.GetState(), source, cfg);
             ADD_FAILURE() << "expected unfinished string";
@@ -2385,7 +2358,11 @@ TEST(syntax_tree, syntax_location_after_multiline_string) {
     CompileConfig cfg;
     cfg.skip_jit = true;
     for (const auto &newline: {"\n", "\r\n", "\r", "\n\r"}) {
-        const std::string source = std::string("local value = [[first") + newline + "second" + newline + "third]]" + newline + "local broken = )";
+        std::string source = ReadLuaSource("./syntax/test_syntax_location_after_multiline_string.lua");
+        for (size_t pos = 0; (pos = source.find('\n', pos)) != std::string::npos;) {
+            source.replace(pos, 1, newline);
+            pos += std::string(newline).size();
+        }
         try {
             CompileString(state.GetState(), source, cfg);
             ADD_FAILURE() << "expected unexpected parenthesis";
@@ -2400,7 +2377,11 @@ TEST(syntax_tree, syntax_location_counts_lua_line_endings) {
     CompileConfig cfg;
     cfg.skip_jit = true;
     for (const auto &newline: {"\n", "\r\n", "\r", "\n\r"}) {
-        const std::string source = std::string("-- comment") + newline + "--[[long comment" + newline + "]] local broken = )";
+        std::string source = ReadLuaSource("./syntax/test_syntax_location_counts_line_endings.lua");
+        for (size_t pos = 0; (pos = source.find('\n', pos)) != std::string::npos;) {
+            source.replace(pos, 1, newline);
+            pos += std::string(newline).size();
+        }
         try {
             CompileString(state.GetState(), source, cfg);
             ADD_FAILURE() << "expected unexpected parenthesis";

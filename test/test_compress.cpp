@@ -465,3 +465,12 @@ TEST(test_compress, lz4_unknown_size_growth_checksum_failure_and_declared_limit)
     ASSERT_FALSE(LZ4F_isError(header_size));
     EXPECT_THROW(compress::Lz4Decompress(header.data(), header_size), std::exception);
 }
+
+TEST(test_compress, non_numeric_level_arguments_fall_back_to_default_levels) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./compress/test_compress_level_defaults.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_compress_level_defaults", result);
+    EXPECT_EQ(result, 1);
+}

@@ -135,6 +135,10 @@ jobs:
   build-macos:
     name: Package macOS
     needs: detect-version
+    # 与 BuildWithMacOS 共用同一个并发组：macOS job 之间串行，Linux / Windows 打包不受影响。
+    concurrency:
+      group: macos-jobs
+      cancel-in-progress: false
     if: needs.detect-version.outputs.should_release == 'true'
     runs-on: macos-latest
     timeout-minutes: 60

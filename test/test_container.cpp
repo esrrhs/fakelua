@@ -151,3 +151,12 @@ TEST(test_container, ordered_scalar_keys_normalize_floats_and_reject_references)
         EXPECT_EQ(result, 1);
     }
 }
+
+TEST(test_container, map_and_set_reject_table_and_function_keys) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./container/test_container_invalid_keys.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_container_invalid_keys", result);
+    EXPECT_EQ(result, 1);
+}

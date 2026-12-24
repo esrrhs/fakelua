@@ -1374,3 +1374,12 @@ TEST(test_math, native_extrema_coerce_numeric_strings_and_compare_fractional_val
     CVar bounds[] = {inter::NativeToFakeluaInt(s, 1), inter::NativeToFakeluaInt(s, 2), inter::NativeToFakeluaInt(s, 0)};
     EXPECT_THROW(CallByNameArgs(s, JIT_INTERP, "math.clamp", 3, bounds), std::exception);
 }
+
+TEST(test_math, clamp_rejects_float_bounds_in_reverse_order) {
+    FakeluaStateGuard state;
+    CompileString(state.GetState(), ReadLuaSource("./math/test_clamp_float_bounds.lua"),
+                  {});
+    int64_t result = 0;
+    CallAll(state.GetState(), "test_clamp_float_bounds", result);
+    EXPECT_EQ(result, 1);
+}

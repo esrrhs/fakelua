@@ -160,11 +160,60 @@ TEST(test_redis, pending_connection_and_deep_reply_contracts) {
 
 TEST(test_redis, explicit_group_destruction_unregisters_live_wrapper) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(function live_wrapper_factory() return redis.connect({host = "127.0.0.1", port = 6379}, "unused_callback") end)", {});
+    CompileString(state.GetState(), ReadLuaSource("./redis/test_redis_live_wrapper_factory.lua"), {});
     CVar value = CallByNameArgs(state.GetState(), JIT_INTERP, "live_wrapper_factory", 0, nullptr);
     auto *object = NativeObject::Unwrap(value);
     ASSERT_NE(object, nullptr);
     const auto group = object->GetGroupId();
     EXPECT_EQ(state.GetState()->GetNativeObjectManager().DestroyGroup(group), 1u);
     EXPECT_EQ(state.GetState()->GetNativeObjectManager().DestroyGroup(group), 0u);
+}
+
+TEST(test_redis, connect_error_and_close_inside_callback) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileConfig cfg;
+    cfg.disable_jit[JIT_TCC] = true;
+    cfg.disable_jit[JIT_GCC] = true;
+    CompileString(s, ReadLuaSource("./redis/test_redis_connect_error_close_in_callback.lua"),
+                  cfg);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "RedisEdge.run_edge_cases", r);
+    EXPECT_EQ(r, 3);
+}
+
+#include "net/net_event.h"
+
+TEST(test_redis, connect_to_silent_peer_times_out) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    net::NetConfig peer_config;
+    peer_config.ip = "127.0.0.1";
+    peer_config.port = 19991;
+    peer_config.framer = net::FramerType::RawStream;
+    net::TcpServer peer(peer_config, s);
+    peer.Start();
+    ASSERT_TRUE(peer.Running());
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, ReadLuaSource("./redis/test_redis_connect_silent_peer_timeout.lua"),
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "RedisTimeout.run_timeout", r);
+    peer.Stop();
+    EXPECT_EQ(r, 1);
+}
+
+TEST(test_redis, connect_to_unresolvable_hostname_reports_connect_failure) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileConfig config;
+    config.disable_jit[JIT_TCC] = true;
+    config.disable_jit[JIT_GCC] = true;
+    CompileString(s, ReadLuaSource("./redis/test_redis_unresolvable_hostname.lua"),
+                  config);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "RedisBadHost.run_bad_host", r);
+    EXPECT_EQ(r, 1);
 }

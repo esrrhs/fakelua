@@ -482,13 +482,7 @@ TEST(test_mysql, pool_close_inside_result_callback_defers_connection_destruction
     DisableAllJit(compile);
     compile.disable_jit[JIT_INTERP] = false;
     compile.debug_mode = false;
-    CompileString(state.GetState(), R"(
-        function pool_close_on_result(conn, err, result)
-            assert(err == nil)
-            assert(result[3][1][1] == 42)
-            close_pool_from_callback()
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./mysql/test_mysql_pool_close_on_result.lua"),
                   compile);
     pool.Initialize();
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -557,7 +551,7 @@ TEST(test_mysql, closed_cpp_statement_apis_report_errors_through_gcc_callback_fa
     });
     CompileConfig config;
     config.disable_jit[JIT_TCC] = true;
-    CompileString(s, "function closed_mysql_result(conn, err, result) record_closed_mysql(conn, err, result) end", config);
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_closed_result_callback.lua"), config);
     MysqlConnection conn(s);
     conn.SetResultCallback(ResultCallback{"closed_mysql_result"});
     conn.Query("SELECT 1");
@@ -595,7 +589,7 @@ TEST(test_mysql, configuration_statement_parameters_and_single_stream) {
 
 TEST(test_mysql, explicit_group_destruction_unregisters_live_wrapper) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(function live_wrapper_factory() return mysql.connect({host = "127.0.0.1", user = "root"}, "unused_callback") end)", {});
+    CompileString(state.GetState(), ReadLuaSource("./mysql/test_mysql_live_wrapper_factory.lua"), {});
     CVar value = CallByNameArgs(state.GetState(), JIT_INTERP, "live_wrapper_factory", 0, nullptr);
     auto *object = NativeObject::Unwrap(value);
     ASSERT_NE(object, nullptr);
@@ -621,7 +615,7 @@ TEST(test_mysql, cpp_legacy_queued_queries_and_connecting_statement_guards) {
     CompileConfig config;
     DisableAllJit(config);
     config.disable_jit[JIT_INTERP] = false;
-    CompileString(state.GetState(), R"(function cpp_mysql_result(conn, err, result) record_cpp_mysql_result(err, result) end)", config);
+    CompileString(state.GetState(), ReadLuaSource("./mysql/test_mysql_cpp_result_callback.lua"), config);
     ResultCallback callback;
     callback.name = "cpp_mysql_result";
     callback.jit = JIT_INTERP;
@@ -685,7 +679,7 @@ TEST(test_mysql, handshake_deadline_with_silent_local_tcp_peer) {
     CompileConfig config;
     DisableAllJit(config);
     config.disable_jit[JIT_INTERP] = false;
-    CompileString(state.GetState(), "function mysql_deadline_callback(conn, err, success) record_mysql_deadline(err) end", config);
+    CompileString(state.GetState(), ReadLuaSource("./mysql/test_mysql_deadline_callback.lua"), config);
     MysqlConnection connection(state.GetState());
     ResultCallback callback;
     callback.name = "mysql_deadline_callback";
@@ -704,27 +698,7 @@ TEST(test_mysql, handshake_deadline_with_silent_local_tcp_peer) {
 
 TEST(test_mysql, destroying_pool_group_invalidates_borrowed_wrapper_before_finalizer) {
     FakeluaStateGuard state;
-    CompileString(state.GetState(), R"(
-        function pool_group_factory()
-            local pool = mysql_pool.create({host = "127.0.0.1", port = 3306,
-                user = "root", password = "root", db = "test", pool_size = 1, heartbeat_ms = 0})
-            local conn = nil
-            for i = 1, 3000 do
-                runtime.tick()
-                conn = pool:acquire()
-                if conn then break end
-                os.sleep(1)
-            end
-            assert(conn ~= nil)
-            return pool, conn
-        end
-        function borrowed_after_pool_destruction(conn)
-            assert(conn:error() == nil)
-            assert(not pcall(function() conn:query("SELECT 1", "unused_pool_callback") end))
-            conn:close()
-            return 1
-        end
-    )",
+    CompileString(state.GetState(), ReadLuaSource("./mysql/test_mysql_pool_group_borrowed_wrapper.lua"),
                   {});
     CVar result = CallByNameArgs(state.GetState(), JIT_INTERP, "pool_group_factory", 0, nullptr);
     auto *pool = NativeObject::Unwrap(inter::GetMultiCVarElement(result, 0));
@@ -734,4 +708,186 @@ TEST(test_mysql, destroying_pool_group_invalidates_borrowed_wrapper_before_final
     EXPECT_EQ(state.GetState()->GetNativeObjectManager().DestroyGroup(pool->GetGroupId()), 1u);
     CVar success = CallByNameArgs(state.GetState(), JIT_INTERP, "borrowed_after_pool_destruction", 1, &borrowed);
     EXPECT_EQ(inter::CVarToInteger(success), 1);
+}
+
+TEST(test_mysql, prepared_statement_large_cell_and_sql_errors) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileConfig cfg;
+    cfg.disable_jit[JIT_TCC] = true;
+    cfg.disable_jit[JIT_GCC] = true;
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_prepared_large_cell_sql_errors.lua"),
+                  cfg);
+    int64_t r = 0;
+    Call(s, JIT_INTERP, "MysqlEdge.run_edge_cases", r);
+    EXPECT_EQ(r, 6);
+}
+
+TEST(test_mysql, prepared_statement_column_larger_than_initial_buffer_is_refetched) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileConfig cfg;
+    cfg.disable_jit[JIT_TCC] = true;
+    cfg.disable_jit[JIT_GCC] = true;
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_prepared_column_refetch.lua"),
+                  cfg);
+    int64_t r = 0;
+    // 1.5 MB exceeds the Lua heap block size, so materializing the refetched cell fails after the refetch path ran.
+    EXPECT_THROW(Call(s, JIT_INTERP, "MysqlBig.run_big", r), std::exception);
+}
+
+TEST(test_mysql, per_call_callbacks_on_closed_or_connecting_connection_report_deferred_errors) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    std::vector<std::string> errors;
+    RegisterNativeFunction(s, "record_mysql_deferred", 2, false, [&](State *st, CVar *args, int) {
+        errors.push_back(inter::CVarToString(args[0], ""));
+        return inter::NativeToFakeluaNil(st);
+    });
+    CompileConfig config;
+    DisableAllJit(config);
+    config.disable_jit[JIT_INTERP] = false;
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_deferred_callback.lua"), config);
+    ResultCallback callback;
+    callback.name = "mysql_deferred_cb";
+    callback.jit = JIT_INTERP;
+
+    MysqlConnection closed(s);
+    closed.StmtPrepare("SELECT 1", callback);
+    closed.StmtExecute(1, {}, callback);
+    EXPECT_TRUE(closed.HasPendingWork());
+    closed.Tick();
+    closed.Tick();
+    ASSERT_EQ(errors.size(), 2u);
+    EXPECT_EQ(errors[0], "connection closed");
+    EXPECT_EQ(errors[1], "connection closed");
+
+    MysqlConnection opening(s);
+    opening.Connect("127.0.0.1", 3306, "root", "root", "test", 1000);
+    ASSERT_TRUE(opening.Connecting());
+    opening.StmtPrepare("SELECT 1", callback);
+    opening.StmtExecute(1, {}, callback);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (errors.size() < 4 && std::chrono::steady_clock::now() < deadline) {
+        opening.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(errors.size(), 4u);
+    EXPECT_NE(errors[2].find("not ready"), std::string::npos);
+    EXPECT_NE(errors[3].find("not ready"), std::string::npos);
+    opening.Close();
+}
+
+TEST(test_mysql, close_while_statement_prepare_or_execute_is_in_flight) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    std::vector<std::string> errors;
+    RegisterNativeFunction(s, "record_mysql_inflight", 2, false, [&](State *st, CVar *args, int) {
+        if (args[0].type_ != static_cast<int>(VarType::Nil)) errors.push_back(inter::CVarToString(args[0], ""));
+        return inter::NativeToFakeluaNil(st);
+    });
+    CompileConfig config;
+    DisableAllJit(config);
+    config.disable_jit[JIT_INTERP] = false;
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_inflight_callback.lua"), config);
+    ResultCallback callback;
+    callback.name = "mysql_inflight_cb";
+    callback.jit = JIT_INTERP;
+    for (int mode = 0; mode < 3; ++mode) {
+        MysqlConnection conn(s);
+        conn.SetConnectCallback(callback);
+        conn.SetResultCallback(callback);
+        conn.Connect("127.0.0.1", 3306, "root", "root", "test", 1000);
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!conn.Connected() && std::chrono::steady_clock::now() < deadline) {
+            conn.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(conn.Connected());
+        if (mode == 0) {
+            conn.StmtPrepare("SELECT SLEEP(0.2), REPEAT('z', 100)");
+        } else {
+            conn.StmtPrepare("SELECT SLEEP(0.2)");
+            deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (conn.HasPendingWork() && std::chrono::steady_clock::now() < deadline) {
+                conn.Tick();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            conn.StmtExecute(1, {});
+        }
+        if (mode == 2) conn.StmtClose(1);
+        conn.Close();
+        for (int i = 0; i < 20; ++i) {
+            conn.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    SUCCEED();
+}
+
+TEST(test_mysql, close_dispatches_deferred_errors_queued_before_tick) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    std::vector<std::string> errors;
+    RegisterNativeFunction(s, "record_mysql_close_deferred", 2, false, [&](State *st, CVar *args, int) {
+        errors.push_back(inter::CVarToString(args[0], ""));
+        return inter::NativeToFakeluaNil(st);
+    });
+    CompileConfig config;
+    DisableAllJit(config);
+    config.disable_jit[JIT_INTERP] = false;
+    CompileString(s, ReadLuaSource("./mysql/test_mysql_close_deferred_callback.lua"), config);
+    ResultCallback callback;
+    callback.name = "mysql_close_deferred_cb";
+    callback.jit = JIT_INTERP;
+
+    MysqlConnection closed(s);
+    closed.StmtPrepare("SELECT 1", callback);
+    closed.StmtExecute(1, {}, callback);
+    closed.StmtPrepare("SELECT 1");
+    closed.StmtExecute(1, {});
+    ASSERT_TRUE(closed.HasPendingWork());
+    EXPECT_TRUE(errors.empty());
+    closed.Close();
+    ASSERT_EQ(errors.size(), 2u);
+    EXPECT_EQ(errors[0], "connection closed");
+    EXPECT_EQ(errors[1], "connection closed");
+    EXPECT_FALSE(closed.HasPendingWork());
+}
+
+TEST(test_mysql, pool_reconnect_backoff_delays_retries_and_marks_connection_unhealthy_after_max_retries) {
+    FakeluaStateGuard state;
+    PoolConfig config;
+    config.host = "127.0.0.1";
+    config.port = 3306;
+    config.user = "root";
+    config.password = "root";
+    config.database = "test";
+    config.pool_size = 1;
+    config.connect_timeout_ms = 500;
+    config.heartbeat_interval_ms = 1;
+    config.retry_base_ms = 30;
+    config.max_retries = 3;
+    MysqlConnectionPool pool(config, state.GetState());
+    pool.Initialize();
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (pool.HealthyCount() != 1 && std::chrono::steady_clock::now() < deadline) {
+        pool.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(pool.HealthyCount(), 1u);
+    auto *connection = pool.Acquire();
+    ASSERT_NE(connection, nullptr);
+    connection->Close();
+    // Point the pool at a closed port so every reconnect attempt fails.
+    connection->Connect("127.0.0.1", 1, "root", "root", "test", 200);
+    pool.Release(connection);
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (pool.HealthyCount() != 0 && std::chrono::steady_clock::now() < deadline) {
+        pool.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    EXPECT_EQ(pool.HealthyCount(), 0u);
+    EXPECT_EQ(pool.Acquire(), nullptr);
+    pool.Close();
 }

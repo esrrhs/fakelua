@@ -1,0 +1,1 @@
+function gcc_only_tail_target(value) return value end

@@ -1,5 +1,8 @@
 #include "compile/compiler.h"
 #include "fakelua.h"
+#include <filesystem>
+#include <fstream>
+#include "native/table/native_table.h"
 #include "jit/vm.h"
 #include "jit/vm_function.h"
 #include "state/const_string.h"
@@ -214,7 +217,7 @@ TEST(state, compile_config_skip_jit) {
     cfg.skip_jit = true;
 
     // Compilation should succeed without registering any JIT function.
-    ASSERT_NO_THROW(CompileString(s, "function test() return 1 end", cfg));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_skip_jit_compile_returns_one.lua"), cfg));
 
     // No function should have been registered because JIT was skipped.
     int arg_count = -1;
@@ -237,7 +240,7 @@ TEST(state, compile_config_record_c_code_with_live_jit) {
     cfg.disable_jit[JIT_TCC] = false;
     cfg.disable_jit[JIT_GCC] = true;// only TCC so the test is fast
 
-    ASSERT_NO_THROW(CompileString(s, "function test() return 99 end", cfg));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_record_c_code_returns_ninety_nine.lua"), cfg));
 
     const std::string code = GetLastRecordedCCode(s);
     ASSERT_FALSE(code.empty());
@@ -325,8 +328,8 @@ TEST(state, vm_function_merge_updates_arity) {
 TEST(state, recompile_vararg_call) {
     FakeluaStateGuard guard;
     auto *s = guard.GetState();
-    ASSERT_NO_THROW(CompileString(s, "function f() return 0 end", {}));
-    ASSERT_NO_THROW(CompileString(s, "function f(...) return select('#', ...) end", {}));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_recompile_fixed_arity_returns_zero.lua"), {}));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_recompile_vararg_select_count.lua"), {}));
     int64_t ret = 0;
     CallAll(s, "f", ret, 7);
     ASSERT_EQ(ret, 1);
@@ -393,7 +396,7 @@ TEST(state, reset_reuse_state) {
     auto *s = guard.GetState();
 
     // Phase 1: compile and call a function
-    ASSERT_NO_THROW(CompileString(s, "function first() return 111 end", {}));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_reset_reuse_first_function.lua"), {}));
     {
         int64_t ret = 0;
         CallAll(s, "first", ret);
@@ -404,7 +407,7 @@ TEST(state, reset_reuse_state) {
     inter::Reset(s);
 
     // Phase 2: compile and call a DIFFERENT function
-    ASSERT_NO_THROW(CompileString(s, "function second() return 222 end", {}));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_reset_reuse_second_function.lua"), {}));
     {
         int64_t ret = 0;
         CallAll(s, "second", ret);
@@ -413,7 +416,7 @@ TEST(state, reset_reuse_state) {
 
     // Phase 3: a second Reset and yet another compilation should work
     inter::Reset(s);
-    ASSERT_NO_THROW(CompileString(s, "function third() return 333 end", {}));
+    ASSERT_NO_THROW(CompileString(s, ReadLuaSource("./basic/test_state_reset_reuse_third_function.lua"), {}));
     {
         int64_t ret = 0;
         CallAll(s, "third", ret);
@@ -564,83 +567,9 @@ TEST(state, two_states_same_thread_same_function_names) {
     RegisterNativeFunction(s2, "host_tag", false, std::function<int64_t(State *, int64_t)>([](State *, int64_t x) -> int64_t { return x * 1000; }));
     RegisterNativeFunction(s2, "host_combine", false, std::function<int64_t(State *, int64_t, int64_t)>([](State *, int64_t a, int64_t b) -> int64_t { return a - b; }));
 
-    const char *script1 = R"(
-        local g_bias = 7
+    const std::string script1 = ReadLuaSource("./basic/test_state_two_states_first_host_functions.lua");
 
-        function compute(a, b)
-            return a + b + g_bias
-        end
-
-        function transform_label(name)
-            return "s1:" .. name
-        end
-
-        function make_step_sum(base, n)
-            local acc = base
-            local function step(v)
-                acc = acc + v
-                return acc
-            end
-            for i = 1, n do
-                step(i)
-            end
-            return acc
-        end
-
-        function tail_acc(n, acc)
-            if n <= 0 then
-                return acc
-            end
-            return tail_acc(n - 1, acc + n)
-        end
-
-        function run_suite(x, y)
-            local c = compute(x, y)
-            local h = host_tag(x)
-            local m = make_step_sum(10, y)
-            local t = tail_acc(y, 0)
-            return host_combine(c, h) + m + t
-        end
-    )";
-
-    const char *script2 = R"(
-        local g_bias = 50
-
-        function compute(a, b)
-            return a * b + g_bias
-        end
-
-        function transform_label(name)
-            return "s2[" .. name .. "]"
-        end
-
-        function make_step_sum(base, n)
-            local acc = base
-            local function step(v)
-                acc = acc + v * 10
-                return acc
-            end
-            for i = 1, n do
-                step(i)
-            end
-            return acc
-        end
-
-        function tail_acc(n, acc)
-            if n <= 0 then
-                return acc
-            end
-            return tail_acc(n - 1, acc + n * 2)
-        end
-
-        function run_suite(x, y)
-            local c = compute(x, y)
-            local h = host_tag(x)
-            local m = make_step_sum(10, y)
-            local t = tail_acc(y, 0)
-            return host_combine(c, h) + m + t
-        end
-    )";
+    const std::string script2 = ReadLuaSource("./basic/test_state_two_states_second_host_functions.lua");
 
     ASSERT_NO_THROW(CompileString(s1, script1, {}));
     ASSERT_NO_THROW(CompileString(s2, script2, {}));
@@ -711,34 +640,9 @@ TEST(state, two_states_same_thread_interleaved_interp_reentry) {
     }));
     RegisterNativeFunction(s2, "bridge_call", false, std::function<int64_t(State *, int64_t)>([](State *, int64_t x) -> int64_t { return x + 5; }));
 
-    const char *script1 = R"(
-        function boxed_tail(v)
-            local box = v * 2
-            local function read_box()
-                return box
-            end
-            local sub = bridge_call(v)
-            return read_box() + sub
-        end
+    const std::string script1 = ReadLuaSource("./basic/test_state_interleaved_reentry_first_state.lua");
 
-        function outer_boxed(x)
-            return boxed_tail(x + 1)
-        end
-    )";
-
-    const char *script2 = R"(
-        function boxed_tail(v)
-            local box = v * 10
-            local function read_box()
-                return box
-            end
-            return read_box() + bridge_call(v)
-        end
-
-        function outer_boxed(x)
-            return boxed_tail(x * 3)
-        end
-    )";
+    const std::string script2 = ReadLuaSource("./basic/test_state_interleaved_reentry_second_state.lua");
 
     ASSERT_NO_THROW(CompileString(s1, script1, {}));
     ASSERT_NO_THROW(CompileString(s2, script2, {}));
@@ -761,4 +665,99 @@ TEST(state, two_states_same_thread_interleaved_interp_reentry) {
     EXPECT_EQ(s2->GetInterpState().top, 0u);
     EXPECT_EQ(s2->GetInterpState().boxed_frames, 0);
     EXPECT_FALSE(s2->GetInterpState().tail.pending);
+}
+
+TEST(state, program_args_external_modules_and_frame_reset_preserve) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+
+    // SetProgramArgs / GetProgramArgs round-trip
+    SetProgramArgs(s, {"prog", "--flag"});
+    const auto &args = GetProgramArgs(s);
+    ASSERT_EQ(args.size(), 2u);
+    EXPECT_EQ(args[0], "prog");
+    EXPECT_EQ(args[1], "--flag");
+
+    // FakeluaLoadExternalModules idempotent call on already-initialized state
+    EXPECT_TRUE(FakeluaLoadExternalModules(s));
+
+    // PreserveCVarBeforeReset via CallByNameArgs with string/table/multi args and frame reset
+    RegisterNativeFunction(s, "echo_preserved", 3, false, [](State *st, CVar *a, int n) -> CVar {
+        EXPECT_EQ(n, 4);
+        const std::string sv = inter::FakeluaToNative<std::string>(st, a[0]);
+        return inter::NativeToFakeluaString(st, sv);
+    });
+    CVar tbl = table::TableHelper::CreateTable(s);
+    table::TableHelper::SetTableInt(s, tbl, 1, inter::NativeToFakeluaInt(s, 42));
+    CVar multi = inter::AllocMultiCVar(s, 2);
+    inter::SetMultiCVarElement(multi, 0, inter::NativeToFakeluaInt(s, 1));
+    inter::SetMultiCVarElement(multi, 1, inter::NativeToFakeluaInt(s, 2));
+    CVar call_args[] = {inter::NativeToFakeluaString(s, "preserved_str"), tbl, multi};
+    CVar ret = CallByNameArgs(s, JIT_INTERP, "echo_preserved", 3, call_args);
+    EXPECT_EQ(inter::FakeluaToNative<std::string>(s, ret), "preserved_str");
+
+#if !defined(_WIN32)
+    // External module search via FAKELUA_MODULE_PATH (multi-entry with empty segment) and missing-module failure
+    const char *prev_mod = std::getenv("FAKELUA_MODULE_PATH");
+    const std::string saved_mod = prev_mod ? prev_mod : "";
+    ::setenv("FAKELUA_MODULE_PATH", "/tmp/nonexistent_fl_mod_a::/tmp/nonexistent_fl_mod_b", 1);
+    struct ModRestore {
+        const char *prev;
+        std::string saved;
+        ~ModRestore() {
+            if (prev) ::setenv("FAKELUA_MODULE_PATH", saved.c_str(), 1);
+            else ::unsetenv("FAKELUA_MODULE_PATH");
+        }
+    } mrestore{prev_mod, saved_mod};
+
+    // StateConfig with explicit nonexistent module_dir and require_external_modules = false / true
+    StateConfig cfg_opt;
+    cfg_opt.external_module_dirs = {"/tmp/nonexistent_fl_mod_dir"};
+    cfg_opt.strict_external_modules = false;
+    FakeluaStateGuard opt_guard(cfg_opt);
+    EXPECT_NE(opt_guard.GetState(), nullptr);
+
+    // Put a corrupt json plugin shared library in a temp dir so OpenLibrary fails under strict mode
+    const auto bad_dir = std::filesystem::temp_directory_path() / ("fakelua_bad_mod_" + std::to_string(::getpid()));
+    std::filesystem::create_directories(bad_dir);
+    struct BadDirCleanup {
+        std::filesystem::path dir;
+        ~BadDirCleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } bad_dir_cleanup{bad_dir};
+#if defined(__APPLE__)
+    const char *json_lib_name = "libfakelua_json.dylib";
+#else
+    const char *json_lib_name = "libfakelua_json.so";
+#endif
+    {
+        std::ofstream ofs(bad_dir / json_lib_name);
+        ofs << "not a shared library";
+    }
+    StateConfig cfg_strict;
+    cfg_strict.external_module_dirs = {bad_dir.string()};
+    cfg_strict.external_modules = {"json"};
+    cfg_strict.strict_external_modules = true;
+    EXPECT_THROW(FakeluaStateGuard strict_guard(cfg_strict), std::exception);
+    cfg_strict.strict_external_modules = false;
+    {
+        FakeluaStateGuard nonstrict_guard(cfg_strict);
+        EXPECT_FALSE(FakeluaLoadExternalModules(nonstrict_guard.GetState()));
+    }
+    std::filesystem::remove_all(bad_dir);
+#endif
+}
+
+TEST(state, cvar_string_preserve_before_reset_and_const_native_object) {
+    FakeluaStateGuard state;
+    State *s = state.GetState();
+    CompileString(s, ReadLuaSource("./basic/test_state_cvar_string_preserve.lua"), {});
+
+    CVar str_arg = inter::NativeToFakeluaString(s, "preserved_payload");
+    CVar int_arg = inter::NativeToFakeluaInt(s, 77);
+    std::string out;
+    Call(s, JIT_TCC, "echo_cvar_str", out, str_arg, int_arg);
+    EXPECT_EQ(out, "preserved_payload:77");
 }
