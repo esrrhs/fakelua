@@ -1582,8 +1582,11 @@ TEST(exception, spec_assign_nonnumeric_int_throws) {
     ASSERT_NE(code.find("CVar n = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)(__fl_param_n)};"), std::string::npos);
     // x is a native int64_t accumulator initialized via native arithmetic.
     ASSERT_NE(code.find("int64_t x = FL_INT_ADD((n.data_.i), (1))"), std::string::npos);
-    // Return uses dynamic OpAdd since n was widened to CVar. 特化函数的 return 先落到临时量，TCC 才能在返回前弹出 Lua 帧。
-    ASSERT_NE(code.find("OpAdd((n), ((CVar){.type_ = VAR_INT, .data_.i = (int64_t)(x)})"), std::string::npos);
+    // Return uses dynamic OpAdd since n was widened to CVar (the selfhost compiler
+    // materializes the boxed x operand into a flua_mat_* temp before OpAdd, while
+    // the C++ compiler passes the compound literal inline). 特化函数的 return 先落到临时量，TCC 才能在返回前弹出 Lua 帧。
+    ASSERT_NE(code.find("(CVar){.type_ = VAR_INT, .data_.i = (int64_t)(x)}"), std::string::npos);
+    ASSERT_NE(code.find("OpAdd((n),"), std::string::npos);
     ASSERT_NE(code.find("CVar __fl_frame_ret ="), std::string::npos);
 
     FakeluaStateGuard sg;
