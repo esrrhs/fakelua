@@ -4792,3 +4792,102 @@ TEST(infer, test_global_const_field_assign_ok) {
         EXPECT_THROW(Call(s, type, "touch", ret), std::exception);
     });
 }
+
+// Specialized math parameter reassigned to wider types (int->float, int/float->dynamic):
+// entry C signature stays specialized (int64_t/double) using collision-free __fl_param_<cname>,
+// while the body declares a widened local slot so arithmetic is never silently truncated.
+TEST(infer, test_spec_param_reassign_widen) {
+    const auto code = InferGetCCode("./infer/test_spec_param_reassign.lua");
+
+    // 1. Int-specialized variant widens via __fl_param_ and double local; all-float variant stays direct.
+    ASSERT_NE(code.find("apply_multipliers_0_0_0_0(int64_t __fl_param_asa, int64_t __fl_param_aha, int64_t __fl_param_abrk, int64_t __fl_param_dsa)"), std::string::npos);
+    ASSERT_NE(code.find("double asa = (double)__fl_param_asa;"), std::string::npos);
+    ASSERT_NE(code.find("apply_multipliers_1_1_1_1(double asa, double aha, double abrk, double dsa)"), std::string::npos);
+
+    // 2. Dynamic widening on a specialized math param declares a CVar local boxed from __fl_param_x.
+    ASSERT_NE(code.find("widen_to_dynamic_0(int64_t __fl_param_x, CVar dyn_val, CVar flag)"), std::string::npos);
+    ASSERT_NE(code.find("CVar x = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)(__fl_param_x)};"), std::string::npos);
+    ASSERT_NE(code.find("widen_to_dynamic_1(double __fl_param_x, CVar dyn_val, CVar flag)"), std::string::npos);
+    ASSERT_NE(code.find("CVar x = (CVar){.type_ = VAR_FLOAT, .data_.f = (double)(__fl_param_x)};"), std::string::npos);
+
+    // 3. Unmodified param (even with inner-block shadow) keeps direct int64_t x without __fl_param_.
+    ASSERT_NE(code.find("unchanged_param_0(int64_t x)"), std::string::npos);
+
+    InferRunHelper([](State *s, JITType type, bool debug_mode) {
+        CompileFile(s, "./infer/test_spec_param_reassign.lua", {.debug_mode = debug_mode});
+
+        // Chained multiply-add: int inputs must NOT be truncated.
+        // asa=12.5, aha=22.5, abrk=22.5, dsa=60+12.5=72.5 -> sum = 130.0
+        double dret = 0.0;
+        Call(s, type, "apply_multipliers", dret, 10, 20, 30, 40);
+        ASSERT_DOUBLE_EQ(dret, 130.0);
+        // Odd ints that produce fractional intermediates: asa=3.75, aha=6.0, abrk=5.25, dsa=13.5+3.75=17.25 -> 32.25
+        Call(s, type, "apply_multipliers", dret, 3, 5, 7, 9);
+        ASSERT_DOUBLE_EQ(dret, 32.25);
+        Call(s, type, "apply_multipliers", dret, 3.0, 5.0, 7.0, 9.0);
+        ASSERT_DOUBLE_EQ(dret, 32.25);
+
+        // Conditional branch widening.
+        Call(s, type, "branch_widen", dret, 3, true);
+        ASSERT_DOUBLE_EQ(dret, 4.5);
+        Call(s, type, "branch_widen", dret, 3, false);
+        ASSERT_DOUBLE_EQ(dret, 3.0);
+
+        // Loop widening & loop-carried use before widen.
+        Call(s, type, "loop_widen", dret, 1);
+        ASSERT_DOUBLE_EQ(dret, 3.375);
+        Call(s, type, "loop_use_before_widen", dret, 10);
+        ASSERT_DOUBLE_EQ(dret, 47.5);
+
+        // Widening to string, nil, table (both int and float inputs).
+        std::string sret;
+        Call(s, type, "widen_to_string", sret, 10, true);
+        ASSERT_EQ(sret, "done");
+        Call(s, type, "widen_to_string", sret, 10.5, true);
+        ASSERT_EQ(sret, "done");
+        int iret = 0;
+        Call(s, type, "widen_to_string", iret, 10, false);
+        ASSERT_EQ(iret, 11);
+        Call(s, type, "widen_to_string", dret, 10.5, false);
+        ASSERT_DOUBLE_EQ(dret, 11.5);
+
+        CVar vret;
+        Call(s, type, "widen_to_nil", vret, 5, true);
+        ASSERT_EQ(static_cast<VarType>(vret.type_), VarType::Nil);
+        Call(s, type, "widen_to_nil", vret, 5.5, true);
+        ASSERT_EQ(static_cast<VarType>(vret.type_), VarType::Nil);
+        Call(s, type, "widen_to_nil", iret, 5, false);
+        ASSERT_EQ(iret, 10);
+
+        Call(s, type, "widen_to_table", iret, 41);
+        ASSERT_EQ(iret, 42);
+        Call(s, type, "widen_to_table", dret, 41.5);
+        ASSERT_DOUBLE_EQ(dret, 42.5);
+
+        // Collision safety with *_in and __fl_param_* names.
+        Call(s, type, "collide_with_in_suffix", dret, 3, 5);
+        ASSERT_DOUBLE_EQ(dret, 11.25);
+        Call(s, type, "collide_with_fl_prefix", dret, 3, 5);
+        ASSERT_DOUBLE_EQ(dret, 8.75);
+
+        // Unmodified param with inner shadow.
+        Call(s, type, "unchanged_param", iret, 10);
+        ASSERT_EQ(iret, 22);
+
+        // Specialized math param widened to T_DYNAMIC via runtime string/nil/float.
+        Call(s, type, "widen_to_dynamic", sret, 10, "runtime_str", true);
+        ASSERT_EQ(sret, "runtime_str");
+        Call(s, type, "widen_to_dynamic", sret, 10.5, "runtime_str", true);
+        ASSERT_EQ(sret, "runtime_str");
+        Call(s, type, "widen_to_dynamic", iret, 10, "runtime_str", false);
+        ASSERT_EQ(iret, 11);
+        Call(s, type, "widen_to_dynamic", dret, 10.5, "runtime_str", false);
+        ASSERT_DOUBLE_EQ(dret, 11.5);
+
+        // Recursive specialized widening.
+        Call(s, type, "rec_scale", dret, 8, 3);
+        ASSERT_DOUBLE_EQ(dret, 27.0);
+        Call(s, type, "rec_scale", dret, 1, 3);
+        ASSERT_DOUBLE_EQ(dret, 3.375);
+    });
+}

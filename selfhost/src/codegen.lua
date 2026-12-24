@@ -24,14 +24,19 @@ for i = 1, #all_funcs do
         local nspecs = 1 << #mi.indices
         for bitmask = 0, nspecs - 1 do
             local plist = {}
+            local btypes = mi.binding_types and mi.binding_types[bitmask] or nil
             for j = 1, #mi.param_names do
                 local bit = nil
                 for k = 1, #mi.indices do
                     if mi.indices[k] == (j - 1) then bit = k - 1; break end
 end
-                local pname = f.info.params[j].cname
+                local pb = f.info.params[j]
+                local pname = pb.cname
                 if bit ~= nil then
-                    plist[#plist + 1] = type_infer.math_ctype(type_infer.math_kind(bitmask, bit)) .. " " .. pname
+                    local kind = type_infer.math_kind(bitmask, bit)
+                    local body_t = (btypes ~= nil and btypes[pb]) or kind
+                    local cparam = (not pb.boxed and body_t ~= kind) and ("__fl_param_" .. pname) or pname
+                    plist[#plist + 1] = type_infer.math_ctype(kind) .. " " .. cparam
                 else
                     plist[#plist + 1] = "CVar " .. pname
 end
@@ -62,17 +67,30 @@ for i = 1, #all_funcs do
         for j = 1, #f.info.params do dyn_args[#dyn_args + 1] = f.info.params[j].cname end
         if f.vararg then dyn_args[#dyn_args + 1] = "__fakelua_vararg_0" end
         for bitmask = 0, nspecs - 1 do
-            local plist, call_args = {}, { "NULL" }
+            local plist, call_args, widened_decls = {}, { "NULL" }, {}
             local spec_mask, float_mask = 0, 0
+            local btypes = mi.binding_types and mi.binding_types[bitmask] or nil
             for j = 1, #mi.param_names do
                 local bit = nil
                 for k = 1, #mi.indices do
                     if mi.indices[k] == (j - 1) then bit = k - 1; break end
 end
-                local pname = f.info.params[j].cname
+                local pb = f.info.params[j]
+                local pname = pb.cname
                 if bit ~= nil then
                     local kind = type_infer.math_kind(bitmask, bit)
-                    plist[#plist + 1] = type_infer.math_ctype(kind) .. " " .. pname
+                    local body_t = (btypes ~= nil and btypes[pb]) or kind
+                    if not pb.boxed and body_t ~= kind then
+                        local in_name = "__fl_param_" .. pname
+                        plist[#plist + 1] = type_infer.math_ctype(kind) .. " " .. in_name
+                        if body_t == "FLOAT" then
+                            widened_decls[#widened_decls + 1] = "    double " .. pname .. " = (double)" .. in_name .. ";"
+                        else
+                            widened_decls[#widened_decls + 1] = "    CVar " .. pname .. " = " .. type_infer.box_native(in_name, kind) .. ";"
+                        end
+                    else
+                        plist[#plist + 1] = type_infer.math_ctype(kind) .. " " .. pname
+                    end
                     call_args[#call_args + 1] = type_infer.box_native(pname, kind)
                     spec_mask = spec_mask | (1 << (j - 1))
                     if kind == "FLOAT" then float_mask = float_mask | (1 << (j - 1)) end
@@ -86,6 +104,7 @@ end
             local sbody = spec_bodies[f][bitmask]
             puts(fn_storage .. rtc .. " " .. sn .. "(" .. table.concat(plist, ", ") .. ") {")
             puts_all(spec_entry_lines(display_of(f), f.line or 1))
+            for j = 1, #widened_decls do puts(widened_decls[j]) end
             for j = 1, #sbody.temps do puts(sbody.temps[j]) end
             puts_all(sbody.lines)
             local def_ret = (rtc == "int64_t") and "0" or ((rtc == "double") and "0.0" or "kNil")

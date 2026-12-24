@@ -748,8 +748,6 @@ InferredType TypeInferencer::InferAssign(const std::shared_ptr<SyntaxTreeAssign>
 
     if (ar_ && ar_->captured_var_nodes.contains(var.get())) {
         current = tctx.env.Update(name, T_DYNAMIC, current_map, tctx.SkipPostProcessing(), &tctx.decl_type_overrides, &tctx.any_decl_widened, tctx.loop_depth > 0);
-    } else if (tctx.IsPinnedVar(name)) {
-        current = tctx.env.Lookup(name);
     } else {
         current = tctx.env.Update(name, rhs_type, current_map, tctx.SkipPostProcessing(), &tctx.decl_type_overrides, &tctx.any_decl_widened, tctx.loop_depth > 0);
     }
@@ -1494,11 +1492,13 @@ void TypeInferencer::GenerateInitialSnapshots(InferResult &ir, const MathFuncInf
 
         auto &snapshots = ir.specialization_snapshots[func_name];
         snapshots.resize(static_cast<size_t>(num_specs));
+        auto &param_types = ir.specialization_param_types[func_name];
+        param_types.resize(static_cast<size_t>(num_specs));
 
         for (int bitmask = 0; bitmask < num_specs; ++bitmask) {
             // 构造参数类型假设：非数学参数为 T_DYNAMIC，数学参数按 bitmask 分配
             auto assumed = MakeSpecializedParamTypes(func_params, math_indices, bitmask);
-            snapshots[static_cast<size_t>(bitmask)] = RunTrialInference(func_block, func_params, assumed, nullptr, nullptr, false, ir.var_define_nodes);
+            snapshots[static_cast<size_t>(bitmask)] = RunTrialInference(func_block, func_params, assumed, nullptr, nullptr, false, ir.var_define_nodes, &param_types[static_cast<size_t>(bitmask)]);
         }
     }
 }
@@ -1506,24 +1506,18 @@ void TypeInferencer::GenerateInitialSnapshots(InferResult &ir, const MathFuncInf
 EvalTypeSnapshot TypeInferencer::RunTrialInference(const SyntaxTreeInterfacePtr &func_block, const std::vector<std::string> &params, const std::unordered_map<std::string, InferredType> &assumed_types,
                                                    const std::unordered_map<std::string, std::vector<int>> *math_positions,
                                                    const std::unordered_map<std::string, std::vector<InferredType>> *assumed_ret, bool skip_post_processing,
-                                                   std::unordered_map<const SyntaxTreeInterface *, const SyntaxTreeInterface *> &var_define_nodes) {
-    std::unordered_set<std::string> pinned_vars;
-    for (const auto &[name, t]: assumed_types) {
-        if ((t == T_INT || t == T_FLOAT) && !(ar_ && ar_->captured_decl_vars.contains({func_block.get(), name}))) {
-            pinned_vars.insert(name);
-        }
-    }
-
+                                                   std::unordered_map<const SyntaxTreeInterface *, const SyntaxTreeInterface *> &var_define_nodes,
+                                                   std::unordered_map<std::string, InferredType> *out_param_types) {
     // 构造试推断上下文，沿调用链传递给 ResolveCallReturnType。
     TrialInferenceContext ctx;
     ctx.math_positions = math_positions;
     ctx.assumed_ret = assumed_ret;
-    ctx.pinned_vars = &pinned_vars;
     ctx.skip_post_processing = skip_post_processing;
 
     EvalTypeSnapshot prev_map;
     EvalTypeSnapshot current_map;
     DeclOverrideMap decl_overrides;
+    std::unordered_map<std::string, InferredType> final_param_types;
 
     for (int round = 0; round < kMaxSpecIterations; ++round) {
         // 每轮清除 func_block 节点在 current_map 中的旧条目，保证推断从干净状态开始。
@@ -1539,7 +1533,13 @@ EvalTypeSnapshot TypeInferencer::RunTrialInference(const SyntaxTreeInterfacePtr 
             const auto &p = params[pi];
             const bool is_cap = ar_ && ar_->captured_decl_vars.contains({func_block.get(), p});
             const auto it = assumed_types.find(p);
-            env.Define(p, (!is_cap && it != assumed_types.end()) ? it->second : T_DYNAMIC, nullptr, func_block.get(), pi, !is_cap);
+            InferredType init_t = (!is_cap && it != assumed_types.end()) ? it->second : T_DYNAMIC;
+            if (!is_cap) {
+                if (const auto ov_it = decl_overrides.find({func_block.get(), p, pi}); ov_it != decl_overrides.end()) {
+                    init_t = TypeEnvironment::MergeType(init_t, ov_it->second);
+                }
+            }
+            env.Define(p, init_t, nullptr, func_block.get(), pi, !is_cap);
         }
 
         // 运行函数体类型推断（不新开作用域，参数已在当前作用域中定义）。
@@ -1549,6 +1549,11 @@ EvalTypeSnapshot TypeInferencer::RunTrialInference(const SyntaxTreeInterfacePtr 
         TraversalContext tctx{current_map, env, &ctx, var_define_nodes, dummy_shadowed_decls, std::move(decl_overrides), false};
         InferBlock(std::dynamic_pointer_cast<SyntaxTreeBlock>(func_block), false, tctx);
         decl_overrides = std::move(tctx.decl_type_overrides);
+
+        final_param_types.clear();
+        for (const auto &p: params) {
+            final_param_types[p] = env.Lookup(p);
+        }
 
         // 快照本轮推断结果：为未被推断触及的节点补 T_UNKNOWN，
         // 使 curr_map 与 prev_map 具有相同的键集，从而能直接比较。
@@ -1566,6 +1571,9 @@ EvalTypeSnapshot TypeInferencer::RunTrialInference(const SyntaxTreeInterfacePtr 
         prev_map = std::move(curr_map);
     }
 
+    if (out_param_types != nullptr) {
+        *out_param_types = std::move(final_param_types);
+    }
     return prev_map;
 }
 
@@ -1597,17 +1605,20 @@ void TypeInferencer::InferSpecializationReturnTypes(InferResult &ir, const MathF
             for (int bitmask = 0; bitmask < num_specs; ++bitmask) {
                 // 以当前 assumed_ret 为提示重新运行试推断，生成精确快照。
                 auto assumed = MakeSpecializedParamTypes(func_params, math_indices, bitmask);
-                auto new_snapshot = RunTrialInference(func_block, func_params, assumed, &ir.math_param_positions, &ir.specialization_return_types, false, ir.var_define_nodes);
+                std::unordered_map<std::string, InferredType> new_param_types;
+                auto new_snapshot = RunTrialInference(func_block, func_params, assumed, &ir.math_param_positions, &ir.specialization_return_types, false, ir.var_define_nodes, &new_param_types);
 
                 // 从新快照中直接读取 return 表达式节点的类型。
                 const auto new_ret = ComputeReturnTypeFromSnapshot(new_snapshot, ret_info);
 
-                // 若快照或返回类型有变化，则更新并标记 changed。
+                // 若快照、返回类型或形参体内槽类型有变化，则更新并标记 changed。
                 const auto bitmask_sz = static_cast<size_t>(bitmask);
                 auto &cur_ret = ir.specialization_return_types[func_name][bitmask_sz];
-                if (auto &cur_snap = ir.specialization_snapshots[func_name][bitmask_sz]; new_ret != cur_ret || new_snapshot != cur_snap) {
+                auto &cur_param_types = ir.specialization_param_types[func_name][bitmask_sz];
+                if (auto &cur_snap = ir.specialization_snapshots[func_name][bitmask_sz]; new_ret != cur_ret || new_snapshot != cur_snap || new_param_types != cur_param_types) {
                     cur_ret = new_ret;
                     cur_snap = std::move(new_snapshot);
+                    cur_param_types = std::move(new_param_types);
                     changed = true;
                 }
             }
@@ -3465,12 +3476,23 @@ void TypeInferencer::ComputeSpecFuncContext(InferResult &ir, const MathFuncInfoM
                 // 填充 param_names（所有参数按位置顺序）
                 ctx.param_names = *func_params;
 
-                // 填充 param_types（数学参数名 → 特化类型）
+                // 填充 entry_param_types（入口签名类型）与 param_types（函数体内实际槽类型）
+                const auto ptypes_it = ir.specialization_param_types.find(func_name);
+                const std::unordered_map<std::string, InferredType> *body_param_types =
+                        (ptypes_it != ir.specialization_param_types.end() && bitmask < ptypes_it->second.size()) ? &ptypes_it->second[bitmask] : nullptr;
                 for (int i = 0; i < static_cast<int>(math_indices.size()); ++i) {
                     const int param_pos = math_indices[i];
                     if (param_pos < static_cast<int>(func_params->size())) {
                         const auto &pname = (*func_params)[static_cast<size_t>(param_pos)];
-                        ctx.param_types[pname] = (MathParamKindOf(static_cast<int>(bitmask), i) == kMathParamFloat) ? T_FLOAT : T_INT;
+                        const InferredType entry_t = (MathParamKindOf(static_cast<int>(bitmask), i) == kMathParamFloat) ? T_FLOAT : T_INT;
+                        ctx.entry_param_types[pname] = entry_t;
+                        InferredType body_t = entry_t;
+                        if (body_param_types) {
+                            if (const auto bit = body_param_types->find(pname); bit != body_param_types->end()) {
+                                body_t = bit->second;
+                            }
+                        }
+                        ctx.param_types[pname] = body_t;
                     }
                 }
             }

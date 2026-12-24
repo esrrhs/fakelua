@@ -350,8 +350,6 @@ local function infer_engine(stmts, tctx)
                     local ref = tg.ref
                     if ref ~= nil and ref.kind == "local" and ref.binding ~= nil and ref.binding.boxed then
                         env.update(tg.name, TI_DYNAMIC, snap, btypes, tctx)
-                    elseif tctx.pinned_vars ~= nil and tctx.pinned_vars[tg.name] then
-                        -- pinned math param keeps its assumed native type
                     else
                         env.update(tg.name, rt, snap, btypes, tctx)
                     end
@@ -470,12 +468,6 @@ end
 -- ── Math parameter specialization helpers ──
 
 local function run_trial(f, assumed, file_level_types, math_positions, assumed_ret, skip_post)
-    local pinned = {}
-    for i = 1, #f.info.params do
-        local pb = f.info.params[i]
-        local at = assumed[pb.name]
-        if is_num(at) and not pb.boxed then pinned[pb.name] = true end
-    end
     local overrides = {}
     local prev_snap = nil
     local final_btypes = {}
@@ -486,6 +478,9 @@ local function run_trial(f, assumed, file_level_types, math_positions, assumed_r
         for i = 1, #f.info.params do
             local pb = f.info.params[i]
             local at = (not pb.boxed and assumed[pb.name]) or TI_DYNAMIC
+            if not pb.boxed and overrides[pb] ~= nil then
+                at = ti_merge(at, overrides[pb])
+            end
             env.define(pb.name, at, pb, nil, not pb.boxed)
             btypes[pb] = at
         end
@@ -500,7 +495,6 @@ local function run_trial(f, assumed, file_level_types, math_positions, assumed_r
             skip_post = skip_post,
             is_trial = true,
             is_chunk_top = false,
-            pinned_vars = pinned,
             math_positions = math_positions,
             assumed_ret = assumed_ret,
         }

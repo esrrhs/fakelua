@@ -96,7 +96,6 @@ private:
     struct TrialInferenceContext {
         const std::unordered_map<std::string, std::vector<int>> *math_positions = nullptr;
         const std::unordered_map<std::string, std::vector<InferredType>> *assumed_ret = nullptr;
-        const std::unordered_set<std::string> *pinned_vars = nullptr;
         bool skip_post_processing = false;
     };
 
@@ -113,10 +112,6 @@ private:
 
         [[nodiscard]] bool IsTrialInference() const {
             return ctx != nullptr;
-        }
-
-        [[nodiscard]] bool IsPinnedVar(const std::string &name) const {
-            return ctx && ctx->pinned_vars && ctx->pinned_vars->contains(name) && env.IsParamBinding(name);
         }
 
         [[nodiscard]] bool SkipPostProcessing() const {
@@ -167,7 +162,8 @@ private:
     // 使函数调用节点及其下游局部变量在快照中获得精确类型。
     EvalTypeSnapshot RunTrialInference(const SyntaxTreeInterfacePtr &func_block, const std::vector<std::string> &params, const std::unordered_map<std::string, InferredType> &assumed_types,
                                        const std::unordered_map<std::string, std::vector<int>> *math_positions, const std::unordered_map<std::string, std::vector<InferredType>> *assumed_ret,
-                                       bool skip_post_processing, std::unordered_map<const SyntaxTreeInterface *, const SyntaxTreeInterface *> &var_define_nodes);
+                                       bool skip_post_processing, std::unordered_map<const SyntaxTreeInterface *, const SyntaxTreeInterface *> &var_define_nodes,
+                                       std::unordered_map<std::string, InferredType> *out_param_types = nullptr);
 
     // 判断 exp 节点是否为算术表达式（结果可为 T_INT/T_FLOAT 的运算符）。
     // 包括算术/位运算二元运算符，以及一元负号 and 按位取反。

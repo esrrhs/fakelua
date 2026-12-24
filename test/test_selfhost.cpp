@@ -1162,8 +1162,14 @@ function fib(n)
   if n < 2 then return n end
   return fib(n - 1) + fib(n - 2)
 end
+function scale_widen(x, x_in)
+  x = x * 1.25
+  x_in = x_in * 1.5
+  return x + x_in
+end
 function init()
   print(fib(10))
+  print(scale_widen(3, 5))
   flua.set_exit(0)
   return 0
 end
@@ -1205,6 +1211,10 @@ function fini() return 0 end
     ASSERT_NE(self_text.find("flua_fn_fib_1"), std::string::npos) << "selfhost missing float math clone";
     ASSERT_NE(self_text.find("flua_fn_fib__dyn"), std::string::npos) << "selfhost missing dyn fallback";
     ASSERT_NE(self_text.find("flua_spec_idx"), std::string::npos) << "selfhost missing dispatcher index";
+    ASSERT_NE(self_text.find("flua_fn_scale_widen_0_0(int64_t __fl_param_x, int64_t __fl_param_x_in)"), std::string::npos)
+        << "selfhost missing widened math param signature";
+    ASSERT_NE(self_text.find("double x = (double)__fl_param_x;"), std::string::npos)
+        << "selfhost missing widened math param local";
 
     // Runtime: seed vs selfhost AOT executables
     ASSERT_TRUE(WriteFile(work / "fib_seed.c", seed_c));
@@ -1226,6 +1236,8 @@ function fini() return 0 end
     const std::string sh = ReadFile(self_out);
     EXPECT_NE(so.find("55"), std::string::npos) << so;
     EXPECT_NE(sh.find("55"), std::string::npos) << sh;
+    EXPECT_NE(so.find("11.25"), std::string::npos) << so;
+    EXPECT_NE(sh.find("11.25"), std::string::npos) << sh;
 }
 
 TEST(selfhost_spec, table_struct_spec_emit_and_run) {

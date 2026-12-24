@@ -466,9 +466,17 @@ private:
     // init_expr 为空字符串时省略第二行（仅 alloc box）
     void EmitCapturedBoxDecl(const std::string &c_ident, const std::string &init_expr);
 
+    // 查询 (func_name, bitmask) 对应的 SpecFuncContext（不存在时返回 nullptr）。
+    [[nodiscard]] const struct SpecFuncContext *FindSpecFuncContext(const std::string &func_name, int bitmask) const;
+
+    // 判定特化形参在函数体内是否因重赋值发生类型拓宽（需要用 __fl_param_<cname> 接收并用宽类型局部变量承接）。
+    [[nodiscard]] static bool IsWidenedSpecParam(const struct SpecFuncContext *ctx, const std::string &lua_name, bool is_captured);
+
     // 向当前输出流发射特化函数的参数类型+名称列表。
-    // 遍历 params，对命中 math_params 的参数输出原生类型，其余输出 CVar。
-    void EmitSpecParamList(const std::vector<std::string> &params, const std::vector<int> &math_params, int bitmask);
+    // 遍历 params，对命中 math_params 的参数输出原生类型，其余输出 CVar；
+    // 若函数体内对该形参重赋值导致类型变宽，则形参使用保留前缀 __fl_param_<cname> 避开与局部变量名冲突。
+    void EmitSpecParamList(const std::vector<std::string> &lua_params, const std::vector<std::string> &c_params, const std::vector<int> &math_params, int bitmask,
+                           const struct SpecFuncContext *spec_ctx = nullptr, const SyntaxTreeInterface *parlist_ptr = nullptr);
 
     // 构建特化函数调用的实参表达式字符串。
     // math_params 对应参数加 ".data_.f" 或 ".data_.i" 后缀，其余原样传递。
