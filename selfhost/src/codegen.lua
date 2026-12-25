@@ -457,7 +457,7 @@ end
 
         local function loc_set(line_no)
             emit("#line " .. tostring(line_no) .. " " .. c_escape(source_name))
-            emit("#if FL_SPEC_TRACK_FRAME")
+            emit("#if FL_LUA_RECORD_STMT_LINE")
             emit("FL_LOC_SET(fl_lua_file, " .. tostring(line_no) .. ");")
             emit("#endif")
         end

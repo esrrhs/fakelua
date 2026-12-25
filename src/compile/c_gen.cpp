@@ -1126,7 +1126,7 @@ void CGen::EmitLuaLine(const SyntaxTreeInterface *node, bool emit_loc_set) {
     // GCC 不在语句上写行号，递归的普通函数也会被这个存储拖慢。抛错时用函数定义行。
     // TCC 没有展开信息，仍写语句行。
     if (emit_loc_set) {
-        Out() << "#if FL_SPEC_TRACK_FRAME\n" << GenTab() << "FL_LOC_SET(fl_lua_file, " << line << ");\n#endif\n";
+        Out() << "#if FL_LUA_RECORD_STMT_LINE\n" << GenTab() << "FL_LOC_SET(fl_lua_file, " << line << ");\n#endif\n";
     }
 }
 

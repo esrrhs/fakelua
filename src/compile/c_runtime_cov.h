@@ -439,8 +439,19 @@ extern void FlHostStringReverse(char *dst, const char *src, int len);
    同样走写 Lua 帧 + FakeluaThrowError 的路径，避免引入 FakeluaThrowSpec 等额外宿主 ABI。 */
 #if FAKELUA_JIT_TYPE == 0 || FAKELUA_JIT_TYPE == 3
 #define FL_SPEC_TRACK_FRAME 1
+#elif FAKELUA_JIT_TYPE == 4 && defined(__APPLE__)
+/* Apple arm64 上 LLVM JIT 代码不在 dyld 镜像里，dladdr 与展开信息都对不上函数入口，
+   抛错时无法从 C 栈还原 Lua 调用栈。改为像 TCC 一样在调用时写入 Lua 帧。 */
+#define FL_SPEC_TRACK_FRAME 1
 #else
 #define FL_SPEC_TRACK_FRAME 0
+#endif
+/* 语句行写入会覆盖帧上的函数定义行。GCC/LLVM 的报错行约定是定义行，
+   因此 Apple 上的 LLVM 只保留入帧时写下的定义行。 */
+#if FAKELUA_JIT_TYPE == 4 && defined(__APPLE__)
+#define FL_LUA_RECORD_STMT_LINE 0
+#else
+#define FL_LUA_RECORD_STMT_LINE FL_SPEC_TRACK_FRAME
 #endif
 #define FL_RAISE(s, msg)                                                                                                                                                                               \
     do {                                                                                                                                                                                               \
