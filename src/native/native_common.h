@@ -176,7 +176,7 @@ inline CVar DispatchNamedLuaCallback(State *state, std::string_view func_name, c
         // JIT_WASM 放在 TCC/GCC/INTERP 之前：浏览器里同名函数可能同时留有 AOT 编译期的
         // INTERP 槽与后挂载的 WASM 槽，回调必须回到当前活跃的 guest 镜像；原生构建的
         // WASM 槽恒为空，多出的候选只是一次无效查找。
-        const JITType candidates[6] = {preferred_jit, state->CurrentJit(), JIT_WASM, JIT_TCC, JIT_GCC, JIT_INTERP};
+        const JITType candidates[7] = {preferred_jit, state->CurrentJit(), JIT_WASM, JIT_LLVM, JIT_TCC, JIT_GCC, JIT_INTERP};
         for (JITType cand: candidates) {
             if (static_cast<unsigned>(cand) < static_cast<unsigned>(JIT_MAX)) {
                 if (void *p = jit_func->GetAddr(cand)) {

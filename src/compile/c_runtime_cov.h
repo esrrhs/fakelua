@@ -1,4 +1,4 @@
-#ifndef __TINYC__
+#if !defined(__TINYC__) && !defined(FAKELUA_FREESTANDING)
 #include <math.h>
 #endif
 
@@ -434,7 +434,7 @@ extern void FlHostStringReverse(char *dst, const char *src, int len);
 /* JIT_TCC == 0。TCC 代码页没有 .eh_frame，调用时写 Lua 帧。GCC 不写，抛错分支带上函数名。
    浏览器 clang.wasm guest（FAKELUA_JIT_TYPE == 3）与 TCC 同形：纯 C 帧经 wasm 原生 EH 穿透，
    同样走写 Lua 帧 + FakeluaThrowError 的路径，避免引入 FakeluaThrowSpec 等额外宿主 ABI。 */
-#if FAKELUA_JIT_TYPE == 0 || FAKELUA_JIT_TYPE == 3
+#if FAKELUA_JIT_TYPE == 0 || FAKELUA_JIT_TYPE == 3 || FAKELUA_JIT_TYPE == 4
 #define FL_SPEC_TRACK_FRAME 1
 #else
 #define FL_SPEC_TRACK_FRAME 0
@@ -815,7 +815,7 @@ static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var
 #define FCCASE(N)                                                                                                                                                                                      \
     case N: {                                                                                                                                                                                          \
         FlLuaLoc __fl_saved_loc = *fl_active_loc;                                                                                                                                                      \
-        int __fl_prev_jit = FakeluaJitContextPush(state, (cl->code_str == (const char *) 2 ? 1 : (FAKELUA_JIT_TYPE == 3 ? 3 : 0)));                                                                                                  \
+        int __fl_prev_jit = FakeluaJitContextPush(state, (cl->code_str == (const char *) 2 ? 1 : (FAKELUA_JIT_TYPE == 1 ? 0 : FAKELUA_JIT_TYPE)));                                                                                                  \
         CVar __fl_ret = ((CVar (*)(VarClosure * FCCVAR_##N))(addr))(cl FCARG_##N);                                                                                                                     \
         FakeluaJitContextPop(state, __fl_prev_jit);                                                                                                                                                    \
         *fl_active_loc = __fl_saved_loc;                                                                                                                                                               \

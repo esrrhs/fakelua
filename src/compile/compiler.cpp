@@ -11,6 +11,9 @@
 // be built or run in the wasm sandbox. The web build uses JIT_INTERP only.
 #include "jit/gcc_jit.h"
 #include "jit/tcc_jit.h"
+#if defined(FAKELUA_ENABLE_LLVM)
+#include "jit/llvm_jit.h"
+#endif
 #endif
 #include "native/runtime/native_runtime.h"
 #include "state/state.h"
@@ -68,7 +71,11 @@ ParseResult Compiler::CompileViaSelfhost(const std::string &compiler_path, const
     const std::string symbols_text = s_->GetVM().ExportNativeSymbolsText();
     auto out = SelfhostCompilerClient::Instance().Compile(compiler_path, file_name, source, symbols_text, cfg);
 
-    const bool need_c_jit = !cfg.disable_jit[JIT_TCC] || !cfg.disable_jit[JIT_GCC];
+    const bool need_c_jit = !cfg.disable_jit[JIT_TCC] || !cfg.disable_jit[JIT_GCC]
+#if defined(FAKELUA_ENABLE_LLVM)
+                            || !cfg.disable_jit[JIT_LLVM]
+#endif
+            ;
     const bool want_interp = !cfg.disable_jit[JIT_INTERP];
 
     if (from_string) {
@@ -105,6 +112,12 @@ ParseResult Compiler::CompileViaSelfhost(const std::string &compiler_path, const
         jitter.Compile(pr, gr, cfg);
 #endif
     }
+#if defined(FAKELUA_ENABLE_LLVM)
+    if (need_c_jit && !cfg.disable_jit[JIT_LLVM]) {
+        LlvmJitter jitter(s_);
+        jitter.Compile(pr, gr, cfg);
+    }
+#endif
     if (want_interp) {
         runtime::LoadBytecodeIntoState(s_, out.bc_blob, pr.file_name);
     }
@@ -174,7 +187,11 @@ ParseResult Compiler::Compile(MyFlexer &f, const CompileConfig &cfg) {
     InferResult ir = inferencer.InferTypes(pr, ar, cfg);
 
     // 寄存器高峰已在 step 4 的 SemanticAnalysis::Analyze（CheckRegisterLimits）中按 Alloc* 寿命规则检查。
-    const bool need_c = !cfg.disable_jit[JIT_TCC] || !cfg.disable_jit[JIT_GCC] || cfg.record_c_code || cfg.aot_mode;
+    const bool need_c = !cfg.disable_jit[JIT_TCC] || !cfg.disable_jit[JIT_GCC] || cfg.record_c_code || cfg.aot_mode
+#if defined(FAKELUA_ENABLE_LLVM)
+                        || !cfg.disable_jit[JIT_LLVM]
+#endif
+            ;
     const bool want_interp = !cfg.disable_jit[JIT_INTERP];
 
     // 6. 转译为C（TCC/GCC 需要；仅解释器时跳过）
@@ -201,6 +218,12 @@ ParseResult Compiler::Compile(MyFlexer &f, const CompileConfig &cfg) {
         jitter.Compile(pr, gr, cfg);
 #endif
     }
+#if defined(FAKELUA_ENABLE_LLVM)
+    if (need_c && !cfg.disable_jit[JIT_LLVM]) {
+        LlvmJitter jitter(s_);
+        jitter.Compile(pr, gr, cfg);
+    }
+#endif
 
     // 8. INTERP 字节码 + 注册 + init（在 C JIT 之后，避免改变 init 可见顺序）
     if (want_interp) {

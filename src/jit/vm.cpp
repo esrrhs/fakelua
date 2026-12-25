@@ -328,7 +328,7 @@ extern "C" __attribute__((used)) CVar FakeluaCallByNameCached(State *state, int 
     }
 
     return GuardJitEntry(state, [&] {
-        if (cache && (jit_type == JIT_GCC || jit_type == JIT_TCC || jit_type == JIT_WASM) && name) {
+        if (cache && (jit_type == JIT_GCC || jit_type == JIT_TCC || jit_type == JIT_WASM || jit_type == JIT_LLVM) && name) {
             const auto &vm = state->GetVM();
             const uint64_t vm_ver = *vm.VersionPtr();
             const std::string_view sv(name);
