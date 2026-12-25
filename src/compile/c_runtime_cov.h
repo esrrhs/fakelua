@@ -597,28 +597,27 @@ static inline void FlStoreUpvalueBox(State *state, CVar *box, CVar v) {
     *box = v;
 }
 
-// 注意：is_vararg 必须声明为 int 而非 bool。C17 7.16.1.4 规定 va_start 的最后一个
-// 具名形参若类型会受默认实参提升影响（bool/_Bool 会被提升为 int），行为未定义。
-// 调用处传入的 true/false 会隐式转换为 int。
-static inline CVar FlMakeClosure(State *state, void *func_ptr, int upvalue_count, int expected_arg_count, int is_vararg, ...) {
+// Apple arm64 的 Clang 19 降低 va_arg 时会崩溃，指针类型的 va_arg 也会。
+// 上值指针改为经复合字面量数组传入，避免在生成的 C 里使用 va_arg。
+static inline CVar FlMakeClosureFromArray(State *state, void *func_ptr, int upvalue_count, int expected_arg_count, int is_vararg, CVar *const *upvalues) {
     VarClosure *cl = (VarClosure *) FlFastAlloc(state, sizeof(VarClosure) + upvalue_count * sizeof(CVar *), FL_IN_CONST_INIT);
     cl->func_ptr = func_ptr;
     cl->upvalue_count = upvalue_count;
     cl->expected_arg_count = expected_arg_count;
     cl->is_vararg = is_vararg;
     cl->code_str = (FAKELUA_JIT_TYPE == 1) ? (const char *) 2 : NULL;
-    va_list args_list;
-    va_start(args_list, is_vararg);
     for (int i = 0; i < upvalue_count; ++i) {
-        cl->upvalues[i] = va_arg(args_list, CVar *);
+        cl->upvalues[i] = upvalues[i];
     }
-    va_end(args_list);
     CVar res;
     res.type_ = VAR_CLOSURE;
     res.flag_ = 0;
     res.data_.cl = cl;
     return res;
 }
+
+#define FlMakeClosure(state, func_ptr, upvalue_count, expected_arg_count, is_vararg, ...) \
+    FlMakeClosureFromArray((state), (func_ptr), (upvalue_count), (expected_arg_count), (is_vararg), (CVar *[]){__VA_ARGS__})
 
 static inline CVar FlMakeClosure0(State *state, void *func_ptr, int expected_arg_count, int is_vararg) {
     VarClosure *cl = (VarClosure *) FlFastAlloc(state, sizeof(VarClosure), FL_IN_CONST_INIT);
