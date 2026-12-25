@@ -279,21 +279,24 @@ static inline void FlSetMultiCVarElement(CVar multi, int idx, CVar val) {
     }
 }
 
-static inline CVar FlMakeMulti(State *state, uint32_t count, ...) {
+
+// Apple arm64 的 Clang 在降低 va_arg(ap, CVar) 时会崩溃，因为 CVar 是 16 字节结构体。
+// 改为把实参收进复合字面量数组，避免按值从可变参数读取 CVar。
+static inline CVar FlMakeMultiFromArray(State *state, uint32_t count, const CVar *vals) {
     VarMulti *m = (VarMulti *) FlFastAlloc(state, sizeof(VarMulti) + count * sizeof(CVar), FL_IN_CONST_INIT);
     m->count = count;
-    va_list args_list;
-    va_start(args_list, count);
     for (uint32_t i = 0; i < count; ++i) {
-        m->vars[i] = va_arg(args_list, CVar);
+        m->vars[i] = vals[i];
     }
-    va_end(args_list);
     CVar res;
     res.type_ = VAR_MULTI;
     res.flag_ = 0;
     res.data_.m = m;
     return res;
 }
+
+#define FlMakeMulti(state, count, ...) \
+    FlMakeMultiFromArray((state), (count), (const CVar[]){__VA_ARGS__})
 
 static inline CVar FlCombineMulti(State *state, uint32_t prefix_count, const CVar *prefix_vars, CVar last) {
     uint32_t last_count = 1;
@@ -646,7 +649,7 @@ static inline CVar FlMakeClosure1(State *state, void *func_ptr, int expected_arg
     return res;
 }
 
-static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var, int arg_num, ...) {
+static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var, int arg_num, const CVar *raw_args) {
     if (UNLIKELY(cl_var.type_ != VAR_CLOSURE)) {
         FL_RAISE_HINT(state, "attempt to call a non-function value");
     }
@@ -657,12 +660,9 @@ static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var
     }
 
     CVar raw_arg_arr[kMaxFunctionInputParams];
-    va_list args_list;
-    va_start(args_list, arg_num);
     for (int i = 0; i < arg_num; ++i) {
-        raw_arg_arr[i] = va_arg(args_list, CVar);
+        raw_arg_arr[i] = raw_args[i];
     }
-    va_end(args_list);
 
     VarClosure *cl = cl_var.data_.cl;
     void *addr = cl->func_ptr;
@@ -920,7 +920,8 @@ static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var
 #undef FCARG_32
 }
 
-#define FlCallClosure(...) FlCallClosureFn(FL_HINT_ARGS_HEAD __VA_ARGS__)
+#define FlCallClosure(state, cl_var, arg_num, ...) \
+    FlCallClosureFn(FL_HINT_ARGS_HEAD state, cl_var, arg_num, (const CVar[]){__VA_ARGS__})
 
 static inline CVar FlCallClosure0Fn(State *state, CVar cl_var FL_HINT_PARAMS) {
     if (LIKELY(cl_var.type_ == VAR_CLOSURE)) {
@@ -933,7 +934,7 @@ static inline CVar FlCallClosure0Fn(State *state, CVar cl_var FL_HINT_PARAMS) {
             return __fl_ret;
         }
     }
-    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 0);
+    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 0, (const CVar *) 0);
 }
 
 #define FlCallClosure0(...) FlCallClosure0Fn(__VA_ARGS__ FL_HINT_ARGS)
@@ -949,7 +950,7 @@ static inline CVar FlCallClosure1Fn(State *state, CVar cl_var, CVar a0 FL_HINT_P
             return __fl_ret;
         }
     }
-    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 1, a0);
+    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 1, (const CVar[]){a0});
 }
 
 #define FlCallClosure1(...) FlCallClosure1Fn(__VA_ARGS__ FL_HINT_ARGS)
@@ -966,7 +967,7 @@ static inline CVar FlCallClosure2Fn(State *state, CVar cl_var, CVar a0, CVar a1 
             return __fl_ret;
         }
     }
-    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 2, a0, a1);
+    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 2, (const CVar[]){a0, a1});
 }
 
 #define FlCallClosure2(...) FlCallClosure2Fn(__VA_ARGS__ FL_HINT_ARGS)
@@ -983,7 +984,7 @@ static inline CVar FlCallClosure3Fn(State *state, CVar cl_var, CVar a0, CVar a1,
             return __fl_ret;
         }
     }
-    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 3, a0, a1, a2);
+    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 3, (const CVar[]){a0, a1, a2});
 }
 
 #define FlCallClosure3(...) FlCallClosure3Fn(__VA_ARGS__ FL_HINT_ARGS)
