@@ -134,6 +134,22 @@ std::string CGen::CIdent(const std::string &lua_name) {
     return cand;
 }
 
+std::vector<std::string> CGen::ParamSlotCIdents(const FuncInfo *func, const std::vector<std::string> &names) {
+    const SyntaxTreeInterface *parlist_ptr = nullptr;
+    if (func && func->funcbody) {
+        const auto fb = std::dynamic_pointer_cast<SyntaxTreeFuncbody>(func->funcbody);
+        if (fb && fb->Parlist()) {
+            parlist_ptr = fb->Parlist().get();
+        }
+    }
+    std::vector<std::string> out;
+    out.reserve(names.size());
+    for (size_t i = 0; i < names.size(); ++i) {
+        out.push_back(DefSlotCIdent(parlist_ptr, i, names[i]));
+    }
+    return out;
+}
+
 std::vector<std::string> CGen::CIdents(const std::vector<std::string> &names) {
     std::vector<std::string> out;
     out.reserve(names.size());
@@ -360,6 +376,7 @@ GenResult CGen::Build(const ParseResult &pr, const CompileConfig &cfg) {
     // 3. 扫描 AST 树以搜集所有定义的函数，并为它们生成统一的 C 函数前置声明原型
     GenerateDecls(pr.chunk, gr);
     local_func_names_ = gr.function_names;
+    gr.chunk_local_vm_names = chunk_local_vm_names_;
 
     // 4. 遍历生成所有函数特化与通用的具体 C 代码实现
     GenerateImpl(pr.chunk, gr);
@@ -440,7 +457,11 @@ void CGen::GenerateAotManifest(const GenResult &gr) {
     Out() << "const FlAotFunction " << aot_symbol_prefix_ << "__fakelua_aot_manifest[] = {\n";
     for (const auto &[name, info]: entries) {
         const std::string &sym = info.c_symbol_name.empty() ? name : info.c_symbol_name;
-        Out() << "    {\"" << EscapeCStringLiteral(name) << "\", (const void *)" << sym << ", " << info.params_count << ", " << (info.is_vararg ? 1 : 0) << "},\n";
+        std::string vm_name = name;
+        if (chunk_local_vm_names_.contains(name)) {
+            vm_name = std::string(kChunkLocalFunctionPrefix) + name;
+        }
+        Out() << "    {\"" << EscapeCStringLiteral(vm_name) << "\", (const void *)" << sym << ", " << info.params_count << ", " << (info.is_vararg ? 1 : 0) << "},\n";
     }
     Out() << "};\n";
     Out() << "const unsigned int " << aot_symbol_prefix_ << "__fakelua_aot_manifest_count = " << entries.size() << ";\n";
@@ -688,6 +709,28 @@ void CGen::GenerateGlobal(const SyntaxTreeInterfacePtr &chunk) {
     // 遍历顶层的 local 变量定义，生成全局常量
     DEBUG_ASSERT(chunk->Type() == SyntaxTreeType::Block);
 
+    repeated_file_underscore_ = false;
+    {
+        int underscore_count = 0;
+        for (const auto block = std::dynamic_pointer_cast<SyntaxTreeBlock>(chunk); const auto &stmt: block->Stmts()) {
+            if (stmt->Type() != SyntaxTreeType::LocalVar) {
+                continue;
+            }
+            const auto local_var = std::dynamic_pointer_cast<SyntaxTreeLocalVar>(stmt);
+            const auto namelist = std::dynamic_pointer_cast<SyntaxTreeNamelist>(local_var->Namelist());
+            if (!namelist) {
+                continue;
+            }
+            for (const auto &name: namelist->Names()) {
+                if (name == "_") {
+                    ++underscore_count;
+                }
+            }
+        }
+        repeated_file_underscore_ = underscore_count > 1;
+    }
+    bool emitted_file_underscore = false;
+
     for (const auto block = std::dynamic_pointer_cast<SyntaxTreeBlock>(chunk); const auto &stmt: block->Stmts()) {
         if (stmt->Type() == SyntaxTreeType::LocalVar) {
             const auto local_var = std::dynamic_pointer_cast<SyntaxTreeLocalVar>(stmt);
@@ -714,6 +757,19 @@ void CGen::GenerateGlobal(const SyntaxTreeInterfacePtr &chunk) {
                 InferredType global_type = ir().global_const_vars.at(name);
                 const auto cname = CIdent(name);
                 const auto exp_node = std::dynamic_pointer_cast<SyntaxTreeExp>(exp);
+                if (name == "_" && repeated_file_underscore_) {
+                    if (!emitted_file_underscore) {
+                        Out() << "static CVar " << cname << ";\n";
+                        global_const_table_vars_.insert(cname);
+                        emitted_file_underscore = true;
+                    }
+                    // 复杂初值已搬进 init 函数体；声明处的 nil 占位不能先把上一个 `_` 清掉。
+                    if (!(exp && exp->IsMovedInitPlaceholder())) {
+                        const std::string cvar_init = exp ? CompileExp(exp) : "(CVar){.type_ = VAR_NIL}";
+                        global_initializers_ << "    " << cname << " = " << cvar_init << ";\n";
+                    }
+                    continue;
+                }
                 // 文件级数值 local 是常量。再赋值在类型推断阶段就已经报错，这里一律 static const。
                 if (global_type == T_INT) {
                     if (!exp_node || exp_node->GetExpKind() == ExpKind::kNil) {
@@ -751,7 +807,7 @@ void CGen::GenerateDecls(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
         const std::string &name = func->unique_c_name;
         FuncInfo *prev = cur_func_info_;
         cur_func_info_ = func.get();
-        const auto cparams = CIdents(func->params);
+        const auto cparams = ParamSlotCIdents(func.get(), func->params);
         cur_func_info_ = prev;
 
         const char *linkage = aot_mode_ ? "static " : "";
@@ -771,6 +827,16 @@ void CGen::GenerateDecls(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
         if (!cur_package_name_.empty() && func->parent == nullptr && func->unique_c_name != kInitFunctionName && !func->name.empty()) {
             std::string pkg_func_name = cur_package_name_ + "." + func->name;
             gr.function_names[pkg_func_name] = JitFunctionInfo{static_cast<int>(func->params.size()), is_vararg, name};
+        }
+        const bool chunk_local_fn = func->parent == nullptr && func->node != nullptr && func->node->Type() == SyntaxTreeType::LocalFunction && !func->name.empty();
+        if (chunk_local_fn) {
+            chunk_local_vm_names_.insert(lua_key);
+            if (lua_key != name) {
+                chunk_local_vm_names_.insert(name);
+            }
+            if (!cur_package_name_.empty() && func->unique_c_name != kInitFunctionName) {
+                chunk_local_vm_names_.insert(cur_package_name_ + "." + func->name);
+            }
         }
 
         // 数学特化只挂在文件级函数上。嵌套函数与文件级函数同名时不能套用那份特化，
@@ -862,7 +928,7 @@ std::vector<std::string> CGen::CompileParList(const SyntaxTreeInterfacePtr &parl
     }
 
     for (auto &name: param_names) {
-        if (param_names_set.contains(name)) {
+        if (param_names_set.contains(name) && name != "_") {
             ThrowError("the param name is duplicated: " + name, namelist_ptr);
         }
         param_names_set.insert(name);
@@ -895,7 +961,7 @@ void CGen::GenerateImpl(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
         }
 
         const auto func_block = funcbody_ptr->Block();
-        const auto c_func_params = CIdents(func_params);
+        const auto c_func_params = ParamSlotCIdents(func, func_params);
         // 数学特化只挂在文件级函数上。嵌套函数即使与文件级函数同名也不套用那份特化。
         const auto math_it = func->parent == nullptr ? ir().math_param_positions.find(func->name) : ir().math_param_positions.end();
         if (math_it != ir().math_param_positions.end()) {
@@ -1393,7 +1459,7 @@ InferredType CGen::GetType(const SyntaxTreeInterfacePtr &exp) const {
                 if (const auto native_type = GetNativeVarType(name, var.get()); native_type == T_INT || native_type == T_FLOAT) {
                     return native_type;
                 }
-                if (!BindsLocalValue(var.get())) {
+                if (!BindsLocalValue(var.get()) && !(repeated_file_underscore_ && name == "_")) {
                     if (const auto git = ir().global_const_vars.find(name); git != ir().global_const_vars.end()) {
                         if (git->second == T_INT || git->second == T_FLOAT) {
                             return git->second;
@@ -1901,7 +1967,7 @@ void CGen::CompileStmtLocalVar(const SyntaxTreeInterfacePtr &stmt) {
         for (size_t i = 0; i < exps.size() - 1; ++i) {
             const auto &name = names[i];
             const auto cname = DefSlotCIdent(stmt.get(), i, name);
-            if (ar().global_const_names.contains(name)) {
+            if (ar().global_const_names.contains(name) && name != "_") {
                 ThrowError("local variable conflicts with global constant: " + name, stmt);
             }
             if (IsSlotCapturedInStmt(stmt.get(), i, name)) {
@@ -1931,7 +1997,7 @@ void CGen::CompileStmtLocalVar(const SyntaxTreeInterfacePtr &stmt) {
         for (size_t i = exps.size() - 1; i < names.size(); ++i) {
             const auto &name = names[i];
             const auto cname = DefSlotCIdent(stmt.get(), i, name);
-            if (ar().global_const_names.contains(name)) {
+            if (ar().global_const_names.contains(name) && name != "_") {
                 ThrowError("local variable conflicts with global constant: " + name, stmt);
             }
             if (IsSlotCapturedInStmt(stmt.get(), i, name)) {
@@ -1946,7 +2012,7 @@ void CGen::CompileStmtLocalVar(const SyntaxTreeInterfacePtr &stmt) {
             const auto &name = names[i];
             const auto cname = DefSlotCIdent(stmt.get(), i, name);
 
-            if (ar().global_const_names.contains(name)) {
+            if (ar().global_const_names.contains(name) && name != "_") {
                 ThrowError("local variable conflicts with global constant: " + name, stmt);
             }
 
@@ -3487,7 +3553,7 @@ std::string CGen::CompileVar(const SyntaxTreeInterfacePtr &v) {
             return BoxNativeValue(VarCIdent(v_ptr.get()), native_type);
         }
         // 文件级数值常量（static const int64_t / double）：装箱为 CVar 后返回。
-        if (!BindsLocalValue(v_ptr.get())) {
+        if (!BindsLocalValue(v_ptr.get()) && !(repeated_file_underscore_ && name == "_")) {
             if (const auto git = ir().global_const_vars.find(name); git != ir().global_const_vars.end()) {
                 if (git->second == T_INT || git->second == T_FLOAT) {
                     return BoxNativeValue(FileCIdent(name), git->second);
@@ -3691,7 +3757,7 @@ std::string CGen::CompileNumericExp(const SyntaxTreeInterfacePtr &exp) {
                 return VarCIdent(var.get());
             }
             // 文件级数值常量（static const int64_t / double）：直接用名称。
-            if (!BindsLocalValue(var.get())) {
+            if (!BindsLocalValue(var.get()) && !(repeated_file_underscore_ && vname == "_")) {
                 if (const auto git = ir().global_const_vars.find(vname); git != ir().global_const_vars.end()) {
                     if (git->second == T_INT || git->second == T_FLOAT) {
                         return FileCIdent(vname);

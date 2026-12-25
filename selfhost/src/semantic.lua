@@ -360,10 +360,10 @@ end
         end
         local seen_params = {}
         for i = 1, #funcnode.params do
-            if seen_params[funcnode.params[i]] then
+            if seen_params[funcnode.params[i]] and funcnode.params[i] ~= "_" then
                 error("the param name is duplicated: " .. funcnode.params[i] .. " at " .. tostring(funcnode.line) .. ":" .. tostring(funcnode.col))
             end
-            if chunk_const_names[funcnode.params[i]] then
+            if chunk_const_names[funcnode.params[i]] and funcnode.params[i] ~= "_" then
                 error("the param name is duplicated: " .. funcnode.params[i] .. " at " .. tostring(funcnode.line) .. ":" .. tostring(funcnode.col))
             end
             seen_params[funcnode.params[i]] = true
@@ -891,7 +891,7 @@ end
             local scope = ctx.scopes[#ctx.scopes]
             if ctx.is_chunk then
                 for i = 1, #stmt.names do
-                    if ctx.file_scope[stmt.names[i]] ~= nil then
+                    if ctx.file_scope[stmt.names[i]] ~= nil and stmt.names[i] ~= "_" then
                         error("duplicate global const variable: " .. stmt.names[i] .. " at " .. tostring(stmt.line) .. ":" .. tostring(stmt.col))
                     end
                     local b = new_binding(stmt.names[i], "filelocal", ctx)
@@ -921,7 +921,7 @@ end
 end
             else
                 for i = 1, #stmt.names do
-                    if chunk_const_names[stmt.names[i]] then
+                    if chunk_const_names[stmt.names[i]] and stmt.names[i] ~= "_" then
                         error("local variable conflicts with global constant: " .. stmt.names[i] .. " at " .. tostring(stmt.line) .. ":" .. tostring(stmt.col))
                     end
                     local b = new_binding(stmt.names[i], "local", ctx)
@@ -938,8 +938,12 @@ end
         elseif tag == "localfunc" then
             local b
             if ctx.is_chunk then
-                b = new_binding(stmt.name, "filelocal", ctx)
-                ctx.file_scope[stmt.name] = b
+                -- 预注册的文件级 local function 复用同一绑定，前向引用才能落到本文件函数。
+                b = stmt.pre_binding
+                if b == nil then
+                    b = new_binding(stmt.name, "filelocal", ctx)
+                    ctx.file_scope[stmt.name] = b
+                end
                 if stmt.func.cname == nil then
                     stmt.func.cname = alloc_cname("flua_fn_" .. sanitize_c_ident(stmt.name))
                 end
@@ -1442,6 +1446,22 @@ end
             stmt.func.display_name = qualified
             file_funcs[dotted] = stmt.func
             file_funcs[qualified] = stmt.func
+        end
+    end
+
+    -- 文件级 local function 在整个 chunk 内可见，包括声明之前的前向调用。
+    -- 它们不再注册为跨文件可见的裸名，所以前向引用必须在这里绑到本文件函数。
+    for i = 1, #chunk.stmts do
+        local stmt = chunk.stmts[i]
+        if stmt.tag == "localfunc" and chunk_ctx.file_scope[stmt.name] == nil then
+            local b = new_binding(stmt.name, "filelocal", chunk_ctx)
+            b.funcnode = stmt.func
+            chunk_ctx.file_scope[stmt.name] = b
+            stmt.pre_binding = b
+            if stmt.func.cname == nil then
+                stmt.func.cname = alloc_cname("flua_fn_" .. sanitize_c_ident(stmt.name))
+            end
+            stmt.func.lua_bare = stmt.name
         end
     end
 

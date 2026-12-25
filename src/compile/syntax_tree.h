@@ -227,6 +227,16 @@ public:
         loc_ = loc;
     }
 
+    // 预处理把复杂文件级初值搬进 __fakelua_init 后，声明处留下的 nil 占位。
+    void SetMovedInitPlaceholder(bool v) {
+        moved_init_placeholder_ = v;
+    }
+    [[nodiscard]] bool IsMovedInitPlaceholder() const {
+        return moved_init_placeholder_;
+    }
+
+
+    bool moved_init_placeholder_ = false;
 
 protected:
     // 生成缩进字符串

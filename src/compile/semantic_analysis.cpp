@@ -115,7 +115,7 @@ void SemanticAnalysis::AnalyzeGlobalConstNames(const SyntaxTreeInterfacePtr &chu
             const auto namelist_ptr = std::dynamic_pointer_cast<SyntaxTreeNamelist>(namelist);
             const auto &names = namelist_ptr->Names();
             for (const auto &name: names) {
-                if (ar.global_const_names.contains(name)) {
+                if (ar.global_const_names.contains(name) && name != "_") {
                     ThrowError("duplicate global const variable: " + name, stmt);
                 }
                 ar.global_const_names.insert(name);
@@ -1309,7 +1309,7 @@ void SemanticAnalysis::CheckParList(const SyntaxTreeInterfacePtr &node, const An
             param_names_set.insert(name);
         }
         for (const auto &name: namelist->Names()) {
-            if (param_names_set.contains(name)) {
+            if (param_names_set.contains(name) && name != "_") {
                 ThrowError("the param name is duplicated: " + name, namelist);
             }
             param_names_set.insert(name);
@@ -1329,7 +1329,7 @@ void SemanticAnalysis::CheckLocalVar(const SyntaxTreeInterfacePtr &node, const A
     if (!top_level_stmts_.contains(node.get())) {
         if (namelist) {
             for (const auto &name: namelist->Names()) {
-                if (ar.global_const_names.contains(name)) {
+                if (ar.global_const_names.contains(name) && name != "_") {
                     ThrowError("local variable conflicts with global constant: " + name, node);
                 }
             }

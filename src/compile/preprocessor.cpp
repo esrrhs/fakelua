@@ -440,6 +440,24 @@ void PreProcessor::PreprocessGlobalInitializers(const SyntaxTreeInterfacePtr &ch
     std::vector<SyntaxTreeInterfacePtr> init_assign_stmts;
     std::vector<SyntaxTreeInterfacePtr> new_stmts;
 
+    int file_underscore_count = 0;
+    for (const auto &stmt: top_block->Stmts()) {
+        if (stmt->Type() != SyntaxTreeType::LocalVar) {
+            continue;
+        }
+        const auto lv = std::dynamic_pointer_cast<SyntaxTreeLocalVar>(stmt);
+        const auto namelist = std::dynamic_pointer_cast<SyntaxTreeNamelist>(lv->Namelist());
+        if (!namelist) {
+            continue;
+        }
+        for (const auto &name: namelist->Names()) {
+            if (name == "_") {
+                ++file_underscore_count;
+            }
+        }
+    }
+    const bool repeated_file_underscore = file_underscore_count > 1;
+
     for (const auto &stmt: top_block->Stmts()) {
         if (stmt->Type() == SyntaxTreeType::LocalVar) {
             const auto lv = std::dynamic_pointer_cast<SyntaxTreeLocalVar>(stmt);
@@ -464,10 +482,20 @@ void PreProcessor::PreprocessGlobalInitializers(const SyntaxTreeInterfacePtr &ch
                     has_complex = true;
                 }
 
-                if (has_complex) {
+                bool binds_repeated_underscore = false;
+                if (repeated_file_underscore) {
+                    for (const auto &name: names) {
+                        if (name == "_") {
+                            binds_repeated_underscore = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (has_complex || binds_repeated_underscore) {
                     if (names.size() == exps.size()) {
                         for (size_t i = 0; i < names.size(); ++i) {
-                            if (IsComplexExp(exps[i])) {
+                            if (IsComplexExp(exps[i]) || binds_repeated_underscore) {
                                 auto assign = std::make_shared<SyntaxTreeAssign>(stmt->Loc());
                                 auto varlist = std::make_shared<SyntaxTreeVarlist>(stmt->Loc());
                                 auto var = std::make_shared<SyntaxTreeVar>(stmt->Loc());
@@ -484,6 +512,7 @@ void PreProcessor::PreprocessGlobalInitializers(const SyntaxTreeInterfacePtr &ch
 
                                 auto nil_exp = std::make_shared<SyntaxTreeExp>(stmt->Loc());
                                 nil_exp->SetExpKind(ExpKind::kNil);
+                                nil_exp->SetMovedInitPlaceholder(true);
                                 exps[i] = nil_exp;
                             }
                         }
@@ -513,6 +542,7 @@ void PreProcessor::PreprocessGlobalInitializers(const SyntaxTreeInterfacePtr &ch
                         for (size_t i = 0; i < names.size(); ++i) {
                             auto nil_exp = std::make_shared<SyntaxTreeExp>(stmt->Loc());
                             nil_exp->SetExpKind(ExpKind::kNil);
+                            nil_exp->SetMovedInitPlaceholder(true);
                             nil_exps.push_back(nil_exp);
                         }
                         exps = nil_exps;

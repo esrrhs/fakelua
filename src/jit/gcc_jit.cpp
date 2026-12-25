@@ -514,7 +514,10 @@ void GccJitter::Compile(const ParseResult &pr, const GenResult &gr, const Compil
             if (!func_ptr) {
                 ThrowFakeluaException(std::format("GCC compile failed, symbol resolution failed for {} in {}", name, so_file));
             }
-            const std::string vm_name = name.starts_with("__fl_func_") ? std::format("{}#{}", name, anon_seq) : name;
+            std::string vm_name = name.starts_with("__fl_func_") ? std::format("{}#{}", name, anon_seq) : name;
+            if (gr.chunk_local_vm_names.contains(name)) {
+                vm_name = std::string(kChunkLocalFunctionPrefix) + name;
+            }
             s_->GetVM().RegisterFunction(VmFunction(vm_name, info.params_count, JIT_GCC, func_ptr, handle, info.is_vararg));
             LOG_DEBUG(s_, "engine", "Registered gcc function {} with {} params (vararg: {}) at address {}", vm_name, info.params_count, info.is_vararg, func_ptr);
         }

@@ -1481,10 +1481,12 @@ function generate(chunk, resolved, opts)
             local p = new_proto(unit, frame_name, nparams, f.vararg == true)
             unit.proto_of[f] = p
             file_func_nodes[#file_func_nodes + 1] = f
-            unit.exports[#unit.exports + 1] = { name = st.name, proto_idx = p.idx }
+            -- 文件级 local function 只在本 chunk 内按名可见。导出加上私有前缀，
+            -- 宿主 Call 在裸名不存在时回退查找此前缀；其它 chunk 的按名调用找不到它。
+            unit.exports[#unit.exports + 1] = { name = "#chunklocal:" .. st.name, proto_idx = p.idx }
             local qual = chunk.package .. "." .. st.name
             if qual ~= st.name then
-                unit.exports[#unit.exports + 1] = { name = qual, proto_idx = p.idx }
+                unit.exports[#unit.exports + 1] = { name = "#chunklocal:" .. qual, proto_idx = p.idx }
             end
         end
     end

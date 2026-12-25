@@ -21,10 +21,15 @@ namespace fakelua {
 
 inline constexpr const char *kInitFunctionName = "__fakelua_init";
 
+// 文件级 local function 只在定义它的 chunk 内按名字可见。注册到 VM 时加上此前缀，
+// 这样其它 chunk 的按名调用找不到它；宿主 Call 在裸名不存在时再回退查找此前缀名。
+inline constexpr const char *kChunkLocalFunctionPrefix = "#chunklocal:";
+
 // string 库方法名集合（对齐 Lua 5.4）。供 RegisterPeakChecker、CGen、InterpCodegen 共享。
 inline const std::unordered_set<std::string> &StringLibraryMethods() {
     static const std::unordered_set<std::string> kStringLibraryMethods = {
             "len", "sub", "rep", "reverse", "lower", "upper", "byte", "char", "format", "dump", "find", "match", "gmatch", "gsub", "pack", "unpack", "packsize",
+            "compare", "lt", "le", "gt", "ge",
     };
     return kStringLibraryMethods;
 }
@@ -739,6 +744,8 @@ struct GenResult {
     std::string recorded_c_code;
     // 函数名->函数元信息
     std::unordered_map<std::string, JitFunctionInfo> function_names;
+    // 其中属于文件级 local function 的注册名；JIT 注册时改用私有前缀，避免其它 chunk 按名找到。
+    std::unordered_set<std::string> chunk_local_vm_names;
     // true 时 JIT 直接从生成 C 里的 __fakelua_aot_manifest / __fakelua_aot_manifest_count 注册函数与 __fakelua_init
     bool use_aot_manifest = false;
 };
