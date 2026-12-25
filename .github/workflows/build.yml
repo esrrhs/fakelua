@@ -18,9 +18,10 @@ jobs:
         build_type: [debug, release, asan, cov, static]
 
     runs-on: ubuntu-24.04
-    # Cold ASAN builds plus the full instrumented suite can exceed one hour.
+    # Cold ASAN builds plus the full instrumented suite, with the LLVM backend
+    # enabled by default, can exceed two hours on a slow runner.
     # Keep other variants unchanged and retain separate bounded build/test steps.
-    timeout-minutes: ${{ matrix.build_type == 'asan' && 120 || 90 }}
+    timeout-minutes: ${{ matrix.build_type == 'asan' && 180 || 90 }}
 
     services:
       mysql:
@@ -184,7 +185,9 @@ jobs:
           ccache -s
 
       - name: Test (${{ matrix.build_type }})
-        timeout-minutes: 60
+        # LLVM-enabled ASAN runs the full suite well past one hour; the job
+        # budget above leaves room for the build plus this longer test step.
+        timeout-minutes: ${{ matrix.build_type == 'asan' && 150 || 60 }}
         working-directory: build
         run: |
           set -x
