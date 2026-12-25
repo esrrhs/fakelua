@@ -48,7 +48,7 @@ FakeLua 并非无脑照搬标准 Lua 的所有动态弱约束特性，而是在*
 
 ## 核心特性
 
-- **四种执行后端**：`JIT_TCC`、`JIT_GCC`、`JIT_INTERP` 与浏览器 `JIT_WASM`，可按每次 `Call` 选择（见[执行后端](#执行后端与运行发布形态)）。
+- **五种执行后端**：`JIT_TCC`、`JIT_GCC`、`JIT_INTERP`、浏览器 `JIT_WASM` 与可选的进程内 `JIT_LLVM`（`-DFAKELUA_ENABLE_LLVM=ON`），可按每次 `Call` 选择（见[执行后端](#执行后端与运行发布形态)）。
 - **多种运行与发布形态**：可嵌入的 C++ 库、命令行宿主 `flua`、独立 AOT 可执行文件、自举单文件编译器，以及浏览器运行器 `fakelua_web.html` / `fakelua_web.js` / `fakelua_web.wasm`。
 - **类型驱动特化**：数值参数特化与 Table 结构体特化，在热路径上生成原生 C 代码（见[编译流程、类型特化与编译缓存](#编译流程类型特化与编译缓存)）。
 - **GCC JIT 文件系统缓存**：GCC 编译出的动态库缓存在磁盘上，跨多次编译复用。
@@ -69,6 +69,7 @@ FakeLua 并非无脑照搬标准 Lua 的所有动态弱约束特性，而是在*
 | `JIT_GCC` | 1 | 调用系统 GCC（`-O3`；macOS 默认 clang）生成动态库并加载执行 | 生产环境：高质量原生代码 |
 | `JIT_INTERP` | 2 | 编译为 FakeLua 字节码，由内置解释器执行（`src/interp/`） | 无需宿主 C 编译器：移植、工具链、浏览器 |
 | `JIT_WASM` | 3 | 仅浏览器：生成的 C 由页面侧 `clang.wasm` 工具链编译为 guest WebAssembly 镜像并接入运行时 | 在浏览器中以 JIT 编译后的代码运行脚本 |
+| `JIT_LLVM` | 4 | 可选（`-DFAKELUA_ENABLE_LLVM=ON`）：通过进程内 Clang + LLVM ORC `LLJIT` 直接编译生成的 C，无外部进程、无临时文件、无 `dlopen` | 进程内高优化原生 JIT |
 
 ```cpp
 int ret = 0;

@@ -434,7 +434,7 @@ extern void FlHostStringReverse(char *dst, const char *src, int len);
 /* JIT_TCC == 0。TCC 代码页没有 .eh_frame，调用时写 Lua 帧。GCC 不写，抛错分支带上函数名。
    浏览器 clang.wasm guest（FAKELUA_JIT_TYPE == 3）与 TCC 同形：纯 C 帧经 wasm 原生 EH 穿透，
    同样走写 Lua 帧 + FakeluaThrowError 的路径，避免引入 FakeluaThrowSpec 等额外宿主 ABI。 */
-#if FAKELUA_JIT_TYPE == 0 || FAKELUA_JIT_TYPE == 3 || FAKELUA_JIT_TYPE == 4
+#if FAKELUA_JIT_TYPE == 0 || FAKELUA_JIT_TYPE == 3
 #define FL_SPEC_TRACK_FRAME 1
 #else
 #define FL_SPEC_TRACK_FRAME 0

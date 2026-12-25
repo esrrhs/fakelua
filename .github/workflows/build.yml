@@ -15,12 +15,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build_type: [debug, release, asan, cov, static]
+        build_type: [debug, release, asan, cov, static, llvm]
 
     runs-on: ubuntu-24.04
     # Cold ASAN builds plus the full instrumented suite can exceed one hour.
     # Keep other variants unchanged and retain separate bounded build/test steps.
-    timeout-minutes: ${{ matrix.build_type == 'asan' && 120 || 60 }}
+    timeout-minutes: ${{ (matrix.build_type == 'asan' || matrix.build_type == 'llvm') && 120 || 60 }}
 
     services:
       mysql:
@@ -94,6 +94,12 @@ jobs:
           make -j$(nproc)
           sudo make install
           cd ..
+
+      - name: Install LLVM/Clang dev libraries
+        if: matrix.build_type == 'llvm'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-18-dev libclang-18-dev libclang-cpp18-dev
 
       - name: Install pinned coverage reporter
         if: matrix.build_type == 'cov'
@@ -171,6 +177,9 @@ jobs:
             static)
               CMAKE_FLAGS="-DCMAKE_BUILD_TYPE=Release -DFAKELUA_BUILD_SHARED=OFF"
               ;;
+            llvm)
+              CMAKE_FLAGS="-DCMAKE_BUILD_TYPE=Release -DFAKELUA_ENABLE_LLVM=ON"
+              ;;
           esac
 
           cmake ${CMAKE_FLAGS} ..
@@ -194,6 +203,9 @@ jobs:
           # flua.set_exit semantics, exit code. Entry points are fixed to
           # package "main", so no flags are needed.
           ./bin/flua "$GITHUB_WORKSPACE/cmd/test.lua"
+          if [ "${{ matrix.build_type }}" = llvm ]; then
+            ./bin/flua --jit_type=4 "$GITHUB_WORKSPACE/cmd/test.lua"
+          fi
 
       # 限定 release：matrix 有 debug/asan/cov，不限定的话一次 push 要跑四遍。
       - name: Run benchmarks

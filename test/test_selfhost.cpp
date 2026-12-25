@@ -1793,6 +1793,7 @@ while True:
     cfg_r.disable_jit[JIT_TCC] = true;
     cfg_r.disable_jit[JIT_GCC] = true;
     cfg_r.disable_jit[JIT_INTERP] = true;
+    cfg_r.disable_jit[JIT_LLVM] = true;
     cfg_r.record_c_code = true;
     cfg_r.mode = CompileMode::Kernel;
     auto out_r = client.Compile(worker_script.string(), "k.lua", "return 2", "", cfg_r);
@@ -1803,6 +1804,7 @@ while True:
     cfg_v.disable_jit[JIT_TCC] = true;
     cfg_v.disable_jit[JIT_GCC] = true;
     cfg_v.disable_jit[JIT_INTERP] = true;
+    cfg_v.disable_jit[JIT_LLVM] = true;
     auto out_v = client.Compile(worker_script.string(), "v.lua", "return 3", "", cfg_v);
     EXPECT_EQ(out_v.c_code, "C:V:default:0");
 

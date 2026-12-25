@@ -1756,7 +1756,7 @@ TEST(exception, runtime_error_carries_lua_location) {
     for (const auto jit_type: AllJitTypes()) {
         for (const auto &c: cases) {
             const std::string name = std::string("ErrorLocation.") + c.fn;
-            const char *location = jit_type == JIT_GCC ? c.def_line : c.stmt_line;
+            const char *location = (jit_type == JIT_GCC || jit_type == JIT_LLVM) ? c.def_line : c.stmt_line;
             int64_t ret = 0;
             try {
                 Call(s, jit_type, name, ret);
@@ -1789,8 +1789,8 @@ TEST(exception, runtime_error_includes_lua_call_stack) {
             EXPECT_NE(inner, std::string::npos) << JitTypeName(jit_type) << ": " << msg;
             EXPECT_NE(outer, std::string::npos) << JitTypeName(jit_type) << ": " << msg;
             EXPECT_LT(inner, outer) << JitTypeName(jit_type) << ": " << msg;
-            const char *inner_line = jit_type == JIT_GCC ? "test_error_location.lua:26" : "test_error_location.lua:27";
-            const char *outer_line = jit_type == JIT_GCC ? "test_error_location.lua:30" : "test_error_location.lua:31";
+            const char *inner_line = (jit_type == JIT_GCC || jit_type == JIT_LLVM) ? "test_error_location.lua:26" : "test_error_location.lua:27";
+            const char *outer_line = (jit_type == JIT_GCC || jit_type == JIT_LLVM) ? "test_error_location.lua:30" : "test_error_location.lua:31";
             EXPECT_NE(msg.find(inner_line), std::string::npos) << msg;
             EXPECT_NE(msg.find(outer_line), std::string::npos) << msg;
             EXPECT_NE(e.LuaStack().find("ErrorLocation.innermost"), std::string::npos) << e.LuaStack();
@@ -1807,8 +1807,8 @@ TEST(exception, spec_function_throw_includes_lua_call_stack) {
     CompileFile(s, "./exception/test_spec_throw.lua", {});
     for (auto jit_type: AllJitTypes()) {
         // GCC 特化函数热路径不写行号，抛错时用函数定义行。TCC 和解释器记下语句行。
-        const char *div_line = jit_type == JIT_GCC ? "test_spec_throw.lua:12" : "test_spec_throw.lua:13";
-        const char *spec_caller_line = jit_type == JIT_GCC ? "test_spec_throw.lua:8" : "test_spec_throw.lua:9";
+        const char *div_line = (jit_type == JIT_GCC || jit_type == JIT_LLVM) ? "test_spec_throw.lua:12" : "test_spec_throw.lua:13";
+        const char *spec_caller_line = (jit_type == JIT_GCC || jit_type == JIT_LLVM) ? "test_spec_throw.lua:8" : "test_spec_throw.lua:9";
         const auto check = [&](const char *fn, const char *caller_line, auto &&invoke) {
             try {
                 invoke();
@@ -1825,7 +1825,7 @@ TEST(exception, spec_function_throw_includes_lua_call_stack) {
                 EXPECT_NE(msg.find(caller_line), std::string::npos) << msg;
             }
         };
-        check("SpecThrow.plain_caller", jit_type == JIT_GCC ? "test_spec_throw.lua:4" : "test_spec_throw.lua:5", [&] {
+        check("SpecThrow.plain_caller", (jit_type == JIT_GCC || jit_type == JIT_LLVM) ? "test_spec_throw.lua:4" : "test_spec_throw.lua:5", [&] {
             int64_t ret = 0;
             Call(s, jit_type, "SpecThrow.plain_caller", ret);
         });
@@ -1866,7 +1866,7 @@ TEST(exception, runtime_error_location_multi_so_closure) {
             ADD_FAILURE() << JitTypeName(jit_type) << " call_peer_throwing_closure should have thrown";
         } catch (const std::exception &e) {
             const std::string msg = e.what();
-            const char *closure_line = jit_type == JIT_GCC ? "test_error_location.lua:51" : "test_error_location.lua:52";
+            const char *closure_line = (jit_type == JIT_GCC || jit_type == JIT_LLVM) ? "test_error_location.lua:51" : "test_error_location.lua:52";
             EXPECT_NE(msg.find(closure_line), std::string::npos) << JitTypeName(jit_type) << ": " << msg;
         }
 
@@ -1875,7 +1875,7 @@ TEST(exception, runtime_error_location_multi_so_closure) {
             ADD_FAILURE() << JitTypeName(jit_type) << " error_after_peer_closure_returns should have thrown";
         } catch (const std::exception &e) {
             const std::string msg = e.what();
-            const char *peer_line = jit_type == JIT_GCC ? "test_error_location_peer.lua:11" : "test_error_location_peer.lua:13";
+            const char *peer_line = (jit_type == JIT_GCC || jit_type == JIT_LLVM) ? "test_error_location_peer.lua:11" : "test_error_location_peer.lua:13";
             EXPECT_NE(msg.find(peer_line), std::string::npos) << JitTypeName(jit_type) << ": " << msg;
         }
     }
@@ -1896,7 +1896,7 @@ TEST(exception, runtime_error_location_tail_call) {
             ADD_FAILURE() << JitTypeName(jit_type) << " TailErr.boom should have thrown";
         } catch (const std::exception &e) {
             const std::string msg = e.what();
-            const char *boom_line = jit_type == JIT_GCC ? "test_error_location_tail.lua:4" : "test_error_location_tail.lua:6";
+            const char *boom_line = (jit_type == JIT_GCC || jit_type == JIT_LLVM) ? "test_error_location_tail.lua:4" : "test_error_location_tail.lua:6";
             EXPECT_NE(msg.find(boom_line), std::string::npos) << JitTypeName(jit_type) << ": " << msg;
             EXPECT_NE(msg.find("TailErr.boom"), std::string::npos) << JitTypeName(jit_type) << ": " << msg;
         }
@@ -1905,7 +1905,7 @@ TEST(exception, runtime_error_location_tail_call) {
             ADD_FAILURE() << JitTypeName(jit_type) << " TailErr.call_missing should have thrown";
         } catch (const std::exception &e) {
             const std::string msg = e.what();
-            const char *missing_line = jit_type == JIT_GCC ? "test_error_location_tail.lua:11" : "test_error_location_tail.lua:13";
+            const char *missing_line = (jit_type == JIT_GCC || jit_type == JIT_LLVM) ? "test_error_location_tail.lua:11" : "test_error_location_tail.lua:13";
             EXPECT_NE(msg.find(missing_line), std::string::npos) << JitTypeName(jit_type) << ": " << msg;
             EXPECT_NE(msg.find("does_not_exist"), std::string::npos) << JitTypeName(jit_type) << ": " << msg;
         }
@@ -2094,7 +2094,7 @@ TEST(exception, runtime_location_after_multiline_string) {
                 Call(s, backend, "MultilineErrorLocation.fail", result);
                 ADD_FAILURE() << "expected indexing failure";
             } catch (const FakeluaException &e) {
-                const char *fail_line = backend == JIT_GCC ? "./exception/test_multiline_error_location.lua:6" : "./exception/test_multiline_error_location.lua:8";
+                const char *fail_line = (backend == JIT_GCC || backend == JIT_LLVM) ? "./exception/test_multiline_error_location.lua:6" : "./exception/test_multiline_error_location.lua:8";
                 EXPECT_EQ(e.Loc(), fail_line);
             }
             std::string text;

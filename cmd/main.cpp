@@ -31,7 +31,7 @@
 // Usage: flua <file.lua | dir/> [options]
 //   --once           run init + fini only, without the update loop
 //                    (one-shot script / self-check)
-//   --jit_type=n     0=tcc 1=gcc 2=interp (default 0)
+//   --jit_type=n     0=tcc 1=gcc 2=interp 4=llvm (default 0; 4 requires FAKELUA_ENABLE_LLVM=ON)
 //   --mode=kernel    reject float literals and '/' at compile time
 //   --debug          enable debug mode
 //
@@ -67,7 +67,7 @@ using namespace fakelua;
 // Command-line flags
 DEFINE_bool(debug, false, "enable debug mode");
 DEFINE_bool(once, false, "run init + fini only, without the update loop (one-shot script)");
-DEFINE_int32(jit_type, 0, "jit type: 0=tcc, 1=gcc, 2=interp");
+DEFINE_int32(jit_type, 0, "jit type: 0=tcc, 1=gcc, 2=interp, 4=llvm (if built with FAKELUA_ENABLE_LLVM=ON)");
 DEFINE_string(mode, "default", "language profile: default, or kernel (reject float literals and '/')");
 DEFINE_string(aot_out, "", "AOT: compile one or more script files (or a directory) to a standalone executable at this path (requires a static build; link deps are read from fakelua_aot_deps.txt next to flua)");
 // 常驻服务会把 stdout 当日志用，编译期的 INFO 噪音盖掉真实错误，所以宿主默认只到 Warn。
@@ -768,8 +768,12 @@ int main(int argc, char **argv) {
         }
         RegisterExitApi(s);
 
-        if (FLAGS_jit_type < 0 || FLAGS_jit_type >= static_cast<int>(JIT_MAX)) {
-            std::cerr << "flua: invalid --jit_type=" << FLAGS_jit_type << " (expected 0=TCC, 1=GCC, 2=INTERP)" << std::endl;
+        if (FLAGS_jit_type < 0 || FLAGS_jit_type >= static_cast<int>(JIT_MAX) || !JitHostBackend(static_cast<JITType>(FLAGS_jit_type))) {
+            std::cerr << "flua: invalid or unavailable --jit_type=" << FLAGS_jit_type << " (expected 0=TCC, 1=GCC, 2=INTERP"
+#if defined(FAKELUA_ENABLE_LLVM)
+                      << ", 4=LLVM"
+#endif
+                      << ")" << std::endl;
             return 1;
         }
         CompileConfig cfg;
@@ -782,9 +786,9 @@ int main(int argc, char **argv) {
         }
         // 只编译并初始化实际选中的那一个后端，避免 __fakelua_init 在多个后端重复执行副作用。
         const auto chosen = static_cast<JITType>(FLAGS_jit_type);
-        cfg.disable_jit[JIT_TCC] = (chosen != JIT_TCC);
-        cfg.disable_jit[JIT_GCC] = (chosen != JIT_GCC);
-        cfg.disable_jit[JIT_INTERP] = (chosen != JIT_INTERP);
+        for (int i = 0; i < JIT_MAX; ++i) {
+            cfg.disable_jit[i] = (i != static_cast<int>(chosen));
+        }
         for (const auto &file: CollectLuaFiles(argv[1])) {
             CompileFile(s, file, cfg);
         }

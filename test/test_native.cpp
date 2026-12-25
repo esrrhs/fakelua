@@ -1299,8 +1299,8 @@ TEST(test_native, cached_native_error_location_and_stack_across_backends) {
         Call(s, backend, "outer_tail", ok, int64_t{0});
         EXPECT_EQ(ok, 4);
 
-        const std::string expected_direct_line = (backend == JIT_GCC) ? ":2" : ":3";
-        const std::string expected_tail_line = (backend == JIT_GCC) ? ":7" : ":8";
+        const std::string expected_direct_line = (backend == JIT_GCC || backend == JIT_LLVM) ? ":2" : ":3";
+        const std::string expected_tail_line = (backend == JIT_GCC || backend == JIT_LLVM) ? ":7" : ":8";
 
         // Second call throws through the cached native path and must keep exact loc + Lua stack.
         try {

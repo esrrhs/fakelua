@@ -39,11 +39,12 @@ llvm::orc::ThreadSafeModule CompileCTextToModule(const std::string &c_code, cons
     std::string diag_output;
     llvm::raw_string_ostream diag_stream(diag_output);
     auto diag_opts = llvm::makeIntrusiveRefCnt<clang::DiagnosticOptions>();
-    auto *diag_printer = new clang::TextDiagnosticPrinter(diag_stream, diag_opts.get());
+    clang::TextDiagnosticPrinter diag_printer(diag_stream, diag_opts.get());
     auto diag_ids = llvm::makeIntrusiveRefCnt<clang::DiagnosticIDs>();
-    auto diags = llvm::makeIntrusiveRefCnt<clang::DiagnosticsEngine>(diag_ids, diag_opts.get(), diag_printer);
+    auto diags = llvm::makeIntrusiveRefCnt<clang::DiagnosticsEngine>(diag_ids, diag_opts.get(), &diag_printer, /*ShouldOwnClient=*/false);
 
     const std::string triple = llvm::sys::getProcessTriple();
+    const std::string host_cpu = llvm::sys::getHostCPUName().str();
     const std::string jit_type_def = "-DFAKELUA_JIT_TYPE=" + std::to_string(static_cast<int>(JIT_LLVM));
     const char *opt_flag = cfg.debug_mode ? "-O0" : "-O3";
 
@@ -62,8 +63,12 @@ llvm::orc::ThreadSafeModule CompileCTextToModule(const std::string &c_code, cons
             "-funwind-tables=2",
             "-mrelocation-model",
             "pic",
-            kVirtualInputPath,
     };
+    if (!cfg.debug_mode && !host_cpu.empty() && host_cpu != "generic") {
+        args.push_back("-target-cpu");
+        args.push_back(host_cpu.c_str());
+    }
+    args.push_back(kVirtualInputPath);
 
     auto invocation = std::make_shared<clang::CompilerInvocation>();
     if (!clang::CompilerInvocation::CreateFromArgs(*invocation, args, *diags)) {

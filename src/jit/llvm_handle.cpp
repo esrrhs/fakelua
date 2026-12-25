@@ -7,7 +7,9 @@
 
 #include <llvm/ExecutionEngine/Orc/Core.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
+#include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
+#include <llvm/Support/CodeGen.h>
 #include <llvm/ExecutionEngine/Orc/Shared/ExecutorAddress.h>
 #include <llvm/ExecutionEngine/Orc/Shared/ExecutorSymbolDef.h>
 #include <llvm/Support/Error.h>
@@ -157,10 +159,16 @@ void RegisterLlvmRuntimeSymbols(llvm::orc::LLJIT &jit) {
 }// namespace
 
 LlvmHandle::LlvmHandle(State *s, const CompileConfig &cfg) : s_(s) {
-    (void)cfg;
     EnsureLlvmTargetInitialized();
 
-    auto jit_or_err = llvm::orc::LLJITBuilder().create();
+    auto jtmb_or_err = llvm::orc::JITTargetMachineBuilder::detectHost();
+    if (!jtmb_or_err) {
+        std::string msg = llvm::toString(jtmb_or_err.takeError());
+        ThrowFakeluaException(std::format("LLVM JIT failed to detect host target: {}", msg));
+    }
+    jtmb_or_err->setCodeGenOptLevel(cfg.debug_mode ? llvm::CodeGenOptLevel::None : llvm::CodeGenOptLevel::Aggressive);
+
+    auto jit_or_err = llvm::orc::LLJITBuilder().setJITTargetMachineBuilder(std::move(*jtmb_or_err)).create();
     if (!jit_or_err) {
         std::string msg = llvm::toString(jit_or_err.takeError());
         ThrowFakeluaException(std::format("LLVM JIT failed to create LLJIT: {}", msg));
