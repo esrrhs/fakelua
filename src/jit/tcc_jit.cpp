@@ -63,7 +63,10 @@ void TccJitter::Compile(const ParseResult &pr, const GenResult &gr, const Compil
             // 这里把 handle (shared_ptr<TCCHandle>) 一并交给 VmFunction 持有，VmFunction 又
             // 被存放到 State 的 Vm 中（见 src/jit/vm_function.h 的 handle_ 成员）。
             // 因此只要 VmFunction 还活着，func_ptr 就保证可用；State 析构才会一并释放。
-            const std::string vm_name = name.starts_with("__fl_func_") ? std::format("{}#{}", name, anon_seq) : name;
+            std::string vm_name = name.starts_with("__fl_func_") ? std::format("{}#{}", name, anon_seq) : name;
+            if (gr.chunk_local_vm_names.contains(name)) {
+                vm_name = std::string(kChunkLocalFunctionPrefix) + name;
+            }
             s_->GetVM().RegisterFunction(VmFunction(vm_name, info.params_count, JIT_TCC, func_ptr, handle, info.is_vararg));
             LOG_DEBUG(s_, "engine", "Registered function {} with {} params (vararg: {}) at address {}", vm_name, info.params_count, info.is_vararg, func_ptr);
         }

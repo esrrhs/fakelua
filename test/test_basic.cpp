@@ -1678,3 +1678,82 @@ TEST(basic, next_invalid_key_errors_and_large_table_iteration) {
         EXPECT_EQ(result, 0);
     }
 }
+
+TEST(basic, duplicate_underscore_placeholders_in_locals_params_and_for) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    ASSERT_NO_THROW(CompileFile(state.GetState(), "./basic/test_duplicate_underscore_placeholders.lua", {.debug_mode = false}));
+    for (auto backend: AllJitTypes()) {
+        SCOPED_TRACE(JitTypeName(backend));
+        int64_t result = -1;
+        Call(state.GetState(), backend, "test_duplicate_underscore_placeholders", result);
+        // x=3, last _=7, two loop iterations, discarded params return 3, last _ param is 9
+        EXPECT_EQ(result, 3 + 7 + 2 + 3 + 9);
+    }
+}
+
+TEST(basic, file_level_duplicate_underscore_keeps_last_binding) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    ASSERT_NO_THROW(CompileFile(state.GetState(), "./basic/test_file_level_duplicate_underscore.lua", {.debug_mode = false}));
+    for (auto backend: AllJitTypes()) {
+        SCOPED_TRACE(JitTypeName(backend));
+        int64_t result = -1;
+        Call(state.GetState(), backend, "test_file_level_duplicate_underscore", result);
+        EXPECT_EQ(result, 9 + 10);
+        result = -1;
+        Call(state.GetState(), backend, "test_local_underscore_shadows_file_underscore", result);
+        EXPECT_EQ(result, 20);
+        result = -1;
+        Call(state.GetState(), backend, "test_param_underscore_shadows_file_underscore", result, static_cast<int64_t>(33));
+        EXPECT_EQ(result, 33);
+    }
+}
+
+TEST(basic, top_level_local_functions_with_same_name_stay_private_to_their_file) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    State *s = state.GetState();
+    ASSERT_NO_THROW(CompileFile(s, "./basic/test_top_level_local_function_file_a.lua", {.debug_mode = false}));
+    ASSERT_NO_THROW(CompileFile(s, "./basic/test_top_level_local_function_file_b.lua", {.debug_mode = false}));
+    for (auto backend: AllJitTypes()) {
+        SCOPED_TRACE(JitTypeName(backend));
+        int64_t result = -1;
+        Call(s, backend, "top_level_local_function_a_calls_own_helper", result);
+        EXPECT_EQ(result, 11);
+        result = -1;
+        Call(s, backend, "top_level_local_function_b_calls_own_helper", result);
+        EXPECT_EQ(result, 22);
+        // 宿主仍可按原名调用文件级 local function，取最后一次注册。
+        result = -1;
+        Call(s, backend, "helper", result);
+        EXPECT_EQ(result, 22);
+    }
+}
+
+TEST(basic, other_file_cannot_call_top_level_local_function_by_name) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    State *s = state.GetState();
+    ASSERT_NO_THROW(CompileFile(s, "./basic/test_top_level_local_function_file_a.lua", {.debug_mode = false}));
+    ASSERT_NO_THROW(CompileFile(s, "./basic/test_top_level_local_function_other_file_cannot_call.lua", {.debug_mode = false}));
+    for (auto backend: AllJitTypes()) {
+        SCOPED_TRACE(JitTypeName(backend));
+        int64_t result = -1;
+        Call(s, backend, "top_level_local_function_other_file_cannot_call", result);
+        EXPECT_EQ(result, 1);
+    }
+}
+
+TEST(basic, top_level_local_function_recursion_mutual_calls_and_value_use) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    State *s = state.GetState();
+    ASSERT_NO_THROW(CompileFile(s, "./basic/test_top_level_local_function_same_file_recursion_and_value.lua", {.debug_mode = false}));
+    for (auto backend: AllJitTypes()) {
+        SCOPED_TRACE(JitTypeName(backend));
+        int64_t result = -1;
+        Call(s, backend, "top_level_local_function_same_file_recursion_and_value", result);
+        EXPECT_EQ(result, 250);
+    }
+}

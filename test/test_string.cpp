@@ -1349,3 +1349,29 @@ TEST(test_string, position_capture_back_reference_matches_only_at_recorded_posit
     Call(s, JIT_INTERP, "PatternPositionCapture.run_position_capture", r);
     EXPECT_EQ(r, 1);
 }
+
+TEST(test_string, string_compare_lexicographic_unsigned_bytes) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    CompileConfig config;
+    CompileFile(s, "./string/test_string_compare_lexicographic_unsigned_bytes.lua", config);
+    for (auto jit_type: AllJitTypes()) {
+        int64_t res = 0;
+        Call(s, jit_type, "test_string_compare_lexicographic_unsigned_bytes", res);
+        EXPECT_EQ(res, 100) << JitTypeName(jit_type);
+    }
+    FakeluaDeleteState(s);
+}
+
+TEST(test_string, string_compare_rejects_non_string_arguments) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    CompileConfig config;
+    CompileFile(s, "./string/test_string_compare_rejects_non_string_arguments.lua", config);
+    for (auto jit_type: AllJitTypes()) {
+        int64_t res = 0;
+        Call(s, jit_type, "test_string_compare_rejects_non_string_arguments", res);
+        EXPECT_EQ(res, 100) << JitTypeName(jit_type);
+    }
+    FakeluaDeleteState(s);
+}

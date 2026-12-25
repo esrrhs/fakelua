@@ -2,6 +2,18 @@
 
 package "codegen"
 
+-- 本文件自己的十六进制数字解析。文件级 local function 不再跨文件按名可见。
+local function hex_val(b)
+    if b >= 48 and b <= 57 then
+        return b - 48
+    elseif b >= 97 and b <= 102 then
+        return b - 87
+    elseif b >= 65 and b <= 70 then
+        return b - 55
+    end
+    return -1
+end
+
 -- ── 代码生成 ──
 -- 输出完整 C 翻译单元：运行时头（原文）+ 全局/声明/实现/绑定/清单。
 -- 通用 CVar 路径 + 数学参数特化克隆 + 表结构特化类型。
@@ -579,6 +591,7 @@ end
             len = true, sub = true, rep = true, reverse = true, lower = true, upper = true, byte = true,
             char = true, format = true, dump = true, find = true, match = true, gmatch = true, gsub = true,
             pack = true, unpack = true, packsize = true,
+            compare = true, lt = true, le = true, gt = true, ge = true,
         }
 
         gen_call = function(node)
@@ -2180,8 +2193,9 @@ clock_t clock(void);
             add_entry(f.lua_bare, f)
             add_entry(f.lua_qualified, f)
         elseif chunk_localfunc_names[f] ~= nil then
-            add_entry(chunk_localfunc_names[f], f)
-            add_entry(package_name .. "." .. chunk_localfunc_names[f], f)
+            -- 文件级 local function 只在本 chunk 内按名可见；宿主 Call 会回退查找此前缀。
+            add_entry("#chunklocal:" .. chunk_localfunc_names[f], f)
+            add_entry("#chunklocal:" .. package_name .. "." .. chunk_localfunc_names[f], f)
         else
             add_entry(f.cname, f)
         end

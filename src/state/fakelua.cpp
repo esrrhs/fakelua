@@ -1,5 +1,6 @@
 #include "fakelua.h"
 #include "compile/c_runtime_header.h"
+#include "compile/compile_common.h"
 #include "interp/func_proto.h"
 #include "interp/interpreter.h"
 #include "jit/jit_error_boundary.h"
@@ -429,7 +430,12 @@ CVar NativeToFakeluaNativeObject(State *state, const NativeObject *obj) {
 }
 
 void *GetFuncAddr(State *state, JITType type, const std::string_view &name, int &arg_count, bool &is_vararg) {
-    const auto ret = state->GetVM().GetFunction({name.data(), name.size()});
+    auto ret = state->GetVM().GetFunction({name.data(), name.size()});
+    if (UNLIKELY(ret.Empty())) {
+        // 文件级 local function 以私有前缀注册，宿主仍可按原 Lua 名调用。
+        const std::string hidden = std::string(kChunkLocalFunctionPrefix) + std::string(name);
+        ret = state->GetVM().GetFunction(hidden);
+    }
     if (UNLIKELY(ret.Empty())) {
         return nullptr;
     }

@@ -283,6 +283,12 @@ private:
 
     // 获取原生强类型变量在作用域中的推断类型
     [[nodiscard]] InferredType GetNativeVarType(const std::string &name, const SyntaxTreeInterface *var_node) const {
+        if (repeated_file_underscore_ && name == "_") {
+            const auto dit = var_to_def_map_.find(var_node);
+            if (dit == var_to_def_map_.end() || dit->second == nullptr || dit->second->defining_func == nullptr) {
+                return T_DYNAMIC;
+            }
+        }
         if (const auto it = var_to_def_map_.find(var_node); it != var_to_def_map_.end()) {
             const VarDef *def = it->second;
             if (def->is_captured) {
@@ -354,6 +360,7 @@ private:
     int tmp_var_counter_ = 0;// 临时变量生成计数器
 
     std::unordered_map<std::string, JitFunctionInfo> local_func_names_;// 本地函数（非全局）的名称映射及作用域标识
+    std::unordered_set<std::string> chunk_local_vm_names_;
 
     [[nodiscard]] const AnalysisResult &ar() const {
         return ar_->get();
@@ -435,6 +442,8 @@ private:
     // 文件级 C 标识符（全局 static 变量 / 函数符号）去重
     std::unordered_map<std::string, std::string> file_c_ident_map_;
     std::unordered_set<std::string> file_c_ident_used_;
+    // 文件级 `_` 出现多次时共用一个可写 CVar，避免重复声明，并让后一次绑定覆盖前一次。
+    bool repeated_file_underscore_ = false;
 
     std::string CIdent(const std::string &lua_name);
     std::string FileCIdent(const std::string &lua_name);
@@ -442,6 +451,8 @@ private:
     std::string DefSlotCIdent(const SyntaxTreeInterface *stmt_ptr, size_t slot, const std::string &fallback_name);
     std::string VarCIdent(const SyntaxTreeVar *var_ptr);
     std::vector<std::string> CIdents(const std::vector<std::string> &names);
+    // 形参按槽位取 C 标识符：同一参数表里重复的 `_` 各自有独立绑定，不能按名字合并。
+    std::vector<std::string> ParamSlotCIdents(const FuncInfo *func, const std::vector<std::string> &names);
     void UniquifyFuncCNames();
     [[nodiscard]] bool IsFuncLocalName(const std::string &lua_name) const;
     // Lua 函数名 → 去重后的 C 符号（特化调用必须用这个，不能用 AST 名）。

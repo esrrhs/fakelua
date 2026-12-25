@@ -1800,6 +1800,11 @@ int InterpCodegen::CompileFunctioncall(const SyntaxTreeInterfacePtr &functioncal
     }
 
     // 形参、局部变量、嵌套 local function 即使与文件级函数同名，也必须调用这个绑定。
+    // 前向引用后面才声明的文件级 local function 时，名字尚未绑到定义，
+    // 但仍应走本单元 local_funcs，不能退化成跨文件的全局按名查找。
+    if (!is_local_callee && !func_name.empty() && unit_ != nullptr && unit_->local_funcs.contains(func_name)) {
+        file_level_func = true;
+    }
     if (!func_name.empty() && (!is_local_callee || file_level_func)) {
         return place_callname(func_name, arg_regs, file_level_func, local_def_node);
     }
@@ -2072,6 +2077,11 @@ void InterpCodegen::Walk(const ParseResult &pr, const AnalysisResult &ar) {
                 const auto &name = nl->Names()[i];
                 file_level_names_.insert(name);
                 if (!check_only_) {
+                    const bool placeholder = i < exps.size() && exps[i] && exps[i]->IsMovedInitPlaceholder();
+                    // 重复的文件级 `_` 若先被占位 nil 覆盖，随后 init 里读取上一个 `_` 会变成非数值。
+                    if (placeholder && name == "_" && unit_->globals.contains(name)) {
+                        continue;
+                    }
                     unit_->globals[name] = (i < exps.size()) ? LiteralFromExp(exps[i]) : interp_rt::Nil();
                 }
             }
@@ -2098,10 +2108,13 @@ void InterpCodegen::RegisterAndInit() {
         const std::string &c_name = func->unique_c_name;
         const std::string &lua_name = (!func->name.empty()) ? func->name : c_name;
         void *addr = TagInterpProto(func->proto);
-        s_->GetVM().RegisterFunction(VmFunction(lua_name, func->proto->param_count, JIT_INTERP, addr, handle, func->is_vararg));
+        const bool chunk_local_fn = func->node != nullptr && func->node->Type() == SyntaxTreeType::LocalFunction && !func->name.empty();
+        const std::string reg_name = chunk_local_fn ? std::string(kChunkLocalFunctionPrefix) + lua_name : lua_name;
+        s_->GetVM().RegisterFunction(VmFunction(reg_name, func->proto->param_count, JIT_INTERP, addr, handle, func->is_vararg));
         if (!cur_package_name_.empty() && c_name != kInitFunctionName && !func->name.empty()) {
             const std::string pkg = cur_package_name_ + "." + func->name;
-            s_->GetVM().RegisterFunction(VmFunction(pkg, func->proto->param_count, JIT_INTERP, addr, handle, func->is_vararg));
+            const std::string reg_pkg = chunk_local_fn ? std::string(kChunkLocalFunctionPrefix) + pkg : pkg;
+            s_->GetVM().RegisterFunction(VmFunction(reg_pkg, func->proto->param_count, JIT_INTERP, addr, handle, func->is_vararg));
         }
         if (c_name == kInitFunctionName) {
             unit_->init_proto = func->proto;

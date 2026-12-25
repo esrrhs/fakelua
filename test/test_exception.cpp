@@ -2392,3 +2392,26 @@ TEST(test_exception, repeat_continue_over_local_read_by_until_field_or_nested_fu
     ExpectCompileFails(ReadLuaSource("./exception/test_repeat_continue_over_local_read_by_until_field.lua"), "continue");
     ExpectCompileFails(ReadLuaSource("./exception/test_repeat_continue_over_local_read_by_nested_function.lua"), "continue");
 }
+
+TEST(exception, unknown_function_call_throws_not_found) {
+    FakeluaStateGuard state;
+    SetDebugLogLevel(state.GetState(), LogLevel::Off);
+    ASSERT_NO_THROW(CompileFile(state.GetState(), "./exception/test_unknown_function_call_throws.lua", {.debug_mode = false}));
+    for (auto backend: AllJitTypes()) {
+        SCOPED_TRACE(JitTypeName(backend));
+        try {
+            int64_t result = 0;
+            Call(state.GetState(), backend, "test_unknown_function_call_throws", result);
+            FAIL() << "unknown function call returned instead of throwing";
+        } catch (const std::exception &e) {
+            EXPECT_NE(std::string(e.what()).find("not found"), std::string::npos) << e.what();
+        }
+        try {
+            int64_t result = 0;
+            Call(state.GetState(), backend, "test_unknown_library_function_call_throws", result);
+            FAIL() << "unknown library function call returned instead of throwing";
+        } catch (const std::exception &e) {
+            EXPECT_NE(std::string(e.what()).find("not found"), std::string::npos) << e.what();
+        }
+    }
+}

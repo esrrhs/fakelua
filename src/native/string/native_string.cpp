@@ -2311,6 +2311,54 @@ void RegisterStringLibraryApi(State *s) {
         inter::SetMultiCVarElement(multi, count, inter::NativeToFakeluaInt(state, static_cast<int64_t>(pos + 1)));
         return multi;
     });
+
+    // 按无符号字节做字典序比较，长度参与比较，因此嵌入的 \0 也参与。
+    // 与 Lua 的字符串关系运算字节序一致，但不改变 < <= > >= 运算符。
+    auto lex_compare = [](std::string_view a, std::string_view b) -> int {
+        const size_t n = std::min(a.size(), b.size());
+        const int c = n == 0 ? 0 : std::memcmp(a.data(), b.data(), n);
+        if (c < 0) return -1;
+        if (c > 0) return 1;
+        if (a.size() < b.size()) return -1;
+        if (a.size() > b.size()) return 1;
+        return 0;
+    };
+
+    auto read_two_strings = [](State *state, CVar *args, int n, const char *fname, std::string &t0, std::string &t1) {
+        if (n < 1) ThrowBadArgument(1, fname, "string expected");
+        if (n < 2) ThrowBadArgument(2, fname, "string expected");
+        CVar a0 = inter::GetNativeArg(state, args, n, 0);
+        CVar a1 = inter::GetNativeArg(state, args, n, 1);
+        CheckStringArg(a0, 1, fname);
+        CheckStringArg(a1, 2, fname);
+        return std::pair<std::string_view, std::string_view>{GetStringArgView(a0, t0), GetStringArgView(a1, t1)};
+    };
+
+    RegisterNativeFunction(s, "string.compare", 2, false, [lex_compare, read_two_strings](State *state, CVar *args, int n) -> CVar {
+        std::string t0, t1;
+        auto [a, b] = read_two_strings(state, args, n, "string.compare", t0, t1);
+        return inter::NativeToFakeluaInt(state, lex_compare(a, b));
+    });
+    RegisterNativeFunction(s, "string.lt", 2, false, [lex_compare, read_two_strings](State *state, CVar *args, int n) -> CVar {
+        std::string t0, t1;
+        auto [a, b] = read_two_strings(state, args, n, "string.lt", t0, t1);
+        return inter::NativeToFakeluaBool(state, lex_compare(a, b) < 0);
+    });
+    RegisterNativeFunction(s, "string.le", 2, false, [lex_compare, read_two_strings](State *state, CVar *args, int n) -> CVar {
+        std::string t0, t1;
+        auto [a, b] = read_two_strings(state, args, n, "string.le", t0, t1);
+        return inter::NativeToFakeluaBool(state, lex_compare(a, b) <= 0);
+    });
+    RegisterNativeFunction(s, "string.gt", 2, false, [lex_compare, read_two_strings](State *state, CVar *args, int n) -> CVar {
+        std::string t0, t1;
+        auto [a, b] = read_two_strings(state, args, n, "string.gt", t0, t1);
+        return inter::NativeToFakeluaBool(state, lex_compare(a, b) > 0);
+    });
+    RegisterNativeFunction(s, "string.ge", 2, false, [lex_compare, read_two_strings](State *state, CVar *args, int n) -> CVar {
+        std::string t0, t1;
+        auto [a, b] = read_two_strings(state, args, n, "string.ge", t0, t1);
+        return inter::NativeToFakeluaBool(state, lex_compare(a, b) >= 0);
+    });
 }
 
 // load() 生成函数名用的发号器，每 State 一份
