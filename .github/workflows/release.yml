@@ -97,7 +97,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libssl-dev ninja-build pkg-config
+          sudo apt-get install -y --no-install-recommends libssl-dev ninja-build pkg-config llvm-18-dev libclang-18-dev libclang-cpp18-dev
 
       - name: Build shared library
         timeout-minutes: 60
@@ -162,7 +162,7 @@ jobs:
       - name: Setup dependencies
         run: |
           brew update || true
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install openssl@3 ninja
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install openssl@3 ninja llvm@19
 
       - name: Build shared library
         timeout-minutes: 60
@@ -252,6 +252,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DFAKELUA_TINYCC_GIT_URL=https://github.com/TinyCC/tinycc.git \
+            -DFAKELUA_ENABLE_LLVM=OFF \
             -DFAKELUA_BUILD_TESTS=OFF \
             -DFAKELUA_BUILD_BENCHMARKS=OFF
 

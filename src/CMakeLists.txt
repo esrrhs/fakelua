@@ -968,8 +968,26 @@ else ()
 endif ()
 
 if (FAKELUA_ENABLE_LLVM)
-    find_package(LLVM REQUIRED CONFIG HINTS /usr/lib/llvm-19/lib/cmake/llvm /usr/lib/llvm-18/lib/cmake/llvm)
-    find_package(Clang REQUIRED CONFIG HINTS /usr/lib/llvm-19/lib/cmake/clang /usr/lib/llvm-18/lib/cmake/clang)
+    # Distro packages live under /usr/lib/llvm-<ver>. Homebrew LLVM is keg-only,
+    # so its CMake configs are not on the default prefix unless hinted here.
+    set(_fl_llvm_hints
+            /usr/lib/llvm-19/lib/cmake/llvm
+            /usr/lib/llvm-18/lib/cmake/llvm
+            /usr/lib/llvm-20/lib/cmake/llvm
+            /opt/homebrew/opt/llvm@19/lib/cmake/llvm
+            /usr/local/opt/llvm@19/lib/cmake/llvm
+            /opt/homebrew/opt/llvm/lib/cmake/llvm
+            /usr/local/opt/llvm/lib/cmake/llvm)
+    set(_fl_clang_hints
+            /usr/lib/llvm-19/lib/cmake/clang
+            /usr/lib/llvm-18/lib/cmake/clang
+            /usr/lib/llvm-20/lib/cmake/clang
+            /opt/homebrew/opt/llvm@19/lib/cmake/clang
+            /usr/local/opt/llvm@19/lib/cmake/clang
+            /opt/homebrew/opt/llvm/lib/cmake/clang
+            /usr/local/opt/llvm/lib/cmake/clang)
+    find_package(LLVM REQUIRED CONFIG HINTS ${_fl_llvm_hints})
+    find_package(Clang REQUIRED CONFIG HINTS ${_fl_clang_hints})
     message(STATUS "FAKELUA_ENABLE_LLVM=ON: LLVM ${LLVM_PACKAGE_VERSION} (${LLVM_DIR}), Clang (${Clang_DIR})")
     target_compile_definitions(fakelua PUBLIC FAKELUA_ENABLE_LLVM=1)
     target_include_directories(fakelua PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})

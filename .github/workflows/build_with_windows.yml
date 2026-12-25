@@ -167,7 +167,11 @@ jobs:
           export CPM_SOURCE_CACHE="${WORKSPACE_DIR}/.cache/CPM"
           ccache --max-size=2G
           rm -rf build
-          cmake -S . -B build -G Ninja -DFAKELUA_TINYCC_GIT_URL=https://github.com/TinyCC/tinycc.git
+          # MSYS2 UCRT64 currently ships LLVM/Clang 23, which is not the
+          # tested JIT_LLVM toolchain, and the runner does not provide the
+          # Clang C++ development package used on Linux. Keep Windows on the
+          # explicit opt-out until that toolchain is validated.
+          cmake -S . -B build -G Ninja -DFAKELUA_TINYCC_GIT_URL=https://github.com/TinyCC/tinycc.git -DFAKELUA_ENABLE_LLVM=OFF
 
       - name: Build
         timeout-minutes: 60

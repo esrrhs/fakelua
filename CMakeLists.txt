@@ -84,7 +84,7 @@ endif ()
 option(FAKELUA_BUILD_TESTS "Build unit tests" ON)
 option(FAKELUA_BUILD_BENCHMARKS "Build benchmarks" ON)
 option(FAKELUA_BUILD_SHARED "Build libfakelua as a shared library (OFF = static .a)" ON)
-option(FAKELUA_ENABLE_LLVM "Enable optional in-process LLVM/Clang C JIT backend" OFF)
+option(FAKELUA_ENABLE_LLVM "Enable in-process LLVM/Clang C JIT backend (default ON; Emscripten forces OFF)" ON)
 
 # ── Emscripten / WebAssembly build ──────────────────────────────────────
 # The browser target runs the bytecode interpreter (JIT_INTERP) only. The

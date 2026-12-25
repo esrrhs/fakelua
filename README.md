@@ -48,7 +48,7 @@ FakeLua is not a blind clone of standard Lua's overly permissive dynamic feature
 
 ## Core Features
 
-- **Five execution backends**: `JIT_TCC`, `JIT_GCC`, `JIT_INTERP`, the browser `JIT_WASM`, and the optional in-process `JIT_LLVM` (`-DFAKELUA_ENABLE_LLVM=ON`), selected per `Call` (see [Execution Backends](#execution-backends--runtime--distribution-forms)).
+- **Five execution backends**: `JIT_TCC`, `JIT_GCC`, `JIT_INTERP`, the browser `JIT_WASM`, and the in-process `JIT_LLVM` (enabled by default; disable with `-DFAKELUA_ENABLE_LLVM=OFF`), selected per `Call` (see [Execution Backends](#execution-backends--runtime--distribution-forms)).
 - **Several runtime and distribution forms**: an embeddable C++ library, the `flua` command-line host, standalone AOT executables, the self-hosted single-executable compiler, and the browser runner `fakelua_web.html` / `fakelua_web.js` / `fakelua_web.wasm`.
 - **Type-driven specialization**: numeric parameter specialization and table struct specialization generate native C code on hot paths (see [Compilation Pipeline, Type Specialization & Compilation Cache](#compilation-pipeline-type-specialization--compilation-cache)).
 - **GCC JIT filesystem cache**: compiled GCC shared libraries are cached on disk and reused across compilations.
@@ -69,7 +69,7 @@ The same `Call` API can target any registered backend (`enum JITType` in `includ
 | `JIT_GCC` | 1 | Invokes the system GCC (`-O3`; clang by default on macOS) to build a shared library, loaded and executed | Production: highest-quality native code |
 | `JIT_INTERP` | 2 | Compiles to FakeLua bytecode and runs it on the built-in interpreter (`src/interp/`) | No host C compiler needed: portability, tooling, browser |
 | `JIT_WASM` | 3 | Browser only: the generated C is compiled to a guest WebAssembly image by the page-side `clang.wasm` toolchain and attached to the runtime | Running scripts in the browser with JIT-compiled code |
-| `JIT_LLVM` | 4 | Optional (`-DFAKELUA_ENABLE_LLVM=ON`): compiles generated C in-process via Clang + LLVM ORC `LLJIT` with no external process, temp files, or `dlopen` | In-process high-optimization native JIT |
+| `JIT_LLVM` | 4 | Enabled by default (`-DFAKELUA_ENABLE_LLVM=OFF` to disable): compiles generated C in-process via Clang + LLVM ORC `LLJIT` with no external process, temp files, or `dlopen` | In-process high-optimization native JIT |
 
 ```cpp
 int ret = 0;
@@ -351,6 +351,7 @@ Leave the size, the field order, and that assert in place. A kernel value is a d
 - **C++23** compiler (GCC 11+ / Clang 16+ / MSVC 2022+)
 - CMake 3.5+
 - make or ninja
+- LLVM/Clang development libraries (default `FAKELUA_ENABLE_LLVM=ON`): Linux `llvm-18-dev libclang-18-dev libclang-cpp18-dev` (or LLVM 19 equivalents); macOS `brew install llvm@19`. Pass `-DFAKELUA_ENABLE_LLVM=OFF` to build without them. Emscripten/WASM builds force this option off.
 
 #### Linux / macOS
 

@@ -69,6 +69,11 @@ jobs:
           cd ..
           rm -rf lua
 
+      - name: Install LLVM/Clang dev libraries
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+          sudo apt-get install -y --no-install-recommends llvm-18-dev libclang-18-dev libclang-cpp18-dev
+
       - name: Install clang
         run: |
           # ubuntu-24.04 runner 通常预装 clang；仅在缺失时才走 apt，避免 apt 镜像间歇性卡死
