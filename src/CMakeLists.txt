@@ -1065,6 +1065,24 @@ if (FAKELUA_ENABLE_LLVM)
         endif ()
     endif ()
     set(TARGET_LIB ${TARGET_LIB} ${_fl_clang_roots} ${_fl_llvm_libs})
+    # LLVMSupport 的接口依赖写的是 ZLIB::ZLIB。启用 mysql 时本仓库把 ZLIB_LIBRARY 设成
+    # zlibstatic，LLVM 的 find_package(ZLIB) 便让 ZLIB::ZLIB 指向 zlibstatic 产出的 libz.a，
+    # 但链接 fakelua 时并不会先构建 zlibstatic（Makefile 下报 No rule to make target）。
+    # 直接把 LLVMSupport 的 ZLIB::ZLIB 换成 zlibstatic 目标，既保证构建顺序也链接同一份 PIC zlib。
+    if (TARGET LLVMSupport AND TARGET zlibstatic)
+        get_target_property(_fl_sup_ilink LLVMSupport INTERFACE_LINK_LIBRARIES)
+        if (_fl_sup_ilink)
+            set(_fl_sup_new "")
+            foreach (_fl_se IN LISTS _fl_sup_ilink)
+                if (_fl_se STREQUAL "ZLIB::ZLIB")
+                    list(APPEND _fl_sup_new zlibstatic)
+                else ()
+                    list(APPEND _fl_sup_new "${_fl_se}")
+                endif ()
+            endforeach ()
+            set_target_properties(LLVMSupport PROPERTIES INTERFACE_LINK_LIBRARIES "${_fl_sup_new}")
+        endif ()
+    endif ()
 endif ()
 
 if (FAKELUA_BUILD_SHARED)
