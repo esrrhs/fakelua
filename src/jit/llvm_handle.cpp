@@ -198,3 +198,13 @@ void *LlvmHandle::LookupSymbol(const std::string &name) const {
 }
 
 }// namespace fakelua
+
+#ifdef FAKELUA_LLVM_POLLY_STUB
+#include <llvm/Passes/PassPlugin.h>
+// Debian/Ubuntu libclangCodeGen.a references getPollyPluginInfo() via LLVM's
+// Extension.def even when optional libpolly-*-dev is not installed. JIT_LLVM
+// never enables Polly passes, so a no-op registration satisfies static linking.
+::llvm::PassPluginLibraryInfo getPollyPluginInfo() {
+    return {LLVM_PLUGIN_API_VERSION, "Polly", "0.0", [](llvm::PassBuilder &) {}};
+}
+#endif
