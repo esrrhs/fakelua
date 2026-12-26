@@ -228,7 +228,11 @@ bool SelfhostCompilerClient::RecvExactLocked(std::string &out, size_t len) {
 }
 
 SelfhostCompilerClient::CompileOutput SelfhostCompilerClient::Compile(const std::string &compiler_path, const std::string &source_name, const std::string &source, const std::string &symbols_text, const CompileConfig &cfg) {
-    const bool need_full_c = !cfg.disable_jit[JIT_TCC] || !cfg.disable_jit[JIT_GCC] || cfg.aot_mode;
+    const bool need_full_c = !cfg.disable_jit[JIT_TCC] || !cfg.disable_jit[JIT_GCC] || cfg.aot_mode
+#if defined(FAKELUA_ENABLE_LLVM)
+                             || !cfg.disable_jit[JIT_LLVM]
+#endif
+            ;
     const bool need_rec_c = !need_full_c && cfg.record_c_code;
     const bool need_bc = !cfg.disable_jit[JIT_INTERP];
 

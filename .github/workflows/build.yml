@@ -18,9 +18,10 @@ jobs:
         build_type: [debug, release, asan, cov, static]
 
     runs-on: ubuntu-24.04
-    # Cold ASAN builds plus the full instrumented suite can exceed one hour.
+    # Cold ASAN builds plus the full instrumented suite, with the LLVM backend
+    # enabled by default, can exceed two hours on a slow runner.
     # Keep other variants unchanged and retain separate bounded build/test steps.
-    timeout-minutes: ${{ matrix.build_type == 'asan' && 120 || 60 }}
+    timeout-minutes: ${{ matrix.build_type == 'asan' && 180 || 90 }}
 
     services:
       mysql:
@@ -94,6 +95,11 @@ jobs:
           make -j$(nproc)
           sudo make install
           cd ..
+
+      - name: Install LLVM/Clang dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-18-dev libclang-18-dev libclang-cpp18-dev
 
       - name: Install pinned coverage reporter
         if: matrix.build_type == 'cov'
@@ -169,6 +175,7 @@ jobs:
               CMAKE_FLAGS="-DUSE_COV=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
               ;;
             static)
+              # Static libfakelua still links the shared distro libLLVM/libclang-cpp.
               CMAKE_FLAGS="-DCMAKE_BUILD_TYPE=Release -DFAKELUA_BUILD_SHARED=OFF"
               ;;
           esac
@@ -178,7 +185,9 @@ jobs:
           ccache -s
 
       - name: Test (${{ matrix.build_type }})
-        timeout-minutes: 60
+        # LLVM-enabled ASAN runs the full suite well past one hour; the job
+        # budget above leaves room for the build plus this longer test step.
+        timeout-minutes: ${{ matrix.build_type == 'asan' && 150 || 60 }}
         working-directory: build
         run: |
           set -x
@@ -194,6 +203,9 @@ jobs:
           # flua.set_exit semantics, exit code. Entry points are fixed to
           # package "main", so no flags are needed.
           ./bin/flua "$GITHUB_WORKSPACE/cmd/test.lua"
+          if [ "${{ matrix.build_type }}" = release ]; then
+            ./bin/flua --jit_type=4 "$GITHUB_WORKSPACE/cmd/test.lua"
+          fi
 
       # 限定 release：matrix 有 debug/asan/cov，不限定的话一次 push 要跑四遍。
       - name: Run benchmarks

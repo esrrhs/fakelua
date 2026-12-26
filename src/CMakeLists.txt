@@ -130,7 +130,12 @@ if (EMSCRIPTEN)
     # machine code, none of which exists in the wasm sandbox. The bytecode
     # interpreter (src/interp) and jit/vm.cpp stay in the list.
     list(FILTER FAKELUA_SRC_LIST EXCLUDE REGEX
-        "(^|/)(tcc_jit|tcc_handle|tcc_va_arg|gcc_jit|gcc_handle|gcc_cache)\\.cpp$")
+        "(^|/)(tcc_jit|tcc_handle|tcc_va_arg|gcc_jit|gcc_handle|gcc_cache|llvm_jit|llvm_handle)\\.cpp$")
+endif ()
+
+if (NOT FAKELUA_ENABLE_LLVM)
+    list(FILTER FAKELUA_SRC_LIST EXCLUDE REGEX
+        "(^|/)(llvm_jit|llvm_handle)\\.cpp$")
 endif ()
 
 ProcessorCount(FAKELUA_TINYCC_BUILD_JOBS)
@@ -960,6 +965,38 @@ else ()
     if (WIN32)
         set(TARGET_LIB ${TARGET_LIB} crypt32 bcrypt ws2_32)
     endif()
+endif ()
+
+if (FAKELUA_ENABLE_LLVM)
+    # Distro packages live under /usr/lib/llvm-<ver>. Homebrew LLVM is keg-only,
+    # so its CMake configs are not on the default prefix unless hinted here.
+    set(_fl_llvm_hints
+            /usr/lib/llvm-19/lib/cmake/llvm
+            /usr/lib/llvm-18/lib/cmake/llvm
+            /usr/lib/llvm-20/lib/cmake/llvm
+            /opt/homebrew/opt/llvm@19/lib/cmake/llvm
+            /usr/local/opt/llvm@19/lib/cmake/llvm
+            /opt/homebrew/opt/llvm/lib/cmake/llvm
+            /usr/local/opt/llvm/lib/cmake/llvm)
+    set(_fl_clang_hints
+            /usr/lib/llvm-19/lib/cmake/clang
+            /usr/lib/llvm-18/lib/cmake/clang
+            /usr/lib/llvm-20/lib/cmake/clang
+            /opt/homebrew/opt/llvm@19/lib/cmake/clang
+            /usr/local/opt/llvm@19/lib/cmake/clang
+            /opt/homebrew/opt/llvm/lib/cmake/clang
+            /usr/local/opt/llvm/lib/cmake/clang)
+    find_package(LLVM REQUIRED CONFIG HINTS ${_fl_llvm_hints})
+    find_package(Clang REQUIRED CONFIG HINTS ${_fl_clang_hints})
+    message(STATUS "FAKELUA_ENABLE_LLVM=ON: LLVM ${LLVM_PACKAGE_VERSION} (${LLVM_DIR}), Clang (${Clang_DIR})")
+    target_compile_definitions(fakelua PUBLIC FAKELUA_ENABLE_LLVM=1)
+    target_include_directories(fakelua PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
+    if (TARGET LLVM AND TARGET clang-cpp)
+        set(TARGET_LIB ${TARGET_LIB} clang-cpp LLVM)
+    else ()
+        llvm_map_components_to_libnames(_fl_llvm_libs core orcjit native)
+        set(TARGET_LIB ${TARGET_LIB} clangFrontend clangCodeGen clangDriver clangBasic ${_fl_llvm_libs})
+    endif ()
 endif ()
 
 if (FAKELUA_BUILD_SHARED)

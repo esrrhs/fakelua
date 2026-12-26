@@ -4354,7 +4354,7 @@ TEST(jitter, multi_module_active_loc_across_pcall_and_errors) {
             const std::string what = e.what();
             EXPECT_NE(what.find("caller_boom"), std::string::npos) << what;
             // GCC 不写语句行，报 mod_caller_recovered 的定义行。TCC 和解释器是 error() 那一行。
-            const char *line = backend == JIT_GCC ? ":2" : ":8";
+            const char *line = (backend == JIT_GCC || backend == JIT_LLVM) ? ":2" : ":8";
             EXPECT_NE(what.find(line), std::string::npos) << what;
         }
     }
@@ -4626,3 +4626,28 @@ TEST(jitter, gcc_cache_empty_directory_uses_default_temp_root) {
 #endif
     EXPECT_TRUE(std::filesystem::is_directory(root));
 }
+
+#if defined(FAKELUA_ENABLE_LLVM)
+TEST(jitter, llvm_jit_runs_debug_and_release_modes) {
+    for (bool debug: {true, false}) {
+        SCOPED_TRACE(debug);
+        StateConfig scfg;
+        scfg.log_level = LogLevel::Off;
+        FakeluaStateGuard guard(scfg);
+        State *s = guard.GetState();
+        ASSERT_NE(s, nullptr);
+
+        CompileConfig cfg;
+        cfg.debug_mode = debug;
+        for (int i = 0; i < JIT_MAX; ++i) {
+            cfg.disable_jit[i] = (i != static_cast<int>(JIT_LLVM));
+        }
+        CompileFile(s, "./basic/test_llvm_jit_release_and_debug.lua", cfg);
+
+        int64_t ret = 0;
+        Call(s, JIT_LLVM, "LlvmJitModes.run_all", ret, int64_t{10});
+        // fib(10)=55, sum(1..100)=5050, add(5)+add(7)=15+22=37 => 5142
+        EXPECT_EQ(ret, 5142);
+    }
+}
+#endif

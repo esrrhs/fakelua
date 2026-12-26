@@ -1,4 +1,4 @@
-#ifndef __TINYC__
+#if !defined(__TINYC__) && !defined(FAKELUA_FREESTANDING)
 #include <math.h>
 #endif
 
@@ -279,21 +279,24 @@ static inline void FlSetMultiCVarElement(CVar multi, int idx, CVar val) {
     }
 }
 
-static inline CVar FlMakeMulti(State *state, uint32_t count, ...) {
+
+// Apple arm64 的 Clang 在降低 va_arg(ap, CVar) 时会崩溃，因为 CVar 是 16 字节结构体。
+// 改为把实参收进复合字面量数组，避免按值从可变参数读取 CVar。
+static inline CVar FlMakeMultiFromArray(State *state, uint32_t count, const CVar *vals) {
     VarMulti *m = (VarMulti *) FlFastAlloc(state, sizeof(VarMulti) + count * sizeof(CVar), FL_IN_CONST_INIT);
     m->count = count;
-    va_list args_list;
-    va_start(args_list, count);
     for (uint32_t i = 0; i < count; ++i) {
-        m->vars[i] = va_arg(args_list, CVar);
+        m->vars[i] = vals[i];
     }
-    va_end(args_list);
     CVar res;
     res.type_ = VAR_MULTI;
     res.flag_ = 0;
     res.data_.m = m;
     return res;
 }
+
+#define FlMakeMulti(state, count, ...) \
+    FlMakeMultiFromArray((state), (count), (const CVar[]){__VA_ARGS__})
 
 static inline CVar FlCombineMulti(State *state, uint32_t prefix_count, const CVar *prefix_vars, CVar last) {
     uint32_t last_count = 1;
@@ -436,8 +439,19 @@ extern void FlHostStringReverse(char *dst, const char *src, int len);
    同样走写 Lua 帧 + FakeluaThrowError 的路径，避免引入 FakeluaThrowSpec 等额外宿主 ABI。 */
 #if FAKELUA_JIT_TYPE == 0 || FAKELUA_JIT_TYPE == 3
 #define FL_SPEC_TRACK_FRAME 1
+#elif FAKELUA_JIT_TYPE == 4 && defined(__APPLE__)
+/* Apple arm64 上 LLVM JIT 代码不在 dyld 镜像里，dladdr 与展开信息都对不上函数入口，
+   抛错时无法从 C 栈还原 Lua 调用栈。改为像 TCC 一样在调用时写入 Lua 帧。 */
+#define FL_SPEC_TRACK_FRAME 1
 #else
 #define FL_SPEC_TRACK_FRAME 0
+#endif
+/* 语句行写入会覆盖帧上的函数定义行。GCC/LLVM 的报错行约定是定义行，
+   因此 Apple 上的 LLVM 只保留入帧时写下的定义行。 */
+#if FAKELUA_JIT_TYPE == 4 && defined(__APPLE__)
+#define FL_LUA_RECORD_STMT_LINE 0
+#else
+#define FL_LUA_RECORD_STMT_LINE FL_SPEC_TRACK_FRAME
 #endif
 #define FL_RAISE(s, msg)                                                                                                                                                                               \
     do {                                                                                                                                                                                               \
@@ -594,28 +608,27 @@ static inline void FlStoreUpvalueBox(State *state, CVar *box, CVar v) {
     *box = v;
 }
 
-// 注意：is_vararg 必须声明为 int 而非 bool。C17 7.16.1.4 规定 va_start 的最后一个
-// 具名形参若类型会受默认实参提升影响（bool/_Bool 会被提升为 int），行为未定义。
-// 调用处传入的 true/false 会隐式转换为 int。
-static inline CVar FlMakeClosure(State *state, void *func_ptr, int upvalue_count, int expected_arg_count, int is_vararg, ...) {
+// Apple arm64 的 Clang 19 降低 va_arg 时会崩溃，指针类型的 va_arg 也会。
+// 上值指针改为经复合字面量数组传入，避免在生成的 C 里使用 va_arg。
+static inline CVar FlMakeClosureFromArray(State *state, void *func_ptr, int upvalue_count, int expected_arg_count, int is_vararg, CVar *const *upvalues) {
     VarClosure *cl = (VarClosure *) FlFastAlloc(state, sizeof(VarClosure) + upvalue_count * sizeof(CVar *), FL_IN_CONST_INIT);
     cl->func_ptr = func_ptr;
     cl->upvalue_count = upvalue_count;
     cl->expected_arg_count = expected_arg_count;
     cl->is_vararg = is_vararg;
     cl->code_str = (FAKELUA_JIT_TYPE == 1) ? (const char *) 2 : NULL;
-    va_list args_list;
-    va_start(args_list, is_vararg);
     for (int i = 0; i < upvalue_count; ++i) {
-        cl->upvalues[i] = va_arg(args_list, CVar *);
+        cl->upvalues[i] = upvalues[i];
     }
-    va_end(args_list);
     CVar res;
     res.type_ = VAR_CLOSURE;
     res.flag_ = 0;
     res.data_.cl = cl;
     return res;
 }
+
+#define FlMakeClosure(state, func_ptr, upvalue_count, expected_arg_count, is_vararg, ...) \
+    FlMakeClosureFromArray((state), (func_ptr), (upvalue_count), (expected_arg_count), (is_vararg), (CVar *[]){__VA_ARGS__})
 
 static inline CVar FlMakeClosure0(State *state, void *func_ptr, int expected_arg_count, int is_vararg) {
     VarClosure *cl = (VarClosure *) FlFastAlloc(state, sizeof(VarClosure), FL_IN_CONST_INIT);
@@ -646,7 +659,7 @@ static inline CVar FlMakeClosure1(State *state, void *func_ptr, int expected_arg
     return res;
 }
 
-static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var, int arg_num, ...) {
+static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var, int arg_num, const CVar *raw_args) {
     if (UNLIKELY(cl_var.type_ != VAR_CLOSURE)) {
         FL_RAISE_HINT(state, "attempt to call a non-function value");
     }
@@ -657,12 +670,9 @@ static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var
     }
 
     CVar raw_arg_arr[kMaxFunctionInputParams];
-    va_list args_list;
-    va_start(args_list, arg_num);
     for (int i = 0; i < arg_num; ++i) {
-        raw_arg_arr[i] = va_arg(args_list, CVar);
+        raw_arg_arr[i] = raw_args[i];
     }
-    va_end(args_list);
 
     VarClosure *cl = cl_var.data_.cl;
     void *addr = cl->func_ptr;
@@ -815,7 +825,7 @@ static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var
 #define FCCASE(N)                                                                                                                                                                                      \
     case N: {                                                                                                                                                                                          \
         FlLuaLoc __fl_saved_loc = *fl_active_loc;                                                                                                                                                      \
-        int __fl_prev_jit = FakeluaJitContextPush(state, (cl->code_str == (const char *) 2 ? 1 : (FAKELUA_JIT_TYPE == 3 ? 3 : 0)));                                                                                                  \
+        int __fl_prev_jit = FakeluaJitContextPush(state, (cl->code_str == (const char *) 2 ? 1 : (FAKELUA_JIT_TYPE == 1 ? 0 : FAKELUA_JIT_TYPE)));                                                                                                  \
         CVar __fl_ret = ((CVar (*)(VarClosure * FCCVAR_##N))(addr))(cl FCARG_##N);                                                                                                                     \
         FakeluaJitContextPop(state, __fl_prev_jit);                                                                                                                                                    \
         *fl_active_loc = __fl_saved_loc;                                                                                                                                                               \
@@ -920,7 +930,8 @@ static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var
 #undef FCARG_32
 }
 
-#define FlCallClosure(...) FlCallClosureFn(FL_HINT_ARGS_HEAD __VA_ARGS__)
+#define FlCallClosure(state, cl_var, arg_num, ...) \
+    FlCallClosureFn(FL_HINT_ARGS_HEAD state, cl_var, arg_num, (const CVar[]){__VA_ARGS__})
 
 static inline CVar FlCallClosure0Fn(State *state, CVar cl_var FL_HINT_PARAMS) {
     if (LIKELY(cl_var.type_ == VAR_CLOSURE)) {
@@ -933,7 +944,7 @@ static inline CVar FlCallClosure0Fn(State *state, CVar cl_var FL_HINT_PARAMS) {
             return __fl_ret;
         }
     }
-    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 0);
+    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 0, (const CVar *) 0);
 }
 
 #define FlCallClosure0(...) FlCallClosure0Fn(__VA_ARGS__ FL_HINT_ARGS)
@@ -949,7 +960,7 @@ static inline CVar FlCallClosure1Fn(State *state, CVar cl_var, CVar a0 FL_HINT_P
             return __fl_ret;
         }
     }
-    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 1, a0);
+    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 1, (const CVar[]){a0});
 }
 
 #define FlCallClosure1(...) FlCallClosure1Fn(__VA_ARGS__ FL_HINT_ARGS)
@@ -966,7 +977,7 @@ static inline CVar FlCallClosure2Fn(State *state, CVar cl_var, CVar a0, CVar a1 
             return __fl_ret;
         }
     }
-    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 2, a0, a1);
+    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 2, (const CVar[]){a0, a1});
 }
 
 #define FlCallClosure2(...) FlCallClosure2Fn(__VA_ARGS__ FL_HINT_ARGS)
@@ -983,7 +994,7 @@ static inline CVar FlCallClosure3Fn(State *state, CVar cl_var, CVar a0, CVar a1,
             return __fl_ret;
         }
     }
-    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 3, a0, a1, a2);
+    return FlCallClosureFn(FL_HINT_PASS_HEAD state, cl_var, 3, (const CVar[]){a0, a1, a2});
 }
 
 #define FlCallClosure3(...) FlCallClosure3Fn(__VA_ARGS__ FL_HINT_ARGS)

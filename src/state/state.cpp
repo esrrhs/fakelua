@@ -89,6 +89,7 @@
 #include <dlfcn.h>
 #if !defined(__EMSCRIPTEN__)
 #include <execinfo.h>
+#include <unwind.h>
 #endif
 #endif
 
@@ -224,11 +225,17 @@ void State::CollectMergedLuaFrames(std::vector<MergedLuaFrame> &out, int &omitte
         const int n = backtrace(pcs, kMaxCFrames);
         c_frames.reserve(static_cast<size_t>(std::max(n, 0)));
         for (int i = 0; i < n; ++i) {
+            const void *fn_start = nullptr;
             Dl_info info{};
-            if (dladdr(pcs[i], &info) == 0 || info.dli_saddr == nullptr) {
+            if (dladdr(pcs[i], &info) != 0 && info.dli_saddr != nullptr) {
+                fn_start = info.dli_saddr;
+            } else if (pcs[i] != nullptr) {
+                fn_start = _Unwind_FindEnclosingFunction(static_cast<char *>(pcs[i]) - 1);
+            }
+            if (fn_start == nullptr) {
                 continue;
             }
-            const auto it = jit_fn_symbols_.find(info.dli_saddr);
+            const auto it = jit_fn_symbols_.find(fn_start);
             if (it != jit_fn_symbols_.end()) {
                 c_frames.push_back(&it->second);
             }
@@ -236,7 +243,8 @@ void State::CollectMergedLuaFrames(std::vector<MergedLuaFrame> &out, int &omitte
 #endif
     }
 
-    const bool hinted = CurrentJit() == JIT_GCC && spec_throw_hint_name_ != nullptr && spec_throw_hint_name_[0] != '\0';
+    const bool is_unwind_jit = (CurrentJit() == JIT_GCC || CurrentJit() == JIT_LLVM);
+    const bool hinted = is_unwind_jit && spec_throw_hint_name_ != nullptr && spec_throw_hint_name_[0] != '\0';
     bool skipped_hint_body = !hinted;
     bool can_absorb_dispatcher = hinted;
 
@@ -268,7 +276,7 @@ void State::CollectMergedLuaFrames(std::vector<MergedLuaFrame> &out, int &omitte
         }
     };
 
-    if (CurrentJit() == JIT_GCC) {
+    if (is_unwind_jit) {
         if (hinted) {
             out.push_back(MergedLuaFrame{spec_throw_hint_file_, spec_throw_hint_line_, spec_throw_hint_name_});
         }
@@ -338,7 +346,7 @@ void State::CaptureLuaError(std::string &loc, std::string &lua_stack) const {
     CollectMergedLuaFrames(frames, omitted_count, omitted_pos);
     lua_stack = FormatMergedLuaFrames(frames, omitted_count, omitted_pos);
 
-    if (CurrentJit() == JIT_GCC) {
+    if (CurrentJit() == JIT_GCC || CurrentJit() == JIT_LLVM) {
         if (!frames.empty() && frames[0].file != nullptr && frames[0].file[0] != '\0' && frames[0].line > 0) {
             loc = std::string(frames[0].file) + ":" + std::to_string(frames[0].line);
             return;

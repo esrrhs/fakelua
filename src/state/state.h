@@ -227,7 +227,7 @@ public:
         if (!loc) {
             return;
         }
-        if (jit_type == JIT_GCC) {
+        if (jit_type == JIT_GCC || jit_type == JIT_LLVM) {
             std::erase_if(jit_fn_symbols_, [loc](const auto &kv) { return kv.second.owner == loc; });
         }
         const auto idx = static_cast<size_t>(jit_type);

@@ -39,6 +39,9 @@ jobs:
         run: |
           brew update || true
           HOMEBREW_NO_AUTO_UPDATE=1 brew install lua || brew link --overwrite lua
+          # llvm@19 matches the LLVM/Clang 19 API used by JIT_LLVM. The default
+          # Homebrew llvm formula is newer and keg-only.
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install llvm@19
           # Find Lua include and lib paths
           LUA_INC_DIR="$(brew --prefix)/include"
           echo "LUA_INC_DIR=$LUA_INC_DIR"

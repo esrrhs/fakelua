@@ -645,7 +645,8 @@ CVar DispatchCall(State *s, void *addr, const CVar *arg_arr, int arg_count, JITT
 #else
     // GCC 后端产出的动态库带 .eh_frame，C++ 异常能正常穿过它的帧；
     // 若调用方显式传 JIT_TCC 请求边界，或闭包本身来自 TCC，则保留 setjmp 边界。
-    if (effective_type == JIT_GCC && type == JIT_GCC && (!cl || IsGccClosure(cl))) {
+    if ((effective_type == JIT_GCC && type == JIT_GCC && (!cl || IsGccClosure(cl))) ||
+        (effective_type == JIT_LLVM && type == JIT_LLVM && (!cl || !IsGccClosure(cl)))) {
         return DispatchCallRaw(addr, arg_arr, arg_count, cl);
     }
     return RunWithJitErrorBoundary(s, [&] { return DispatchCallRaw(addr, arg_arr, arg_count, cl); });

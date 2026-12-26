@@ -300,6 +300,8 @@ enum JITType {
     // 镜像，经 flweb_attach_jit 注册到本槽位；宿主进程内没有对应的编译器后端。
     // 只能追加在 JIT_INTERP 之后：已生成的 guest C 与旧产物依赖 0/1/2 的编号稳定。
     JIT_WASM,
+    // 可选的进程内 LLVM/Clang C JIT 后端（仅在 FAKELUA_ENABLE_LLVM=ON 时可用）
+    JIT_LLVM,
     JIT_MAX,
 };
 
@@ -328,6 +330,8 @@ inline const char *JitTypeName(JITType t) {
             return "INTERP";
         case JIT_WASM:
             return "WASM";
+        case JIT_LLVM:
+            return "LLVM";
         default:
             return "UNKNOWN";
     }
@@ -338,16 +342,20 @@ inline bool JitSupportsCppExceptions(JITType t) noexcept {
     return t != JIT_TCC;
 }
 
-// 会生成 C 代码的后端（解释器没有 typed int/float 特化）。
-inline bool JitEmitsCCode(JITType t) noexcept {
-    return t == JIT_TCC || t == JIT_GCC;
+// 宿主机内带编译器的后端。JIT_WASM 的 guest C 由页面侧 clang.wasm 在宿主之外编译后
+// 经 flweb_attach_jit 注册，宿主没有产出它的编译器；JIT_LLVM 仅在开启 FAKELUA_ENABLE_LLVM
+// 时存在。遍历宿主后端时跳过未启用的槽位。
+inline bool JitHostBackend(JITType t) noexcept {
+#if defined(FAKELUA_ENABLE_LLVM)
+    return t != JIT_WASM;
+#else
+    return t != JIT_WASM && t != JIT_LLVM;
+#endif
 }
 
-// 宿主机内带编译器的后端。JIT_WASM 的 guest C 由页面侧 clang.wasm 在宿主之外编译后
-// 经 flweb_attach_jit 注册，宿主没有产出它的编译器；遍历宿主后端时跳过它，否则测试
-// 会在宿主上调用不存在的 WASM 地址。
-inline bool JitHostBackend(JITType t) noexcept {
-    return t != JIT_WASM;
+// 会生成 C 代码的后端（解释器没有 typed int/float 特化）。
+inline bool JitEmitsCCode(JITType t) noexcept {
+    return t == JIT_TCC || t == JIT_GCC || (t == JIT_LLVM && JitHostBackend(t));
 }
 
 inline JitTypeSpan AllJitTypes() {

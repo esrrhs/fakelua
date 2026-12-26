@@ -84,6 +84,7 @@ endif ()
 option(FAKELUA_BUILD_TESTS "Build unit tests" ON)
 option(FAKELUA_BUILD_BENCHMARKS "Build benchmarks" ON)
 option(FAKELUA_BUILD_SHARED "Build libfakelua as a shared library (OFF = static .a)" ON)
+option(FAKELUA_ENABLE_LLVM "Enable in-process LLVM/Clang C JIT backend (default ON; Emscripten forces OFF)" ON)
 
 # ── Emscripten / WebAssembly build ──────────────────────────────────────
 # The browser target runs the bytecode interpreter (JIT_INTERP) only. The
@@ -98,6 +99,7 @@ if (EMSCRIPTEN)
     set(FAKELUA_BUILD_BENCHMARKS OFF CACHE BOOL "Build benchmarks" FORCE)
     set(FAKELUA_BUILD_SHARED OFF CACHE BOOL "Build libfakelua as a shared library (OFF = static .a)" FORCE)
     set(FAKELUA_DYNAMIC_EXTERNAL_MODULES OFF CACHE BOOL "外部原生模块动态库" FORCE)
+    set(FAKELUA_ENABLE_LLVM OFF CACHE BOOL "Enable optional in-process LLVM/Clang C JIT backend" FORCE)
     # 仅解锁无宿主依赖的纯 C++/单文件数据格式模块（JSON/CSV/INI/TOML/YAML/XML）；
     # 网络/数据库/加密/压缩/进程等仍依赖 OpenSSL/libevent/Boost 进程库或宿主能力，保持关闭。
     # JSON 仍会引入 Boost 超级构建的 json/charconv/system 目标，但这些库本身可交叉到 wasm。
