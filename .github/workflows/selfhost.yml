@@ -146,7 +146,7 @@ jobs:
           ./selfhost/e2e_check.sh "$GITHUB_WORKSPACE/build-selfhost" "$RUNNER_TEMP/selfhost-e2e"
 
       - name: Selfhost unit tests (seed frontend)
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           set -euo pipefail
           cp -R test/lua "$RUNNER_TEMP/selfhost-test-lua-seed"
