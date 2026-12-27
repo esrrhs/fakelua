@@ -755,6 +755,20 @@ if (FAKELUA_WITH_BOOST)
 set(BOOST_CHARCONV_NO_QUADMATH ON)
 # BOOST_INCLUDE_LIBRARIES 必须在 CPMAddPackage 之前 set：CPM OPTIONS 用 foreach(${OPTIONS})
 # 展开，分号会被拆成多个参数。
+# MSYS2 GCC 16.2.0-9 把 lib/libatomic*.a 从 gcc 包挪进了可选的 libatomic 包。
+# Boost.UUID 对所有 GNU 编译器（含 MinGW）默认 INTERFACE 链 -latomic，而其
+# std::atomic<state_type> 只在 time_generator_v1 里用到，fakelua 只用 random_generator，
+# 因此 MinGW 下找不到 libatomic 时链接 libfakelua_crypto.dll 会报 cannot find -latomic。
+# 这里先探测：MinGW 且工具链里没有 libatomic 时，关掉 Boost.UUID 的 -latomic。
+# 装了 libatomic 的 MinGW 以及 Linux（libatomic 随 gcc 提供）保持 Boost 默认行为。
+if (MINGW AND NOT DEFINED BOOST_UUID_LINK_LIBATOMIC)
+    find_library(FAKELUA_MINGW_LIBATOMIC NAMES atomic)
+    if (NOT FAKELUA_MINGW_LIBATOMIC)
+        set(BOOST_UUID_LINK_LIBATOMIC OFF)
+        message(STATUS "MinGW libatomic not found; not linking Boost.UUID against -latomic")
+    endif ()
+    unset(FAKELUA_MINGW_LIBATOMIC CACHE)
+endif ()
 set(BOOST_INCLUDE_LIBRARIES system charconv json stacktrace url uuid crc endian algorithm container filesystem serialization nowide hash2)
 CPMAddPackage(
     NAME boost
