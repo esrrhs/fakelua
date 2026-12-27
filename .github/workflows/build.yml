@@ -175,7 +175,7 @@ jobs:
               CMAKE_FLAGS="-DUSE_COV=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
               ;;
             static)
-              # Static libfakelua still links the shared distro libLLVM/libclang-cpp.
+              # Static libfakelua links LLVM/Clang statically as well.
               CMAKE_FLAGS="-DCMAKE_BUILD_TYPE=Release -DFAKELUA_BUILD_SHARED=OFF"
               ;;
           esac

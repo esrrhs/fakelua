@@ -164,17 +164,6 @@ while IFS='=' read -r key value || [ -n "${key:-}" ]; do
             base=$(basename "$lib_src")
             case "$base" in
                 *.so|*.so.*|*.dylib|*.dll)
-                    # LLVM/Clang are distro/Homebrew shared libraries linked into libfakelua.
-                    # They are system toolchain libs, not bundled archives, so record them as
-                    # linker flags. clean-room rejects absolute LIBRARY= paths, but LIBFLAG is kept.
-                    case "$base" in
-                        libclang-cpp*|libLLVM*|libclang.*|libclang-cpp.*)
-                            libdir=$(dirname "$lib_src")
-                            echo "LIBFLAG=-Wl,-rpath,$libdir" >> "$OUT_DEPS"
-                            echo "LIBFLAG=$lib_src" >> "$OUT_DEPS"
-                            continue
-                            ;;
-                    esac
                     echo "package.sh: refusing to put shared library into core AOT deps: $lib_src" >&2
                     exit 1
                     ;;
