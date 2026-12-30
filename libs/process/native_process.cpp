@@ -21,7 +21,6 @@
 #if defined(_WIN32)
 #include <windows.h>
 #else
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -194,39 +193,14 @@ static int CreateSecureTempFile(boost::filesystem::path &out_path) {
     return fd;
 }
 
-static void CloseExtraFdsFrom(int first_fd) {
+static void CloseExtraFdsFrom(int first_fd, int max_fd) {
 #if defined(__linux__) && defined(SYS_close_range)
     if (::syscall(SYS_close_range, static_cast<unsigned int>(first_fd), ~0U, 0) == 0) {
         return;
     }
 #endif
-#if defined(__APPLE__)
-    const char *fd_dir_path = "/dev/fd";
-#else
-    const char *fd_dir_path = "/proc/self/fd";
-#endif
-    if (DIR *dir = ::opendir(fd_dir_path)) {
-        const int dfd = ::dirfd(dir);
-        std::vector<int> to_close;
-        while (struct dirent *ent = ::readdir(dir)) {
-            if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
-            char *end = nullptr;
-            long val = std::strtol(ent->d_name, &end, 10);
-            if (!end || *end != '\0') continue;
-            if (val >= first_fd && val <= std::numeric_limits<int>::max() && static_cast<int>(val) != dfd) {
-                to_close.push_back(static_cast<int>(val));
-            }
-        }
-        ::closedir(dir);
-        for (int fd: to_close) {
-            ::close(fd);
-        }
-        return;
-    }
-    long max_fd = ::sysconf(_SC_OPEN_MAX);
-    if (max_fd < 0) max_fd = 1024;
-    if (max_fd > 65536) max_fd = 65536;
-    for (int fd = first_fd; fd < static_cast<int>(max_fd); ++fd) {
+    // Only async-signal-safe syscalls after fork(); max_fd is computed in the parent.
+    for (int fd = first_fd; fd < max_fd; ++fd) {
         ::close(fd);
     }
 }
@@ -503,6 +477,11 @@ static CVar ProcessRun(State *s, CVar *args, int n) {
     for (auto &e: env_list) cenv.push_back(e.data());
     cenv.push_back(nullptr);
 
+    long max_fd_limit = ::sysconf(_SC_OPEN_MAX);
+    if (max_fd_limit < 0) max_fd_limit = 1024;
+    if (max_fd_limit > 65536) max_fd_limit = 65536;
+    const int max_fd = static_cast<int>(max_fd_limit);
+
     pid_t pid = ::fork();
     if (pid < 0) {
         ThrowFakeluaException(std::format("process.run: failed to spawn '{}': {}", argv[0], strerror(errno)));
@@ -527,7 +506,7 @@ static CVar ProcessRun(State *s, CVar *args, int n) {
         if (::dup2(in_fd, STDIN_FILENO) < 0 || ::dup2(out_fd, STDOUT_FILENO) < 0 || ::dup2(err_fd, STDERR_FILENO) < 0) {
             _exit(127);
         }
-        CloseExtraFdsFrom(3);
+        CloseExtraFdsFrom(3, max_fd);
         execve(exe.c_str(), cargv.data(), cenv.data());
         _exit(127);
     }

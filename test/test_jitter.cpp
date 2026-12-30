@@ -4651,3 +4651,82 @@ TEST(jitter, llvm_jit_runs_debug_and_release_modes) {
     }
 }
 #endif
+
+static CVar CallZeroArgCVar(State *s, JITType type, const char *name) {
+    auto *fn = s->GetVM().FindFunction(name);
+    EXPECT_NE(fn, nullptr) << name;
+    CVar v = inter::DispatchCall(s, fn->GetAddr(type), nullptr, 0, type);
+    if (v.type_ == static_cast<int>(VarType::Multi)) {
+        v = inter::GetMultiCVarElement(v, 0);
+    }
+    return v;
+}
+
+TEST(jitter, redefine_function_retains_saved_closure_handle) {
+    for (auto type: AllJitTypes()) {
+        State *s = FakeluaNewState();
+        ASSERT_NE(s, nullptr);
+        CompileConfig cfg;
+        DisableAllJit(cfg);
+        cfg.disable_jit[type] = false;
+        cfg.debug_mode = false;
+        CompileFile(s, "./jit/test_jit_redefine_saved_closure_v1.lua", cfg);
+        std::weak_ptr<JITHandle> v1_handle = s->GetVM().GetFunction("redefined_target").GetHandle(type);
+        CVar saved_fn = CallZeroArgCVar(s, type, "get_saved_redefined_target");
+        ASSERT_EQ(saved_fn.type_, static_cast<int>(VarType::Closure)) << JitTypeName(type);
+        inter::Reset(s);
+        CompileFile(s, "./jit/test_jit_redefine_saved_closure_v2.lua", cfg);
+        EXPECT_FALSE(v1_handle.expired()) << JitTypeName(type);
+        auto *caller = s->GetVM().FindFunction("call_saved_and_new_redefined_target");
+        ASSERT_NE(caller, nullptr) << JitTypeName(type);
+        CVar res = inter::DispatchCall(s, caller->GetAddr(type), &saved_fn, 1, type);
+        EXPECT_EQ(inter::FakeluaToNative<int64_t>(s, res), 1) << JitTypeName(type);
+        inter::Reset(s);
+        FakeluaDeleteState(s);
+    }
+}
+
+TEST(jitter, cross_backend_llvm_tcc_gcc_closure_error_boundary) {
+    if (!JitHostBackend(JIT_LLVM)) {
+        GTEST_SKIP() << "LLVM JIT backend is not enabled";
+    }
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+
+    CompileConfig tcc_cfg;
+    DisableAllJit(tcc_cfg);
+    tcc_cfg.disable_jit[JIT_TCC] = false;
+    tcc_cfg.debug_mode = false;
+    CompileFile(s, "./jit/test_jit_cross_backend_tcc_closure.lua", tcc_cfg);
+    CVar tcc_adder = CallZeroArgCVar(s, JIT_TCC, "get_tcc_adder");
+    CVar tcc_thrower = CallZeroArgCVar(s, JIT_TCC, "get_tcc_thrower");
+    ASSERT_EQ(tcc_adder.type_, static_cast<int>(VarType::Closure));
+    ASSERT_EQ(tcc_thrower.type_, static_cast<int>(VarType::Closure));
+    inter::Reset(s);
+
+    CompileConfig llvm_cfg;
+    DisableAllJit(llvm_cfg);
+    llvm_cfg.disable_jit[JIT_LLVM] = false;
+    llvm_cfg.debug_mode = false;
+    CompileFile(s, "./jit/test_jit_cross_backend_llvm_closure.lua", llvm_cfg);
+    CVar tcc_args[2] = {tcc_adder, tcc_thrower};
+    CVar res1 = inter::DispatchCall(s, s->GetVM().FindFunction("call_tcc_from_llvm")->GetAddr(JIT_LLVM), tcc_args, 2, JIT_LLVM);
+    EXPECT_EQ(inter::FakeluaToNative<int64_t>(s, res1), 1);
+    CVar llvm_adder = CallZeroArgCVar(s, JIT_LLVM, "get_llvm_adder");
+    CVar llvm_thrower = CallZeroArgCVar(s, JIT_LLVM, "get_llvm_thrower");
+    ASSERT_EQ(llvm_adder.type_, static_cast<int>(VarType::Closure));
+    ASSERT_EQ(llvm_thrower.type_, static_cast<int>(VarType::Closure));
+    inter::Reset(s);
+
+    CompileConfig gcc_cfg;
+    DisableAllJit(gcc_cfg);
+    gcc_cfg.disable_jit[JIT_GCC] = false;
+    gcc_cfg.debug_mode = false;
+    CompileFile(s, "./jit/test_jit_cross_backend_gcc_caller.lua", gcc_cfg);
+    CVar llvm_args[2] = {llvm_adder, llvm_thrower};
+    CVar res2 = inter::DispatchCall(s, s->GetVM().FindFunction("call_llvm_from_gcc")->GetAddr(JIT_GCC), llvm_args, 2, JIT_GCC);
+    EXPECT_EQ(inter::FakeluaToNative<int64_t>(s, res2), 1);
+    inter::Reset(s);
+
+    FakeluaDeleteState(s);
+}

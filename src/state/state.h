@@ -90,9 +90,15 @@ public:
     }
 
     void RetainJitHandle(JITHandlePtr handle) {
-        if (handle) {
-            retained_jit_handles_.push_back(std::move(handle));
+        if (!handle) {
+            return;
         }
+        for (const auto &existing: retained_jit_handles_) {
+            if (existing == handle) {
+                return;
+            }
+        }
+        retained_jit_handles_.push_back(std::move(handle));
     }
 
     [[nodiscard]] bool InActiveDispatch() const {

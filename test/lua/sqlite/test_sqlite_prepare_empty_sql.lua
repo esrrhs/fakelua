@@ -1,0 +1,16 @@
+function test_sqlite_prepare_empty_sql()
+    local db = sqlite.open(":memory:")
+    local ok_all, err_all = pcall(function()
+        local ok1 = pcall(function() return db:prepare("") end)
+        assert(not ok1, "empty sql should fail db:prepare")
+        local ok2 = pcall(function() return db:prepare("   \t\n  ") end)
+        assert(not ok2, "whitespace sql should fail db:prepare")
+        local ok3 = pcall(function() return db:prepare("-- comment only") end)
+        assert(not ok3, "line comment sql should fail db:prepare")
+        local ok4 = pcall(function() return db:prepare("/* block comment */") end)
+        assert(not ok4, "block comment sql should fail db:prepare")
+    end)
+    db:close()
+    assert(ok_all, err_all)
+    return 1
+end

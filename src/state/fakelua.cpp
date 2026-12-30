@@ -621,7 +621,10 @@ static CVar DispatchCallRaw(void *addr, const CVar *arg_arr, int arg_count, VarC
 CVar DispatchCall(State *s, void *addr, const CVar *arg_arr, int arg_count, JITType type, VarClosure *cl) {
     State::ActiveDispatchScope active_dispatch_scope(s);
     const bool use_interp = cl ? IsInterpClosure(cl) : (type == JIT_INTERP);
-    const JITType effective_type = use_interp ? JIT_INTERP : (IsGccClosure(cl) ? JIT_GCC : type);
+    const JITType effective_type = use_interp ? JIT_INTERP
+                                              : (IsGccClosure(cl) ? JIT_GCC
+                                                                  : (IsLlvmClosure(cl) ? JIT_LLVM
+                                                                                       : ((cl && type != JIT_WASM) ? JIT_TCC : type)));
     // 进入目标引擎代码：按闭包真实的创建引擎切换上下文（例如 table.sort / xpcall 借用
     // JIT_TCC 标记请求 setjmp 边界，但被调若是 GCC/解释器闭包，CurrentJit 仍应是真实引擎）。
     State::JitContextScope jit_scope(s, effective_type);
@@ -646,7 +649,7 @@ CVar DispatchCall(State *s, void *addr, const CVar *arg_arr, int arg_count, JITT
     // GCC 后端产出的动态库带 .eh_frame，C++ 异常能正常穿过它的帧；
     // 若调用方显式传 JIT_TCC 请求边界，或闭包本身来自 TCC，则保留 setjmp 边界。
     if ((effective_type == JIT_GCC && type == JIT_GCC && (!cl || IsGccClosure(cl))) ||
-        (effective_type == JIT_LLVM && type == JIT_LLVM && (!cl || !IsGccClosure(cl)))) {
+        (effective_type == JIT_LLVM && type == JIT_LLVM && (!cl || IsLlvmClosure(cl)))) {
         return DispatchCallRaw(addr, arg_arr, arg_count, cl);
     }
     return RunWithJitErrorBoundary(s, [&] { return DispatchCallRaw(addr, arg_arr, arg_count, cl); });
@@ -957,6 +960,10 @@ CVar PromoteConstBoxValueImpl(State *s, CVar val, ConstPromoteMemo &memo) {
             }
             if (cl->func_ptr != nullptr && !IsInterpClosure(cl)) {
                 s->GetVM().RetainHandleForCodeAddr(cl->func_ptr);
+            }
+            if ((val.flag_ & kPromoteConstFlagBit) != 0) {
+                val.flag_ &= ~(kPromoteConstFlagBit | kPromoteConstBoxFlagBit);
+                return val;
             }
             auto &const_arena = s->GetHeap().GetAllocator(true);
             const int uv_cnt = cl->upvalue_count > 0 ? cl->upvalue_count : 0;

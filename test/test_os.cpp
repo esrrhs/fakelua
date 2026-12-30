@@ -416,3 +416,14 @@ TEST(test_os, empty_names_nonnumeric_format_strings_and_unsettable_locale) {
     CallAll(state.GetState(), "test_os_empty_and_format_edges", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_os, date_rejects_invalid_specifier_and_oob_timestamp) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    CompileConfig config;
+    CompileFile(s, "./os/test_os_date_validation.lua", config);
+    int64_t ret = 0;
+    CallAll(s, "test_os_date_validation", ret);
+    EXPECT_EQ(ret, 1);
+    FakeluaDeleteState(s);
+}

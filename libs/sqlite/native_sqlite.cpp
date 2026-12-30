@@ -145,6 +145,12 @@ CVar DbExec(NativeObject *self, State *s, CVar *args, int n) {
             sqlp = nextp;
             continue;
         }
+        struct SqliteStmtGuard {
+            sqlite3_stmt *s;
+            ~SqliteStmtGuard() {
+                if (s) sqlite3_finalize(s);
+            }
+        } stmt_guard{stmt};
 
         LOG_DEBUG(s, "sqlite", "db:exec: sql={}", sql);
         int col_count = sqlite3_column_count(stmt);
@@ -169,7 +175,6 @@ CVar DbExec(NativeObject *self, State *s, CVar *args, int n) {
             }
             if (rc != SQLITE_DONE) {
                 const char *err = sqlite3_errmsg(obj->db);
-                sqlite3_finalize(stmt);
                 error("db:exec: " + std::string(err ? err : "unknown error"));
             }
             last_tbl = tbl;
@@ -178,12 +183,9 @@ CVar DbExec(NativeObject *self, State *s, CVar *args, int n) {
             rc = sqlite3_step(stmt);
             if (rc != SQLITE_DONE) {
                 const char *err = sqlite3_errmsg(obj->db);
-                sqlite3_finalize(stmt);
                 error("db:exec: " + std::string(err ? err : "unknown error"));
             }
         }
-
-        sqlite3_finalize(stmt);
         if (!tail || tail <= sqlp) break;
         sqlp = tail;
     }
@@ -210,6 +212,9 @@ CVar DbPrepare(NativeObject *self, State *s, CVar *args, int n) {
         const char *err = sqlite3_errmsg(obj->db);
         if (stmt) sqlite3_finalize(stmt);
         error("db:prepare: " + std::string(err ? err : "unknown error"));
+    }
+    if (!stmt) {
+        error("db:prepare: empty SQL statement");
     }
 
     // Create stmt NativeObject
