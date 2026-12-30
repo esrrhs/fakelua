@@ -620,13 +620,16 @@ static CVar DispatchCallRaw(void *addr, const CVar *arg_arr, int arg_count, VarC
 
 CVar DispatchCall(State *s, void *addr, const CVar *arg_arr, int arg_count, JITType type, VarClosure *cl) {
     State::ActiveDispatchScope active_dispatch_scope(s);
+    JITType cl_backend = type;
+    if (cl && TryGetClosureBackend(cl, cl_backend) && cl_backend != type) {
+        ThrowFakeluaException(std::format(
+            "cross-backend closure call is not allowed (caller={}, closure={})",
+            JitTypeName(type), JitTypeName(cl_backend)));
+    }
     const bool use_interp = cl ? IsInterpClosure(cl) : (type == JIT_INTERP);
-    const JITType effective_type = use_interp ? JIT_INTERP
-                                              : (IsGccClosure(cl) ? JIT_GCC
-                                                                  : (IsLlvmClosure(cl) ? JIT_LLVM
-                                                                                       : ((cl && type != JIT_WASM) ? JIT_TCC : type)));
-    // 进入目标引擎代码：按闭包真实的创建引擎切换上下文（例如 table.sort / xpcall 借用
-    // JIT_TCC 标记请求 setjmp 边界，但被调若是 GCC/解释器闭包，CurrentJit 仍应是真实引擎）。
+    const JITType effective_type = use_interp ? JIT_INTERP : type;
+    // 进入目标引擎代码：禁止跨后端调用，因此闭包所属后端必与 type 一致，
+    // 原生 C++ 闭包则沿用调用方的 type。
     State::JitContextScope jit_scope(s, effective_type);
     // 本次调用期间才承认「位置槽里是当前位置」，返回后恢复主叫方的值。
     LuaLocScope loc_scope(s);
@@ -646,10 +649,9 @@ CVar DispatchCall(State *s, void *addr, const CVar *arg_arr, int arg_count, JITT
     (void)effective_type;
     return DispatchCallRaw(addr, arg_arr, arg_count, cl);
 #else
-    // GCC 后端产出的动态库带 .eh_frame，C++ 异常能正常穿过它的帧；
-    // 若调用方显式传 JIT_TCC 请求边界，或闭包本身来自 TCC，则保留 setjmp 边界。
-    if ((effective_type == JIT_GCC && type == JIT_GCC && (!cl || IsGccClosure(cl))) ||
-        (effective_type == JIT_LLVM && type == JIT_LLVM && (!cl || IsLlvmClosure(cl)))) {
+    // GCC / LLVM 代码页及原生 C++ 闭包均带 .eh_frame，C++ 异常可正常展开；
+    // 仅 TCC 后端（无 .eh_frame）需要 setjmp 错误边界。
+    if (effective_type == JIT_GCC || effective_type == JIT_LLVM || effective_type == JIT_INTERP) {
         return DispatchCallRaw(addr, arg_arr, arg_count, cl);
     }
     return RunWithJitErrorBoundary(s, [&] { return DispatchCallRaw(addr, arg_arr, arg_count, cl); });
@@ -666,6 +668,12 @@ CVar DispatchCallClosure(State *state, VarClosure *cl, const CVar *args, int arg
             return FlEvalLoadClosure(state, cl, arg_count, args);
         }
         ThrowFakeluaException("closure has no code");
+    }
+    JITType cl_backend = type;
+    if (TryGetClosureBackend(cl, cl_backend) && cl_backend != type) {
+        ThrowFakeluaException(std::format(
+            "cross-backend closure call is not allowed (caller={}, closure={})",
+            JitTypeName(type), JitTypeName(cl_backend)));
     }
     if (!args || arg_count < 0) arg_count = 0;
     const int expected = cl->expected_arg_count;

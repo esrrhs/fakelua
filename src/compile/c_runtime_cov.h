@@ -608,7 +608,9 @@ static inline void FlStoreUpvalueBox(State *state, CVar *box, CVar v) {
     *box = v;
 }
 
-#define FL_CLOSURE_TAG_FOR_JIT(jt) ((jt) == 1 ? (const char *) 2 : ((jt) == 4 ? (const char *) 3 : (const char *) 0))
+// 闭包 code_str 后端标记（NULL 保留给原生 C++ 闭包）：
+//   JIT_TCC(0)->4, JIT_GCC(1)->2, JIT_INTERP(2)->1, JIT_WASM(3)->5, JIT_LLVM(4)->3
+#define FL_CLOSURE_TAG_FOR_JIT(jt) ((jt) == 0 ? (const char *) 4 : ((jt) == 1 ? (const char *) 2 : ((jt) == 3 ? (const char *) 5 : ((jt) == 4 ? (const char *) 3 : (const char *) 1))))
 
 // Apple arm64 的 Clang 19 降低 va_arg 时会崩溃，指针类型的 va_arg 也会。
 // 上值指针改为经复合字面量数组传入，避免在生成的 C 里使用 va_arg。
@@ -696,6 +698,9 @@ static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var
     if (UNLIKELY(addr == NULL)) {
         return FlEvalLoadClosure(state, cl, arg_num, arg_num > 0 ? raw_arg_arr : NULL);
     }
+    if (UNLIKELY(cl->code_str != FL_CLOSURE_TAG_FOR_JIT(FAKELUA_JIT_TYPE) && cl->code_str != NULL)) {
+        FL_RAISE_HINT(state, "cross-backend closure call is not allowed");
+    }
     const bool is_vararg = cl->is_vararg;
     const int expected_arg_count = cl->expected_arg_count;
     const int fixed_arg_count = is_vararg ? (expected_arg_count > 0 ? expected_arg_count - 1 : 0) : expected_arg_count;
@@ -760,15 +765,6 @@ static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var
             }
         }
         arg_arr = temp_arg_arr;
-    }
-
-    if (cl->code_str == (const char *) 1) {
-        int npass = expected_arg_count;
-        if (is_vararg) {
-            npass = fixed_arg_count + 1;
-            if (npass < 1) npass = 1;
-        }
-        return FakeluaInterpCall(state, cl, npass, arg_arr);
     }
 
 #define FCCVAR_0
@@ -842,9 +838,7 @@ static inline CVar FlCallClosureFn(FL_HINT_PARAMS_HEAD State *state, CVar cl_var
 #define FCCASE(N)                                                                                                                                                                                      \
     case N: {                                                                                                                                                                                          \
         FlLuaLoc __fl_saved_loc = *fl_active_loc;                                                                                                                                                      \
-        int __fl_prev_jit = FakeluaJitContextPush(state, (cl->code_str == (const char *) 2 ? 1 : (cl->code_str == (const char *) 3 ? 4 : (FAKELUA_JIT_TYPE == 3 ? 3 : 0))));                                                                                                  \
         CVar __fl_ret = ((CVar (*)(VarClosure * FCCVAR_##N))(addr))(cl FCARG_##N);                                                                                                                     \
-        FakeluaJitContextPop(state, __fl_prev_jit);                                                                                                                                                    \
         *fl_active_loc = __fl_saved_loc;                                                                                                                                                               \
         return __fl_ret;                                                                                                                                                                               \
     }
@@ -954,7 +948,7 @@ static inline CVar FlCallClosure0Fn(State *state, CVar cl_var FL_HINT_PARAMS) {
     if (LIKELY(cl_var.type_ == VAR_CLOSURE)) {
         VarClosure *cl = cl_var.data_.cl;
         void *addr = cl->func_ptr;
-        if (LIKELY(addr != NULL && !cl->is_vararg && cl->expected_arg_count == 0 && cl->code_str == FL_CLOSURE_TAG_FOR_JIT(FAKELUA_JIT_TYPE))) {
+        if (LIKELY(addr != NULL && !cl->is_vararg && cl->expected_arg_count == 0 && (cl->code_str == FL_CLOSURE_TAG_FOR_JIT(FAKELUA_JIT_TYPE) || cl->code_str == NULL))) {
             FlLuaLoc __fl_saved_loc = *fl_active_loc;
             CVar __fl_ret = ((CVar (*)(VarClosure *))(addr))(cl);
             *fl_active_loc = __fl_saved_loc;
@@ -970,7 +964,7 @@ static inline CVar FlCallClosure1Fn(State *state, CVar cl_var, CVar a0 FL_HINT_P
     if (LIKELY(cl_var.type_ == VAR_CLOSURE)) {
         VarClosure *cl = cl_var.data_.cl;
         void *addr = cl->func_ptr;
-        if (LIKELY(addr != NULL && !cl->is_vararg && cl->expected_arg_count == 1 && a0.type_ != VAR_MULTI && cl->code_str == FL_CLOSURE_TAG_FOR_JIT(FAKELUA_JIT_TYPE))) {
+        if (LIKELY(addr != NULL && !cl->is_vararg && cl->expected_arg_count == 1 && a0.type_ != VAR_MULTI && (cl->code_str == FL_CLOSURE_TAG_FOR_JIT(FAKELUA_JIT_TYPE) || cl->code_str == NULL))) {
             FlLuaLoc __fl_saved_loc = *fl_active_loc;
             CVar __fl_ret = ((CVar (*)(VarClosure *, CVar))(addr))(cl, a0);
             *fl_active_loc = __fl_saved_loc;
@@ -987,7 +981,7 @@ static inline CVar FlCallClosure2Fn(State *state, CVar cl_var, CVar a0, CVar a1 
         VarClosure *cl = cl_var.data_.cl;
         void *addr = cl->func_ptr;
         if (LIKELY(addr != NULL && !cl->is_vararg && cl->expected_arg_count == 2 && a0.type_ != VAR_MULTI && a1.type_ != VAR_MULTI &&
-                   cl->code_str == FL_CLOSURE_TAG_FOR_JIT(FAKELUA_JIT_TYPE))) {
+                   (cl->code_str == FL_CLOSURE_TAG_FOR_JIT(FAKELUA_JIT_TYPE) || cl->code_str == NULL))) {
             FlLuaLoc __fl_saved_loc = *fl_active_loc;
             CVar __fl_ret = ((CVar (*)(VarClosure *, CVar, CVar))(addr))(cl, a0, a1);
             *fl_active_loc = __fl_saved_loc;
@@ -1004,7 +998,7 @@ static inline CVar FlCallClosure3Fn(State *state, CVar cl_var, CVar a0, CVar a1,
         VarClosure *cl = cl_var.data_.cl;
         void *addr = cl->func_ptr;
         if (LIKELY(addr != NULL && !cl->is_vararg && cl->expected_arg_count == 3 && a0.type_ != VAR_MULTI && a1.type_ != VAR_MULTI && a2.type_ != VAR_MULTI &&
-                   cl->code_str == FL_CLOSURE_TAG_FOR_JIT(FAKELUA_JIT_TYPE))) {
+                   (cl->code_str == FL_CLOSURE_TAG_FOR_JIT(FAKELUA_JIT_TYPE) || cl->code_str == NULL))) {
             FlLuaLoc __fl_saved_loc = *fl_active_loc;
             CVar __fl_ret = ((CVar (*)(VarClosure *, CVar, CVar, CVar))(addr))(cl, a0, a1, a2);
             *fl_active_loc = __fl_saved_loc;

@@ -70,8 +70,6 @@ struct FuncProto {
     std::vector<InterpCallCache> call_cache;
 };
 
-inline const char *const kInterpClosureMagic = reinterpret_cast<const char *>(static_cast<uintptr_t>(1));
-
 inline void *TagInterpProto(FuncProto *p) {
     return p;
 }

@@ -4686,10 +4686,7 @@ TEST(jitter, redefine_function_retains_saved_closure_handle) {
     }
 }
 
-TEST(jitter, cross_backend_llvm_tcc_gcc_closure_error_boundary) {
-    if (!JitHostBackend(JIT_LLVM)) {
-        GTEST_SKIP() << "LLVM JIT backend is not enabled";
-    }
+TEST(jitter, cross_backend_closure_call_rejected) {
     State *s = FakeluaNewState();
     ASSERT_NE(s, nullptr);
 
@@ -4704,29 +4701,71 @@ TEST(jitter, cross_backend_llvm_tcc_gcc_closure_error_boundary) {
     ASSERT_EQ(tcc_thrower.type_, static_cast<int>(VarType::Closure));
     inter::Reset(s);
 
-    CompileConfig llvm_cfg;
-    DisableAllJit(llvm_cfg);
-    llvm_cfg.disable_jit[JIT_LLVM] = false;
-    llvm_cfg.debug_mode = false;
-    CompileFile(s, "./jit/test_jit_cross_backend_llvm_closure.lua", llvm_cfg);
-    CVar tcc_args[2] = {tcc_adder, tcc_thrower};
-    CVar res1 = inter::DispatchCall(s, s->GetVM().FindFunction("call_tcc_from_llvm")->GetAddr(JIT_LLVM), tcc_args, 2, JIT_LLVM);
-    EXPECT_EQ(inter::FakeluaToNative<int64_t>(s, res1), 1);
-    CVar llvm_adder = CallZeroArgCVar(s, JIT_LLVM, "get_llvm_adder");
-    CVar llvm_thrower = CallZeroArgCVar(s, JIT_LLVM, "get_llvm_thrower");
-    ASSERT_EQ(llvm_adder.type_, static_cast<int>(VarType::Closure));
-    ASSERT_EQ(llvm_thrower.type_, static_cast<int>(VarType::Closure));
-    inter::Reset(s);
-
     CompileConfig gcc_cfg;
     DisableAllJit(gcc_cfg);
     gcc_cfg.disable_jit[JIT_GCC] = false;
     gcc_cfg.debug_mode = false;
     CompileFile(s, "./jit/test_jit_cross_backend_gcc_caller.lua", gcc_cfg);
-    CVar llvm_args[2] = {llvm_adder, llvm_thrower};
-    CVar res2 = inter::DispatchCall(s, s->GetVM().FindFunction("call_llvm_from_gcc")->GetAddr(JIT_GCC), llvm_args, 2, JIT_GCC);
-    EXPECT_EQ(inter::FakeluaToNative<int64_t>(s, res2), 1);
+    CVar gcc_adder = CallZeroArgCVar(s, JIT_GCC, "get_gcc_adder");
+    CVar gcc_thrower = CallZeroArgCVar(s, JIT_GCC, "get_gcc_thrower");
+    ASSERT_EQ(gcc_adder.type_, static_cast<int>(VarType::Closure));
+    ASSERT_EQ(gcc_thrower.type_, static_cast<int>(VarType::Closure));
     inter::Reset(s);
+
+    CompileConfig interp_cfg;
+    DisableAllJit(interp_cfg);
+    interp_cfg.disable_jit[JIT_INTERP] = false;
+    interp_cfg.debug_mode = false;
+    CompileFile(s, "./jit/test_jit_cross_backend_interp_closure.lua", interp_cfg);
+    CVar interp_adder = CallZeroArgCVar(s, JIT_INTERP, "get_interp_adder");
+    CVar interp_thrower = CallZeroArgCVar(s, JIT_INTERP, "get_interp_thrower");
+    ASSERT_EQ(interp_adder.type_, static_cast<int>(VarType::Closure));
+    ASSERT_EQ(interp_thrower.type_, static_cast<int>(VarType::Closure));
+    inter::Reset(s);
+
+    auto check_pair = [&](JITType caller_jit, const char *fn_name, CVar foreign_adder, CVar foreign_thrower) {
+        CVar args[2] = {foreign_adder, foreign_thrower};
+        auto *fn = s->GetVM().FindFunction(fn_name);
+        ASSERT_NE(fn, nullptr) << fn_name;
+        CVar res = inter::DispatchCall(s, fn->GetAddr(caller_jit), args, 2, caller_jit);
+        EXPECT_EQ(inter::FakeluaToNative<int64_t>(s, res), 1) << fn_name;
+        inter::Reset(s);
+    };
+
+    // TCC rejects GCC and INTERP closures
+    check_pair(JIT_TCC, "verify_tcc_same_and_reject_foreign", gcc_adder, gcc_thrower);
+    check_pair(JIT_TCC, "verify_tcc_same_and_reject_foreign", interp_adder, interp_thrower);
+
+    // GCC rejects TCC and INTERP closures
+    check_pair(JIT_GCC, "verify_gcc_same_and_reject_foreign", tcc_adder, tcc_thrower);
+    check_pair(JIT_GCC, "verify_gcc_same_and_reject_foreign", interp_adder, interp_thrower);
+
+    // INTERP rejects TCC and GCC closures
+    check_pair(JIT_INTERP, "verify_interp_same_and_reject_foreign", tcc_adder, tcc_thrower);
+    check_pair(JIT_INTERP, "verify_interp_same_and_reject_foreign", gcc_adder, gcc_thrower);
+
+    if (JitHostBackend(JIT_LLVM)) {
+        CompileConfig llvm_cfg;
+        DisableAllJit(llvm_cfg);
+        llvm_cfg.disable_jit[JIT_LLVM] = false;
+        llvm_cfg.debug_mode = false;
+        CompileFile(s, "./jit/test_jit_cross_backend_llvm_closure.lua", llvm_cfg);
+        CVar llvm_adder = CallZeroArgCVar(s, JIT_LLVM, "get_llvm_adder");
+        CVar llvm_thrower = CallZeroArgCVar(s, JIT_LLVM, "get_llvm_thrower");
+        ASSERT_EQ(llvm_adder.type_, static_cast<int>(VarType::Closure));
+        ASSERT_EQ(llvm_thrower.type_, static_cast<int>(VarType::Closure));
+        inter::Reset(s);
+
+        // LLVM rejects TCC, GCC, and INTERP closures
+        check_pair(JIT_LLVM, "verify_llvm_same_and_reject_foreign", tcc_adder, tcc_thrower);
+        check_pair(JIT_LLVM, "verify_llvm_same_and_reject_foreign", gcc_adder, gcc_thrower);
+        check_pair(JIT_LLVM, "verify_llvm_same_and_reject_foreign", interp_adder, interp_thrower);
+
+        // TCC, GCC, and INTERP reject LLVM closures
+        check_pair(JIT_TCC, "verify_tcc_same_and_reject_foreign", llvm_adder, llvm_thrower);
+        check_pair(JIT_GCC, "verify_gcc_same_and_reject_foreign", llvm_adder, llvm_thrower);
+        check_pair(JIT_INTERP, "verify_interp_same_and_reject_foreign", llvm_adder, llvm_thrower);
+    }
 
     FakeluaDeleteState(s);
 }
