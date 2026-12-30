@@ -1386,3 +1386,14 @@ TEST(test_string, pack_unpack_size_t_roundtrip) {
     EXPECT_EQ(ret, 1);
     FakeluaDeleteState(s);
 }
+
+TEST(test_string, format_rejects_malformed_modifiers_non_numeric_floats_and_string_pointer) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    CompileConfig config;
+    CompileFile(s, "./string/test_string_format_validation_and_pointer.lua", config);
+    int64_t ret = 0;
+    CallAll(s, "test_string_format_validation_and_pointer", ret);
+    EXPECT_EQ(ret, 100);
+    FakeluaDeleteState(s);
+}

@@ -963,6 +963,9 @@ CVar PromoteConstBoxValueImpl(State *s, CVar val, ConstPromoteMemo &memo) {
             if (!cl) {
                 return CVar{static_cast<int>(VarType::Nil)};
             }
+            if (IsNativeIteratorClosure(cl)) {
+                ThrowFakeluaException("cannot persist native iterator closure across calls");
+            }
             if (const auto it = memo.closures.find(cl); it != memo.closures.end()) {
                 return it->second;
             }

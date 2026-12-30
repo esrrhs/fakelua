@@ -33,6 +33,17 @@ inline bool IsNativeClosure(const VarClosure *cl) {
     return cl != nullptr && cl->func_ptr != nullptr && cl->code_str == nullptr;
 }
 
+// MakeIteratorClosure 构造的原生迭代器闭包在 upvalues[1] 中存有指向临时 arena
+// 迭代器状态的裸指针。在 upvalues[1]->flag_ 打上该位后，PromoteConstBoxValueImpl
+// 即可在写入模块级 const 上值盒时 O(1) 拦截，常规迭代与闭包调用路径零开销，
+// 且不改变 VarClosure 的 C ABI 布局。
+inline constexpr int kNativeIteratorStateFlagBit = 0x4;
+
+inline bool IsNativeIteratorClosure(const VarClosure *cl) {
+    return IsNativeClosure(cl) && cl->upvalue_count >= 2 && cl->upvalues[1] != nullptr &&
+           (cl->upvalues[1]->flag_ & kNativeIteratorStateFlagBit) != 0;
+}
+
 inline bool IsGccClosure(const VarClosure *cl) {
     return cl != nullptr && cl->func_ptr != nullptr && cl->code_str == kGccClosureMagic;
 }

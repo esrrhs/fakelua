@@ -1006,8 +1006,21 @@ void RegisterStringLibraryApi(State *s) {
             }
 
             size_t spec_start = i - 1;
-            while (i < len && (std::isdigit(static_cast<unsigned char>(fmt[i])) || fmt[i] == '-' || fmt[i] == '+' || fmt[i] == ' ' || fmt[i] == '#' || fmt[i] == '.' || fmt[i] == '0')) {
+            // 按 Lua 5.4 scanformat 严格校验 %[flags][width][.precision]<spec> 语法，
+            // 拒绝 "%1.2.3d"、"%1-d"、"%..5s" 等畸形修饰符（避免传入 snprintf 触发 UB / UCRT abort）。
+            size_t flags_start = i;
+            while (i < len && (fmt[i] == '-' || fmt[i] == '+' || fmt[i] == ' ' || fmt[i] == '#' || fmt[i] == '0')) {
                 i++;
+            }
+            size_t flags_end = i;
+            while (i < len && std::isdigit(static_cast<unsigned char>(fmt[i]))) {
+                i++;
+            }
+            if (i < len && fmt[i] == '.') {
+                i++;
+                while (i < len && std::isdigit(static_cast<unsigned char>(fmt[i]))) {
+                    i++;
+                }
             }
 
             if (i >= len) {
@@ -1017,6 +1030,29 @@ void RegisterStringLibraryApi(State *s) {
 
             char spec = fmt[i++];
             std::string spec_str(fmt.substr(spec_start, i - spec_start));
+            const bool valid_spec = (spec == 'q' || spec == 's' || spec == 'd' || spec == 'i' || spec == 'u' ||
+                                     spec == 'x' || spec == 'X' || spec == 'o' || spec == 'f' || spec == 'e' ||
+                                     spec == 'E' || spec == 'g' || spec == 'G' || spec == 'c' || spec == 'p');
+            if (!valid_spec) {
+                ThrowFakeluaException(std::format("invalid conversion '{}' to 'format'", spec_str));
+            }
+            // 按 C11 / Lua 5.4 校验 flags 与转换符的合法组合，避免把非法 flag 传给 snprintf
+            std::string_view flags_sv = fmt.substr(flags_start, flags_end - flags_start);
+            for (char fl: flags_sv) {
+                bool ok = true;
+                if (spec == 's') {
+                    ok = (fl == '-');
+                } else if (spec == 'd' || spec == 'i') {
+                    ok = (fl != '#');
+                } else if (spec == 'u') {
+                    ok = (fl == '-' || fl == '0');
+                } else if (spec == 'o' || spec == 'x' || spec == 'X') {
+                    ok = (fl != '+' && fl != ' ');
+                }
+                if (!ok) {
+                    ThrowFakeluaException(std::format("invalid conversion '{}' to 'format'", spec_str));
+                }
+            }
             CheckFormatItemSize(spec_str);
 
             if (arg_idx >= n) {
@@ -1085,10 +1121,16 @@ void RegisterStringLibraryApi(State *s) {
                         ThrowBadArgument(curr_arg_num, "format", "string contains zeros");
                     }
                     int needed = snprintf(nullptr, 0, spec_str.c_str(), sval.c_str());
+                    if (needed < 0) {
+                        ThrowFakeluaException(std::format("invalid conversion '{}' to 'format'", spec_str));
+                    }
                     if (needed > 0) {
                         std::vector<char> buf(static_cast<size_t>(needed) + 1);
-                        snprintf(buf.data(), buf.size(), spec_str.c_str(), sval.c_str());
-                        res.append(buf.data());
+                        int written = snprintf(buf.data(), buf.size(), spec_str.c_str(), sval.c_str());
+                        if (written < 0) {
+                            ThrowFakeluaException(std::format("invalid conversion '{}' to 'format'", spec_str));
+                        }
+                        res.append(buf.data(), static_cast<size_t>(written));
                     }
                 }
             } else if (spec == 'd' || spec == 'i') {
@@ -1098,10 +1140,16 @@ void RegisterStringLibraryApi(State *s) {
                 std::string llspec = spec_str;
                 llspec.insert(llspec.size() - 1, "ll");
                 int needed = snprintf(nullptr, 0, llspec.c_str(), static_cast<long long>(ival));
+                if (needed < 0) {
+                    ThrowFakeluaException(std::format("invalid conversion '{}' to 'format'", spec_str));
+                }
                 if (needed > 0) {
                     std::vector<char> buf(static_cast<size_t>(needed) + 1);
-                    snprintf(buf.data(), buf.size(), llspec.c_str(), static_cast<long long>(ival));
-                    res.append(buf.data());
+                    int written = snprintf(buf.data(), buf.size(), llspec.c_str(), static_cast<long long>(ival));
+                    if (written < 0) {
+                        ThrowFakeluaException(std::format("invalid conversion '{}' to 'format'", spec_str));
+                    }
+                    res.append(buf.data(), static_cast<size_t>(written));
                 }
             } else if (spec == 'u' || spec == 'x' || spec == 'X' || spec == 'o') {
                 // 同 %d：无符号格式同样要求精确整数表示（Lua 共用 intcase）
@@ -1109,22 +1157,31 @@ void RegisterStringLibraryApi(State *s) {
                 std::string llspec = spec_str;
                 llspec.insert(llspec.size() - 1, "ll");
                 int needed = snprintf(nullptr, 0, llspec.c_str(), static_cast<unsigned long long>(uval));
+                if (needed < 0) {
+                    ThrowFakeluaException(std::format("invalid conversion '{}' to 'format'", spec_str));
+                }
                 if (needed > 0) {
                     std::vector<char> buf(static_cast<size_t>(needed) + 1);
-                    snprintf(buf.data(), buf.size(), llspec.c_str(), static_cast<unsigned long long>(uval));
-                    res.append(buf.data());
+                    int written = snprintf(buf.data(), buf.size(), llspec.c_str(), static_cast<unsigned long long>(uval));
+                    if (written < 0) {
+                        ThrowFakeluaException(std::format("invalid conversion '{}' to 'format'", spec_str));
+                    }
+                    res.append(buf.data(), static_cast<size_t>(written));
                 }
             } else if (spec == 'f' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G') {
-                // 标准 Lua 5.3：浮点格式接受 number 或 numeric string
-                if (curr_arg.type_ == static_cast<int>(VarType::Bool) || curr_arg.type_ == static_cast<int>(VarType::Table) || curr_arg.type_ == static_cast<int>(VarType::Nil)) {
-                    ThrowFakeluaException("bad argument to 'format' (number expected)");
-                }
-                double fval = inter::CVarToNumber(curr_arg, 0.0);
+                // 标准 Lua 5.4：浮点格式严格校验 number 或 numeric string，拒绝非数字字符串与闭包
+                double fval = CheckFloatArg(curr_arg, curr_arg_num, "format");
                 int needed = snprintf(nullptr, 0, spec_str.c_str(), fval);
+                if (needed < 0) {
+                    ThrowFakeluaException(std::format("invalid conversion '{}' to 'format'", spec_str));
+                }
                 if (needed > 0) {
                     std::vector<char> buf(static_cast<size_t>(needed) + 1);
-                    snprintf(buf.data(), buf.size(), spec_str.c_str(), fval);
-                    res.append(buf.data());
+                    int written = snprintf(buf.data(), buf.size(), spec_str.c_str(), fval);
+                    if (written < 0) {
+                        ThrowFakeluaException(std::format("invalid conversion '{}' to 'format'", spec_str));
+                    }
+                    res.append(buf.data(), static_cast<size_t>(written));
                 }
             } else if (spec == 'c') {
                 // Lua 5.4 %c 同样走 luaL_checkinteger：float 必须有精确整数表示
@@ -1132,7 +1189,8 @@ void RegisterStringLibraryApi(State *s) {
                 res.push_back(static_cast<char>(cval));
             } else if (spec == 'p') {
                 // fakelua 扩展：%p 接受 number 或 nil（输出指针地址），Bool/Table/String 不合法
-                if (curr_arg.type_ == static_cast<int>(VarType::Bool) || curr_arg.type_ == static_cast<int>(VarType::Table)) {
+                if (curr_arg.type_ == static_cast<int>(VarType::Bool) || curr_arg.type_ == static_cast<int>(VarType::Table) ||
+                    curr_arg.type_ == static_cast<int>(VarType::String) || curr_arg.type_ == static_cast<int>(VarType::StringId)) {
                     ThrowFakeluaException("bad argument to 'format' (number expected)");
                 }
                 // 指针地址：格式化为 0x 前缀的十六进制（始终输出 0x...，即使值为 0）

@@ -1757,3 +1757,14 @@ TEST(basic, top_level_local_function_recursion_mutual_calls_and_value_use) {
         EXPECT_EQ(result, 250);
     }
 }
+
+TEST(test_basic, native_iterator_cannot_persist_across_calls) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    CompileConfig config;
+    CompileFile(s, "./basic/test_basic_native_iterator_persist_rejected.lua", config);
+    int64_t ret = 0;
+    CallAll(s, "test_native_iterator_persist_rejected", ret);
+    EXPECT_EQ(ret, 100);
+    FakeluaDeleteState(s);
+}
