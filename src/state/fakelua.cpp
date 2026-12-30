@@ -961,6 +961,10 @@ CVar PromoteConstBoxValueImpl(State *s, CVar val, ConstPromoteMemo &memo) {
             if (cl->func_ptr != nullptr && !IsInterpClosure(cl)) {
                 s->GetVM().RetainHandleForCodeAddr(cl->func_ptr);
             }
+            if ((val.flag_ & kPromoteConstFlagBit) != 0) {
+                val.flag_ &= ~(kPromoteConstFlagBit | kPromoteConstBoxFlagBit);
+                return val;
+            }
             auto &const_arena = s->GetHeap().GetAllocator(true);
             const int uv_cnt = cl->upvalue_count > 0 ? cl->upvalue_count : 0;
             auto *new_cl = static_cast<VarClosure *>(const_arena.Alloc(sizeof(VarClosure) + static_cast<size_t>(uv_cnt) * sizeof(CVar *)));

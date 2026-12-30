@@ -613,7 +613,8 @@ static inline void FlStoreUpvalueBox(State *state, CVar *box, CVar v) {
 // Apple arm64 的 Clang 19 降低 va_arg 时会崩溃，指针类型的 va_arg 也会。
 // 上值指针改为经复合字面量数组传入，避免在生成的 C 里使用 va_arg。
 static inline CVar FlMakeClosureFromArray(State *state, void *func_ptr, int upvalue_count, int expected_arg_count, int is_vararg, CVar *const *upvalues) {
-    VarClosure *cl = (VarClosure *) FlFastAlloc(state, sizeof(VarClosure) + upvalue_count * sizeof(CVar *), FL_IN_CONST_INIT);
+    bool is_const = FL_IN_CONST_INIT;
+    VarClosure *cl = (VarClosure *) FlFastAlloc(state, sizeof(VarClosure) + upvalue_count * sizeof(CVar *), is_const);
     cl->func_ptr = func_ptr;
     cl->upvalue_count = upvalue_count;
     cl->expected_arg_count = expected_arg_count;
@@ -626,6 +627,10 @@ static inline CVar FlMakeClosureFromArray(State *state, void *func_ptr, int upva
     res.type_ = VAR_CLOSURE;
     res.flag_ = 0;
     res.data_.cl = cl;
+    if (UNLIKELY(is_const)) {
+        res.flag_ = CONST_FLAG;
+        res = FakeluaPromoteConstBoxValue(state, res);
+    }
     return res;
 }
 
@@ -633,7 +638,8 @@ static inline CVar FlMakeClosureFromArray(State *state, void *func_ptr, int upva
     FlMakeClosureFromArray((state), (func_ptr), (upvalue_count), (expected_arg_count), (is_vararg), (CVar *[]){__VA_ARGS__})
 
 static inline CVar FlMakeClosure0(State *state, void *func_ptr, int expected_arg_count, int is_vararg) {
-    VarClosure *cl = (VarClosure *) FlFastAlloc(state, sizeof(VarClosure), FL_IN_CONST_INIT);
+    bool is_const = FL_IN_CONST_INIT;
+    VarClosure *cl = (VarClosure *) FlFastAlloc(state, sizeof(VarClosure), is_const);
     cl->func_ptr = func_ptr;
     cl->upvalue_count = 0;
     cl->expected_arg_count = expected_arg_count;
@@ -643,11 +649,16 @@ static inline CVar FlMakeClosure0(State *state, void *func_ptr, int expected_arg
     res.type_ = VAR_CLOSURE;
     res.flag_ = 0;
     res.data_.cl = cl;
+    if (UNLIKELY(is_const)) {
+        res.flag_ = CONST_FLAG;
+        res = FakeluaPromoteConstBoxValue(state, res);
+    }
     return res;
 }
 
 static inline CVar FlMakeClosure1(State *state, void *func_ptr, int expected_arg_count, int is_vararg, CVar *up0) {
-    VarClosure *cl = (VarClosure *) FlFastAlloc(state, sizeof(VarClosure) + sizeof(CVar *), FL_IN_CONST_INIT);
+    bool is_const = FL_IN_CONST_INIT;
+    VarClosure *cl = (VarClosure *) FlFastAlloc(state, sizeof(VarClosure) + sizeof(CVar *), is_const);
     cl->func_ptr = func_ptr;
     cl->upvalue_count = 1;
     cl->expected_arg_count = expected_arg_count;
@@ -658,6 +669,10 @@ static inline CVar FlMakeClosure1(State *state, void *func_ptr, int expected_arg
     res.type_ = VAR_CLOSURE;
     res.flag_ = 0;
     res.data_.cl = cl;
+    if (UNLIKELY(is_const)) {
+        res.flag_ = CONST_FLAG;
+        res = FakeluaPromoteConstBoxValue(state, res);
+    }
     return res;
 }
 
