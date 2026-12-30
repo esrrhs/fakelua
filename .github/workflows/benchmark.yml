@@ -1,0 +1,105 @@
+name: Benchmark Guardrail
+
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Benchmark vs Native Lua
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ runner.os }}-benchmark
+          max-size: 2G
+
+      - name: Cache CPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/CPM
+          key: cpm-${{ runner.os }}-${{ hashFiles('**/CMakeLists.txt', 'cmake/*.cmake') }}
+          restore-keys: |
+            cpm-${{ runner.os }}-
+
+      - name: Install build tools & LLVM/Clang dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev
+
+      - name: Build Native Lua 5.4.8 CLI
+        timeout-minutes: 15
+        run: |
+          git clone --depth 1 --branch v5.4.8 https://github.com/lua/lua.git
+          cd lua
+          make a -j$(nproc)
+          gcc -O2 -DLUA_USE_POSIX lua.c liblua.a -lm -o lua
+          sudo cp lua /usr/local/bin/lua
+          cd ..
+          rm -rf lua
+          /usr/local/bin/lua -v
+
+      - name: Configure & Build Release flua
+        run: |
+          mkdir -p ~/.cache/CPM
+          cmake -S . -B build-bench -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCPM_SOURCE_CACHE="$HOME/.cache/CPM" \
+            -DFAKELUA_BUILD_TESTS=OFF \
+            -DFAKELUA_BUILD_BENCHMARKS=OFF \
+            -DFAKELUA_WITH_NET=OFF \
+            -DFAKELUA_WITH_HTTP=OFF \
+            -DFAKELUA_WITH_URL=OFF \
+            -DFAKELUA_WITH_TIMER=OFF \
+            -DFAKELUA_WITH_RUNTIME=OFF \
+            -DFAKELUA_WITH_EVENT=OFF \
+            -DFAKELUA_WITH_MYSQL=OFF \
+            -DFAKELUA_WITH_REDIS=OFF \
+            -DFAKELUA_WITH_CRYPTO=OFF \
+            -DFAKELUA_WITH_COMPRESS=OFF \
+            -DFAKELUA_WITH_JSON=OFF \
+            -DFAKELUA_WITH_SERIALIZE=OFF \
+            -DFAKELUA_WITH_PROTOBUF=OFF \
+            -DFAKELUA_WITH_CONTAINER=OFF \
+            -DFAKELUA_WITH_YAML=OFF \
+            -DFAKELUA_WITH_XML=OFF \
+            -DFAKELUA_WITH_TOML=OFF \
+            -DFAKELUA_WITH_INI=OFF \
+            -DFAKELUA_WITH_CSV=OFF \
+            -DFAKELUA_WITH_SQLITE=OFF \
+            -DFAKELUA_WITH_PROCESS=OFF \
+            -DFAKELUA_WITH_LOG=OFF \
+            -DFAKELUA_WITH_RANDOM=OFF
+          cmake --build build-bench --target flua -j$(nproc)
+
+      - name: Run Benchmark Guardrails vs Native Lua
+        run: |
+          python3 tools/benchmark_guardrail.py \
+            --flua build-bench/bin/flua \
+            --lua /usr/local/bin/lua \
+            --suite benchmark/guardrail_suite.lua \
+            --config benchmark/guardrail_thresholds.json \
+            --warmup 1 \
+            --iters 5 \
+            --retries 1 \
+            --json-out reports/benchmark/results.json \
+            --summary-out reports/benchmark/summary.md
+
+      - name: Upload benchmark report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-guardrail-report
+          path: reports/benchmark/
+          if-no-files-found: warn

@@ -1,0 +1,109 @@
+{
+  "description": "CI performance red-line ratios: speedup = lua_median_ms / flua_median_ms (higher is better). Each threshold leaves ~30-40% headroom below Release baseline to tolerate shared GitHub Actions runner and compiler-version variance while catching real regressions.",
+  "metric": "speedup_vs_lua",
+  "backends": {
+    "interp": {
+      "jit_type": 2,
+      "label": "INTERP",
+      "min_geomean": 0.42
+    },
+    "tcc": {
+      "jit_type": 0,
+      "label": "TCC",
+      "min_geomean": 0.68
+    },
+    "gcc": {
+      "jit_type": 1,
+      "label": "GCC",
+      "min_geomean": 3.5
+    },
+    "llvm": {
+      "jit_type": 4,
+      "label": "LLVM",
+      "min_geomean": 3.5
+    }
+  },
+  "cases": {
+    "fib": {
+      "description": "Recursive Fibonacci fib(28) x8",
+      "min_speedup": {
+        "interp": 0.22,
+        "tcc": 0.85,
+        "gcc": 15,
+        "llvm": 30
+      }
+    },
+    "int_loop": {
+      "description": "Non-foldable integer LCG + modulo loop (4e6)",
+      "min_speedup": {
+        "interp": 0.38,
+        "tcc": 1.1,
+        "gcc": 3.8,
+        "llvm": 2.6
+      }
+    },
+    "float_poly": {
+      "description": "IEEE-754 floating-point Horner polynomial (2e6)",
+      "min_speedup": {
+        "interp": 0.48,
+        "tcc": 1.05,
+        "gcc": 12,
+        "llvm": 12
+      }
+    },
+    "sieve": {
+      "description": "Sieve of Eratosthenes n=50000 x16",
+      "min_speedup": {
+        "interp": 0.23,
+        "tcc": 0.38,
+        "gcc": 0.85,
+        "llvm": 0.8
+      }
+    },
+    "bubble_sort": {
+      "description": "Bubble sort n=300 x40 (array indexing & swaps)",
+      "min_speedup": {
+        "interp": 0.28,
+        "tcc": 0.48,
+        "gcc": 3.8,
+        "llvm": 3
+      }
+    },
+    "matmul": {
+      "description": "Dense integer matrix multiply 70x70 x8",
+      "min_speedup": {
+        "interp": 0.48,
+        "tcc": 0.6,
+        "gcc": 7.5,
+        "llvm": 5
+      }
+    },
+    "closure": {
+      "description": "Closure creation & upvalue mutation (4e5)",
+      "min_speedup": {
+        "interp": 0.4,
+        "tcc": 0.35,
+        "gcc": 1.5,
+        "llvm": 1.5
+      }
+    },
+    "hash_map": {
+      "description": "String-keyed hash table insert + lookup (5000 x16)",
+      "min_speedup": {
+        "interp": 0.85,
+        "tcc": 0.75,
+        "gcc": 1.35,
+        "llvm": 1.35
+      }
+    },
+    "string_ops": {
+      "description": "string.format / sub / find / concat (6e4)",
+      "min_speedup": {
+        "interp": 0.52,
+        "tcc": 0.55,
+        "gcc": 0.78,
+        "llvm": 0.8
+      }
+    }
+  }
+}
