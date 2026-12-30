@@ -2224,7 +2224,7 @@ void RegisterStringLibraryApi(State *s) {
                 case 'T': {
                     align_up(sizeof(size_t));
                     if (!check_available(sizeof(size_t))) ThrowFakeluaException("data string too short");
-                    uint64_t v;
+                    uint64_t v = 0;
                     PackMachine::ReadVal(buf + pos, &v, sizeof(size_t), pm.big_endian);
                     results.push_back(inter::NativeToFakeluaInt(state, static_cast<int64_t>(v)));
                     pos += sizeof(size_t);

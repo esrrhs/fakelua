@@ -548,7 +548,7 @@ bool InterpDoTail(State *s, FuncProto *&proto, VarClosure *&cl, CVar *const stk,
     }
     VarClosure *callee = fn.data_.cl;
     if (!IsInterpClosure(callee)) {
-        ret = inter::DispatchCallClosure(s, callee, call_args, nflat, IsGccClosure(callee) ? JIT_GCC : JIT_INTERP);
+        ret = inter::DispatchCallClosure(s, callee, call_args, nflat, IsGccClosure(callee) ? JIT_GCC : (IsLlvmClosure(callee) ? JIT_LLVM : JIT_INTERP));
         return false;
     }
     CVar packed[kMaxFunctionInputParams];
@@ -652,7 +652,7 @@ bool InterpDoStrMethod(State *s, FuncProto *&proto, VarClosure *&cl, CVar *const
         VarClosure *callee = fn.data_.cl;
         if (inst.c == kStrMethodTail) {
             if (!IsInterpClosure(callee)) {
-                ret = inter::DispatchCallClosure(s, callee, call_args, nflat, IsGccClosure(callee) ? JIT_GCC : JIT_INTERP);
+                ret = inter::DispatchCallClosure(s, callee, call_args, nflat, IsGccClosure(callee) ? JIT_GCC : (IsLlvmClosure(callee) ? JIT_LLVM : JIT_INTERP));
                 return false;
             }
             CVar packed[kMaxFunctionInputParams];
@@ -663,7 +663,7 @@ bool InterpDoStrMethod(State *s, FuncProto *&proto, VarClosure *&cl, CVar *const
         if (IsInterpClosure(callee) && !callee->is_vararg && callee->expected_arg_count == nflat && nflat <= static_cast<int>(kMaxFunctionInputParams)) {
             mret = InterpExecuteInContext(s, AsInterpProto(callee->func_ptr), call_args, nflat, callee);
         } else {
-            mret = inter::DispatchCallClosure(s, callee, call_args, nflat, IsGccClosure(callee) ? JIT_GCC : JIT_INTERP);
+            mret = inter::DispatchCallClosure(s, callee, call_args, nflat, IsGccClosure(callee) ? JIT_GCC : (IsLlvmClosure(callee) ? JIT_LLVM : JIT_INTERP));
         }
         interp_rt::VmWrite<HasBoxes>(stk, boxp, inst.a, inst.c == 0 ? mret : interp_rt::UnboxMulti(mret, 0));
         return true;
@@ -1101,7 +1101,7 @@ CVar InterpreterExecuteT(State *s, FuncProto *proto, const CVar *args, int arg_c
             if (IsInterpClosure(callee) && !callee->is_vararg && callee->expected_arg_count == nflat && nflat <= static_cast<int>(kMaxFunctionInputParams)) {
                 ret = InterpExecuteInContext(s, AsInterpProto(callee->func_ptr), call_args, nflat, callee);
             } else {
-                ret = inter::DispatchCallClosure(s, callee, call_args, nflat, IsGccClosure(callee) ? JIT_GCC : JIT_INTERP);
+                ret = inter::DispatchCallClosure(s, callee, call_args, nflat, IsGccClosure(callee) ? JIT_GCC : (IsLlvmClosure(callee) ? JIT_LLVM : JIT_INTERP));
             }
             VM_W(inst.a, inst.c == 0 ? ret : interp_rt::UnboxMulti(ret, 0));
             VM_DISPATCH_NEXT();

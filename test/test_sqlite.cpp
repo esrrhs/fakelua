@@ -293,3 +293,13 @@ TEST(test_sqlite, constraint_bind_reset_and_open_error_contracts) {
         EXPECT_FALSE(std::filesystem::exists(missing));
     }
 }
+
+TEST(test_sqlite, prepare_rejects_empty_and_comment_only_sql) {
+    FakeluaStateGuard state;
+    CompileFile(state.GetState(), "./sqlite/test_sqlite_prepare_empty_sql.lua", {});
+    for (auto backend: AllJitTypes()) {
+        int64_t result = 0;
+        Call(state.GetState(), backend, "test_sqlite_prepare_empty_sql", result);
+        EXPECT_EQ(result, 1) << JitTypeName(backend);
+    }
+}

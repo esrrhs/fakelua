@@ -163,19 +163,23 @@ void RegisterOsLibraryApi(State *s) {
 
         // Convert to tm
         std::tm tm_buf{};
+        bool tm_ok = false;
 #if defined(_WIN32)
         if (use_utc) {
-            gmtime_s(&tm_buf, &t_val);
+            tm_ok = (gmtime_s(&tm_buf, &t_val) == 0);
         } else {
-            localtime_s(&tm_buf, &t_val);
+            tm_ok = (localtime_s(&tm_buf, &t_val) == 0);
         }
 #else
         if (use_utc) {
-            gmtime_r(&t_val, &tm_buf);
+            tm_ok = (gmtime_r(&t_val, &tm_buf) != nullptr);
         } else {
-            localtime_r(&t_val, &tm_buf);
+            tm_ok = (localtime_r(&t_val, &tm_buf) != nullptr);
         }
 #endif
+        if (!tm_ok) {
+            ThrowFakeluaException("date result cannot be represented in this installation");
+        }
 
         // "*t" format: return a table with date fields
         if (fmt == "*t") {
@@ -190,6 +194,39 @@ void RegisterOsLibraryApi(State *s) {
             TableHelper::SetTableStrId(state, tbl_cvar, "yday", inter::NativeToFakeluaInt(state, static_cast<int64_t>(tm_buf.tm_yday) + 1));
             TableHelper::SetTableStrId(state, tbl_cvar, "isdst", inter::NativeToFakeluaBool(state, tm_buf.tm_isdst > 0));
             return tbl_cvar;
+        }
+
+        if (fmt.empty()) {
+            return inter::NativeToFakeluaStringView(state, "");
+        }
+
+        // Validate strftime conversion specifiers (matches Lua's L_STRFTIMEOPTIONS)
+        // so invalid specifiers raise a Lua error instead of triggering Windows UCRT abort().
+        constexpr std::string_view kValidSingleSpec = "aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%";
+#if !defined(_WIN32)
+        constexpr std::string_view kValidESpec = "cCxXyY";
+        constexpr std::string_view kValidOSpec = "deHImMSuUVwWy";
+#endif
+        for (size_t i = 0; i < fmt.size(); ++i) {
+            if (fmt[i] != '%') continue;
+            if (i + 1 >= fmt.size()) {
+                ThrowFakeluaException("invalid conversion specifier '%'");
+            }
+            char spec = fmt[++i];
+            if (kValidSingleSpec.find(spec) != std::string_view::npos) {
+                continue;
+            }
+#if !defined(_WIN32)
+            if ((spec == 'E' || spec == 'O') && i + 1 < fmt.size()) {
+                char sub = fmt[++i];
+                const std::string_view allowed = (spec == 'E') ? kValidESpec : kValidOSpec;
+                if (allowed.find(sub) != std::string_view::npos) {
+                    continue;
+                }
+                ThrowFakeluaException(std::string("invalid conversion specifier '%") + spec + sub + "'");
+            }
+#endif
+            ThrowFakeluaException(std::string("invalid conversion specifier '%") + spec + "'");
         }
 
         // Format

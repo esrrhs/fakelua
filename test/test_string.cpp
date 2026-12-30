@@ -1375,3 +1375,14 @@ TEST(test_string, string_compare_rejects_non_string_arguments) {
     }
     FakeluaDeleteState(s);
 }
+
+TEST(test_string, pack_unpack_size_t_roundtrip) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    CompileConfig config;
+    CompileFile(s, "./string/test_string_pack_unpack_size_t.lua", config);
+    int64_t ret = 0;
+    CallAll(s, "test_string_pack_unpack_size_t", ret);
+    EXPECT_EQ(ret, 1);
+    FakeluaDeleteState(s);
+}

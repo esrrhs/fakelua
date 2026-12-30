@@ -4651,3 +4651,73 @@ TEST(jitter, llvm_jit_runs_debug_and_release_modes) {
     }
 }
 #endif
+
+static void RegisterTestClosureSlots(State *s, std::unordered_map<std::string, CVar> *slots) {
+    RegisterNativeFunction(s, "test_save_closure", 2, false, [slots](State *st, CVar *args, int n) -> CVar {
+        std::string key = inter::FakeluaToNativeString(st, inter::GetNativeArg(st, args, n, 0));
+        (*slots)[key] = inter::GetNativeArg(st, args, n, 1);
+        return inter::NativeToFakeluaInt(st, 1);
+    });
+    RegisterNativeFunction(s, "test_load_closure", 1, false, [slots](State *st, CVar *args, int n) -> CVar {
+        std::string key = inter::FakeluaToNativeString(st, inter::GetNativeArg(st, args, n, 0));
+        auto it = slots->find(key);
+        return it != slots->end() ? it->second : inter::NativeToFakeluaNil(st);
+    });
+}
+
+TEST(jitter, redefine_function_retains_saved_closure_handle) {
+    for (auto type: AllJitTypes()) {
+        State *s = FakeluaNewState();
+        ASSERT_NE(s, nullptr);
+        std::unordered_map<std::string, CVar> slots;
+        RegisterTestClosureSlots(s, &slots);
+        CompileConfig cfg;
+        DisableAllJit(cfg);
+        cfg.disable_jit[type] = false;
+        cfg.debug_mode = false;
+        CompileFile(s, "./jit/test_jit_redefine_saved_closure_v1.lua", cfg);
+        CompileFile(s, "./jit/test_jit_redefine_saved_closure_v2.lua", cfg);
+        int64_t ret = 0;
+        Call(s, type, "call_saved_and_new_redefined_target", ret);
+        EXPECT_EQ(ret, 1) << JitTypeName(type);
+        FakeluaDeleteState(s);
+    }
+}
+
+TEST(jitter, cross_backend_llvm_tcc_gcc_closure_error_boundary) {
+    if (!JitHostBackend(JIT_LLVM)) {
+        GTEST_SKIP() << "LLVM JIT backend is not enabled";
+    }
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    std::unordered_map<std::string, CVar> slots;
+    RegisterTestClosureSlots(s, &slots);
+
+    CompileConfig tcc_cfg;
+    DisableAllJit(tcc_cfg);
+    tcc_cfg.disable_jit[JIT_TCC] = false;
+    tcc_cfg.debug_mode = false;
+    CompileFile(s, "./jit/test_jit_cross_backend_tcc_closure.lua", tcc_cfg);
+
+    CompileConfig llvm_cfg;
+    DisableAllJit(llvm_cfg);
+    llvm_cfg.disable_jit[JIT_LLVM] = false;
+    llvm_cfg.debug_mode = false;
+    CompileFile(s, "./jit/test_jit_cross_backend_llvm_closure.lua", llvm_cfg);
+
+    int64_t ret = 0;
+    Call(s, JIT_LLVM, "call_tcc_from_llvm", ret);
+    EXPECT_EQ(ret, 1);
+
+    CompileConfig gcc_cfg;
+    DisableAllJit(gcc_cfg);
+    gcc_cfg.disable_jit[JIT_GCC] = false;
+    gcc_cfg.debug_mode = false;
+    CompileFile(s, "./jit/test_jit_cross_backend_gcc_caller.lua", gcc_cfg);
+
+    ret = 0;
+    Call(s, JIT_GCC, "call_llvm_from_gcc", ret);
+    EXPECT_EQ(ret, 1);
+
+    FakeluaDeleteState(s);
+}

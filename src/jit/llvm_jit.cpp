@@ -161,6 +161,7 @@ void LlvmJitter::Compile(const ParseResult &pr, const GenResult &gr, const Compi
         }
         init_ptr = handle->LookupSymbol(kInitFunctionName);
     }
+    s_->RetainJitHandle(handle);
     if (init_ptr) {
         State::ConstAllocScope const_alloc(s_);
         inter::DispatchCall(s_, init_ptr, nullptr, 0, JIT_LLVM);

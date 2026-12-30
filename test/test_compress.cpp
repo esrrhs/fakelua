@@ -474,3 +474,14 @@ TEST(test_compress, non_numeric_level_arguments_fall_back_to_default_levels) {
     CallAll(state.GetState(), "test_compress_level_defaults", result);
     EXPECT_EQ(result, 1);
 }
+
+TEST(test_compress, lz4_incompressible_64kb_and_256kb) {
+    State *s = FakeluaNewState();
+    ASSERT_NE(s, nullptr);
+    CompileConfig config;
+    CompileFile(s, "./compress/test_compress_lz4_large_incompressible.lua", config);
+    int64_t ret = 0;
+    CallAll(s, "CompressTest.test_lz4_incompressible_64kb_and_256kb", ret);
+    EXPECT_EQ(ret, 1);
+    FakeluaDeleteState(s);
+}
