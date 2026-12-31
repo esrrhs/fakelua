@@ -14,18 +14,18 @@ typedef unsigned short uint16_t;
 typedef unsigned int uint32_t;
 typedef unsigned long long uint64_t;
 
-static const int8_t INT8_MAX = 127;
-static const int8_t INT8_MIN = (-128);
-static const uint8_t UINT8_MAX = 255;
-static const int16_t INT16_MAX = 32767;
-static const int16_t INT16_MIN = (-32768);
-static const uint16_t UINT16_MAX = 65535;
-static const int32_t INT32_MAX = 2147483647;
-static const int32_t INT32_MIN = (-2147483647 - 1);
-static const uint32_t UINT32_MAX = 4294967295U;
-static const int64_t INT64_MAX = 9223372036854775807LL;
-static const int64_t INT64_MIN = (-9223372036854775807LL - 1);
-static const uint64_t UINT64_MAX = 18446744073709551615ULL;
+static const int8_t FL_INT8_MAX = 127;
+static const int8_t FL_INT8_MIN = (-128);
+static const uint8_t FL_UINT8_MAX = 255;
+static const int16_t FL_INT16_MAX = 32767;
+static const int16_t FL_INT16_MIN = (-32768);
+static const uint16_t FL_UINT16_MAX = 65535;
+static const int32_t FL_INT32_MAX = 2147483647;
+static const int32_t FL_INT32_MIN = (-2147483647 - 1);
+static const uint32_t FL_UINT32_MAX = 4294967295U;
+static const int64_t FL_INT64_MAX = 9223372036854775807LL;
+static const int64_t FL_INT64_MIN = (-9223372036854775807LL - 1);
+static const uint64_t FL_UINT64_MAX = 18446744073709551615ULL;
 
 /* ---- stdlib ---- */
 extern void abort(void);
@@ -38,10 +38,10 @@ extern long labs(long);
 extern long long llabs(long long);
 extern int rand(void);
 extern void srand(unsigned);
-static const int RAND_MAX = 2147483647;
+static const int FL_RAND_MAX = 2147483647;
 
 /* ---- assert ---- */
-static inline void assert(int cond) {
+static inline void FlAssert(int cond) {
     if (!cond) abort();
 }
 

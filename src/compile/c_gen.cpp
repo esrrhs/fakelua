@@ -284,6 +284,138 @@ bool CGen::ClassifyLiteralKey(const SyntaxTreeInterfacePtr &exp, LiteralKeyInfo 
 }
 
 // 核心编译入口函数：为输入的 AST、推断结果及配置生成 C 代码
+
+// TCC 把复合字面量初始化编译成 memset 调用。动态运算结果若写成 (CVar){...} 赋值，
+// 内层循环每次都会调用 memset。改成逐字段写入，语义保持：未写出的字段清零，flag 未指定时为 0。
+std::string RewriteCVarCompoundAssign(const std::string &src) {
+    std::string out;
+    out.reserve(src.size() + 1024);
+    const std::string needle = " = (CVar){";
+    size_t i = 0;
+    auto copy_literal = [&](size_t &pos) {
+        const char quote = src[pos];
+        out.push_back(src[pos++]);
+        while (pos < src.size()) {
+            out.push_back(src[pos]);
+            if (src[pos] == '\\' && pos + 1 < src.size()) {
+                out.push_back(src[pos + 1]);
+                pos += 2;
+                continue;
+            }
+            if (src[pos] == quote) {
+                ++pos;
+                break;
+            }
+            ++pos;
+        }
+    };
+    while (i < src.size()) {
+        if (src[i] == '"' || src[i] == '\'') {
+            copy_literal(i);
+            continue;
+        }
+        if (src.compare(i, needle.size(), needle) != 0) {
+            out.push_back(src[i++]);
+            continue;
+        }
+        const size_t pos = i;
+        size_t lhs_end = pos;
+        size_t lhs_begin = lhs_end;
+        while (lhs_begin > 0) {
+            const char c = src[lhs_begin - 1];
+            if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '>' || c == '-' || c == '[' || c == ']') {
+                --lhs_begin;
+                continue;
+            }
+            break;
+        }
+        const std::string lhs = src.substr(lhs_begin, lhs_end - lhs_begin);
+        const bool decl = lhs_begin >= 5 && src.compare(lhs_begin - 5, 5, "CVar ") == 0;
+        if (lhs.empty() || decl) {
+            out.append(src, i, needle.size());
+            i += needle.size();
+            continue;
+        }
+        size_t j = pos + needle.size();
+        int depth = 1;
+        while (j < src.size() && depth > 0) {
+            if (src[j] == '{') ++depth;
+            else if (src[j] == '}') --depth;
+            ++j;
+        }
+        if (depth != 0 || j >= src.size() || src[j] != ';') {
+            out.append(src, i, needle.size());
+            i += needle.size();
+            continue;
+        }
+        const std::string body = src.substr(pos + needle.size(), (j - 1) - (pos + needle.size()));
+        auto field = [&](const std::string &key) -> std::string {
+            size_t k = std::string::npos;
+            int scan = 0;
+            for (size_t p = 0; p + key.size() <= body.size(); ++p) {
+                if (body[p] == '{' || body[p] == '(') ++scan;
+                else if (body[p] == '}' || body[p] == ')') --scan;
+                else if (scan == 0 && body.compare(p, key.size(), key) == 0) {
+                    k = p;
+                    break;
+                }
+            }
+            if (k == std::string::npos) return {};
+            size_t v = k + key.size();
+            while (v < body.size() && body[v] == ' ') ++v;
+            int d = 0;
+            size_t e = v;
+            while (e < body.size()) {
+                if (body[e] == '(' || body[e] == '{') ++d;
+                else if (body[e] == ')' || body[e] == '}') --d;
+                else if (body[e] == ',' && d == 0) break;
+                ++e;
+            }
+            auto val = body.substr(v, e - v);
+            while (!val.empty() && val.back() == ' ') val.pop_back();
+            return val;
+        };
+        const std::string ty = field(".type_ =");
+        if (ty.empty()) {
+            out.append(src, i, needle.size());
+            i += needle.size();
+            continue;
+        }
+        std::string data_field;
+        std::string data_val;
+        for (const char *f : {".data_.i =", ".data_.f =", ".data_.b =", ".data_.s =", ".data_.t ="}) {
+            auto v = field(f);
+            if (!v.empty()) {
+                data_field = f;
+                data_field.resize(data_field.size() - 2);
+                data_val = v;
+                break;
+            }
+        }
+        // lhs 已经写入 out，需要从 out 末尾去掉它，再写逐字段赋值。
+        if (out.size() >= lhs.size() && out.compare(out.size() - lhs.size(), lhs.size(), lhs) == 0) {
+            out.resize(out.size() - lhs.size());
+        }
+        out += "{ ";
+        out += lhs;
+        out += ".type_ = ";
+        out += ty;
+        out += "; ";
+        out += lhs;
+        out += ".flag_ = 0; ";
+        if (!data_field.empty()) {
+            out += lhs;
+            out += data_field;
+            out += " = ";
+            out += data_val;
+            out += "; ";
+        }
+        out += "}";
+        i = j + 1;
+    }
+    return out;
+}
+
 GenResult CGen::Generate(const ParseResult &pr, const InferResult &ir, const AnalysisResult &ar, const CompileConfig &cfg) {
     LOG_DEBUG(s_, "engine", "start CGen::Generate {}", pr.file_name);
 
@@ -393,6 +525,7 @@ GenResult CGen::Build(const ParseResult &pr, const CompileConfig &cfg) {
     GenerateBindings();
     gr.c_body = GetSectionStr(Section::Includes) + GetSectionStr(Section::StringDecls) + GetSectionStr(Section::Headers) + GetSectionStr(Section::Globals) + GetSectionStr(Section::Decls) +
                 GetSectionStr(Section::Impls) + GetSectionStr(Section::Bindings);
+    gr.c_body = RewriteCVarCompoundAssign(gr.c_body);
     {
         CRuntimeAssemblyOptions opts;
         opts.jit_type = JIT_GCC;
@@ -2432,7 +2565,7 @@ void CGen::CompileTypedNumericForLoop(const std::shared_ptr<SyntaxTreeForLoop> &
         if (loop_type == T_INT) {
             Out() << GenTab() << stop_var << " = 0;\n";
             if (step_int_val > 0) {
-                Out() << GenTab() << "for (; " << ctrl_var << " <= " << end_var << " && !" << stop_var << "; " << ctrl_var << " >= INT64_MAX - " << FormatCInt64Literal(step_int_val - 1) << " ? ("
+                Out() << GenTab() << "for (; " << ctrl_var << " <= " << end_var << " && !" << stop_var << "; " << ctrl_var << " >= FL_INT64_MAX - " << FormatCInt64Literal(step_int_val - 1) << " ? ("
                       << stop_var << " = 1) : (" << ctrl_var << " += " << FormatCInt64Literal(step_int_val) << ")) {\n";
             } else {
                 Out() << GenTab() << "for (; " << ctrl_var << " >= " << end_var << " && !" << stop_var << "; " << ctrl_var << " <= (-9223372036854775807LL - 1LL) - ("
@@ -3215,7 +3348,102 @@ std::string CGen::CompileBinop(const SyntaxTreeInterfacePtr &exp, const SyntaxTr
     };
 
     if (const auto it = kBinOpFuncs.find(op_kind); it != kBinOpFuncs.end()) {
-        if (it->second.second) {
+        // TCC 几乎不做内联：原先由宏展开的动态算术在这里直接展开为语句，避免每次运算一次函数调用。
+        const auto a = std::format("flua_inl_a_{}", tmp_var_counter_++);
+        const auto b = std::format("flua_inl_b_{}", tmp_var_counter_++);
+        auto begin_ab = [&]() {
+            func_temp_decls_ << "    CVar " << a << ";\n";
+            func_temp_decls_ << "    CVar " << b << ";\n";
+            Out() << GenTab() << a << " = " << l << ";\n";
+            Out() << GenTab() << b << " = " << r << ";\n";
+        };
+        const std::string both_int = "__builtin_expect(!!(" + a + ".type_ == VAR_INT && " + b + ".type_ == VAR_INT), 1)";
+        auto arith = [&](const char *sign) {
+            begin_ab();
+            Out() << GenTab() << "if (" << both_int << ") {\n";
+            Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = (int64_t) ((uint64_t) " << a
+                  << ".data_.i " << sign << " (uint64_t) " << b << ".data_.i)};\n";
+            Out() << GenTab() << "} else {\n";
+            Out() << GenTab() << "    FlCheckNum(" << a << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "    FlCheckNum(" << b << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_FLOAT, .flag_ = 0, .data_.f = FlCVarToDouble(" << a << ") " << sign
+                  << " FlCVarToDouble(" << b << ")};\n";
+            Out() << GenTab() << "}\n";
+        };
+        if (op_kind == BinOpKind::kPlus) {
+            arith("+");
+        } else if (op_kind == BinOpKind::kMinus) {
+            arith("-");
+        } else if (op_kind == BinOpKind::kStar) {
+            arith("*");
+        } else if (op_kind == BinOpKind::kSlash) {
+            begin_ab();
+            Out() << GenTab() << "FlCheckNum(" << a << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "FlCheckNum(" << b << ", &fl_spec_hint);\n";
+            Out() << GenTab() << tmp << " = (CVar){.type_ = VAR_FLOAT, .flag_ = 0, .data_.f = FlCVarToDouble(" << a << ") / FlCVarToDouble(" << b << ")};\n";
+        } else if (op_kind == BinOpKind::kPow) {
+            begin_ab();
+            Out() << GenTab() << "FlCheckNum(" << a << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "FlCheckNum(" << b << ", &fl_spec_hint);\n";
+            Out() << GenTab() << tmp << " = (CVar){.type_ = VAR_FLOAT, .flag_ = 0, .data_.f = pow(FlCVarToDouble(" << a << "), FlCVarToDouble(" << b << "))};\n";
+        } else if (op_kind == BinOpKind::kDoubleSlash) {
+            begin_ab();
+            Out() << GenTab() << "if (" << both_int << ") {\n";
+            Out() << GenTab() << "    int64_t __fl_ai = " << a << ".data_.i;\n";
+            Out() << GenTab() << "    int64_t __fl_bi = " << b << ".data_.i;\n";
+            Out() << GenTab() << "    if (__builtin_expect(!!(__fl_bi == 0), 0)) { FlRaise(_S, \"floor division by zero\", &fl_spec_hint); }\n";
+            Out() << GenTab() << "    if (__fl_bi == -1) {\n";
+            Out() << GenTab() << "        " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = (int64_t) (0ULL - (uint64_t) __fl_ai)};\n";
+            Out() << GenTab() << "    } else {\n";
+            Out() << GenTab() << "        int64_t __fl_q = __fl_ai / __fl_bi;\n";
+            Out() << GenTab() << "        int64_t __fl_r = __fl_ai % __fl_bi;\n";
+            Out() << GenTab() << "        if (__fl_r != 0 && ((__fl_r ^ __fl_bi) < 0)) { __fl_q -= 1; }\n";
+            Out() << GenTab() << "        " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = __fl_q};\n";
+            Out() << GenTab() << "    }\n";
+            Out() << GenTab() << "} else {\n";
+            Out() << GenTab() << "    FlCheckNum(" << a << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "    FlCheckNum(" << b << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_FLOAT, .flag_ = 0, .data_.f = floor(FlCVarToDouble(" << a << ") / FlCVarToDouble(" << b << "))};\n";
+            Out() << GenTab() << "}\n";
+        } else if (op_kind == BinOpKind::kMod) {
+            begin_ab();
+            Out() << GenTab() << "if (" << both_int << ") {\n";
+            Out() << GenTab() << "    int64_t __fl_ai = " << a << ".data_.i;\n";
+            Out() << GenTab() << "    int64_t __fl_bi = " << b << ".data_.i;\n";
+            Out() << GenTab() << "    if (__builtin_expect(!!(__fl_bi == 0), 0)) { FlRaise(_S, \"modulo by zero\", &fl_spec_hint); }\n";
+            Out() << GenTab() << "    if (__fl_bi == -1) {\n";
+            Out() << GenTab() << "        " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = 0};\n";
+            Out() << GenTab() << "    } else {\n";
+            Out() << GenTab() << "        int64_t __fl_m = __fl_ai % __fl_bi;\n";
+            Out() << GenTab() << "        if (__fl_m != 0 && ((__fl_m ^ __fl_bi) < 0)) { __fl_m += __fl_bi; }\n";
+            Out() << GenTab() << "        " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = __fl_m};\n";
+            Out() << GenTab() << "    }\n";
+            Out() << GenTab() << "} else {\n";
+            Out() << GenTab() << "    FlCheckNum(" << a << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "    FlCheckNum(" << b << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "    double __fl_af = FlCVarToDouble(" << a << ");\n";
+            Out() << GenTab() << "    double __fl_bf = FlCVarToDouble(" << b << ");\n";
+            Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_FLOAT, .flag_ = 0, .data_.f = __fl_af - __fl_bf * floor(__fl_af / __fl_bf)};\n";
+            Out() << GenTab() << "}\n";
+        } else if (op_kind == BinOpKind::kBitAnd || op_kind == BinOpKind::kXor || op_kind == BinOpKind::kBitOr) {
+            const char *sign = op_kind == BinOpKind::kBitAnd ? "&" : (op_kind == BinOpKind::kXor ? "^" : "|");
+            begin_ab();
+            Out() << GenTab() << "{ int64_t __fl_ai = FlCheckInt(" << a << ", &fl_spec_hint); int64_t __fl_bi = FlCheckInt(" << b << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "  " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = (int64_t) ((uint64_t) __fl_ai " << sign << " (uint64_t) __fl_bi)}; }\n";
+        } else if (op_kind == BinOpKind::kRightShift || op_kind == BinOpKind::kLeftShift) {
+            const bool is_right = op_kind == BinOpKind::kRightShift;
+            begin_ab();
+            Out() << GenTab() << "{ int64_t __fl_ai = FlCheckInt(" << a << ", &fl_spec_hint); int64_t __fl_bi = FlCheckInt(" << b << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "  uint64_t __fl_ua = (uint64_t) __fl_ai; int64_t __fl_sr;\n";
+            if (is_right) {
+                Out() << GenTab() << "  if (__fl_bi < 0) { uint64_t __fl_nb = 0ULL - (uint64_t) __fl_bi; __fl_sr = (__fl_nb >= 64ULL) ? 0 : (int64_t) (__fl_ua << __fl_nb); }\n";
+                Out() << GenTab() << "  else { __fl_sr = ((uint64_t) __fl_bi >= 64ULL) ? 0 : (int64_t) (__fl_ua >> (uint64_t) __fl_bi); }\n";
+            } else {
+                Out() << GenTab() << "  if (__fl_bi < 0) { uint64_t __fl_nb = 0ULL - (uint64_t) __fl_bi; __fl_sr = (__fl_nb >= 64ULL) ? 0 : (int64_t) (__fl_ua >> __fl_nb); }\n";
+                Out() << GenTab() << "  else { __fl_sr = ((uint64_t) __fl_bi >= 64ULL) ? 0 : (int64_t) (__fl_ua << (uint64_t) __fl_bi); }\n";
+            }
+            Out() << GenTab() << "  " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = __fl_sr}; }\n";
+        } else if (it->second.second) {
             Out() << GenTab() << std::format("{} = {}({}, {}, &fl_spec_hint);\n", tmp, it->second.first, l, r);
         } else {
             Out() << GenTab() << std::format("{} = {}({}, {});\n", tmp, it->second.first, l, r);
@@ -3272,13 +3500,34 @@ std::string CGen::CompileUnop(const SyntaxTreeInterfacePtr &exp, const SyntaxTre
     const auto r = std::format("({})", right_str);
 
     if (op_kind == UnOpKind::kNot) {
-        Out() << GenTab() << std::format("{} = FlOpNot({});\n", tmp, r);
+        Out() << GenTab() << tmp << " = (CVar){.type_ = VAR_BOOL, .flag_ = 0, .data_.b = !FlIsTrue(" << r << ")};\n";
     } else if (op_kind == UnOpKind::kMinus) {
-        Out() << GenTab() << std::format("{} = FlOpUnaryMinus({}, &fl_spec_hint);\n", tmp, r);
+        const auto a = std::format("flua_inl_a_{}", tmp_var_counter_++);
+        func_temp_decls_ << "    CVar " << a << ";\n";
+        Out() << GenTab() << a << " = " << r << ";\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << a << ".type_ == VAR_INT), 1)) {\n";
+        Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = (int64_t) (0ULL - (uint64_t) " << a << ".data_.i)};\n";
+        Out() << GenTab() << "} else {\n";
+        Out() << GenTab() << "    FlCheckNum(" << a << ", &fl_spec_hint);\n";
+        Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_FLOAT, .flag_ = 0, .data_.f = -" << a << ".data_.f};\n";
+        Out() << GenTab() << "}\n";
     } else if (op_kind == UnOpKind::kBitNot) {
-        Out() << GenTab() << std::format("{} = FlOpBitNot({}, &fl_spec_hint);\n", tmp, r);
+        Out() << GenTab() << "{ int64_t __fl_ai = FlCheckInt(" << r << ", &fl_spec_hint);\n";
+        Out() << GenTab() << "  " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = (int64_t) (~(uint64_t) __fl_ai)}; }\n";
     } else if (op_kind == UnOpKind::kNumberSign) {
-        Out() << GenTab() << std::format("{} = FlOpLen({}, &fl_spec_hint);\n", tmp, r);
+        const auto a = std::format("flua_inl_a_{}", tmp_var_counter_++);
+        func_temp_decls_ << "    CVar " << a << ";\n";
+        Out() << GenTab() << a << " = " << r << ";\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << a << ".type_ == VAR_STRING), 1)) {\n";
+        Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = (int64_t) " << a << ".data_.s->size_};\n";
+        Out() << GenTab() << "} else if (" << a << ".type_ == VAR_STRINGID) {\n";
+        Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = (int64_t) ((VarString *) " << a << ".data_.i)->size_};\n";
+        Out() << GenTab() << "} else if (" << a << ".type_ == VAR_TABLE) {\n";
+        Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = FlGetTableSeqLen(" << a << ".data_.t)};\n";
+        Out() << GenTab() << "} else {\n";
+        Out() << GenTab() << "    FlRaise(_S, \"attempt to get length of a non-string/table value\", &fl_spec_hint);\n";
+        Out() << GenTab() << "    " << tmp << " = kNil;\n";
+        Out() << GenTab() << "}\n";
     } else {
         ThrowError("unary operator not supported", op);
     }
@@ -3368,7 +3617,7 @@ std::string CGen::CompileRawNativeArithBinop(const SyntaxTreeInterfacePtr &left,
         if (result_type == T_INT) {
             const auto ntmp = std::format("flua_native_{}", tmp_var_counter_++);
             func_temp_decls_ << "    int64_t " << ntmp << ";\n";
-            Out() << GenTab() << std::format("{{ int64_t __fl_ma = ({}), __fl_mb = ({}); if (__builtin_expect(!!(__fl_mb == 0), 0)) {{ FlRaise(_S, \"modulo by zero\", &fl_spec_hint); {} = 0; }} else if (__builtin_expect(!!(__fl_ma == INT64_MIN && __fl_mb == -1), 0)) {{ {} = 0; }} else {{ int64_t __fl_mr = __fl_ma % __fl_mb; if (__fl_mr != 0 && ((__fl_mr < 0) != (__fl_mb < 0))) __fl_mr += __fl_mb; {} = __fl_mr; }} }}\n", left_native, right_native, ntmp, ntmp, ntmp);
+            Out() << GenTab() << std::format("{{ int64_t __fl_ma = ({}), __fl_mb = ({}); if (__builtin_expect(!!(__fl_mb == 0), 0)) {{ FlRaise(_S, \"modulo by zero\", &fl_spec_hint); {} = 0; }} else if (__builtin_expect(!!(__fl_ma == FL_INT64_MIN && __fl_mb == -1), 0)) {{ {} = 0; }} else {{ int64_t __fl_mr = __fl_ma % __fl_mb; if (__fl_mr != 0 && ((__fl_mr < 0) != (__fl_mb < 0))) __fl_mr += __fl_mb; {} = __fl_mr; }} }}\n", left_native, right_native, ntmp, ntmp, ntmp);
             return ntmp;
         }
         const auto ntmp = std::format("flua_native_{}", tmp_var_counter_++);
@@ -4375,7 +4624,7 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
     }
     if (method_name == "random") {
         if (raw_args.empty()) {
-            Out() << GenTab() << tmp << " = (CVar){.type_ = VAR_FLOAT, .data_.f = (double)rand() / ((double)RAND_MAX + 1.0)};\n";
+            Out() << GenTab() << tmp << " = (CVar){.type_ = VAR_FLOAT, .data_.f = (double)rand() / ((double)FL_RAND_MAX + 1.0)};\n";
         } else if (raw_args.size() == 1) {
             std::string arg = CompileExp(raw_args[0]);
             const auto a_tmp = std::format("flua_rnd_a_{}", tmp_var_counter_++);

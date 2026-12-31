@@ -933,7 +933,7 @@ end
                 temp_counter = temp_counter + 1
                 local u = tostring(temp_counter)
                 if #node.args == 0 then
-                    emit(result .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = (double)rand() / ((double)RAND_MAX + 1.0)};")
+                    emit(result .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = (double)rand() / ((double)FL_RAND_MAX + 1.0)};")
                 elseif #node.args == 1 then
                     local a, v, rv = "flua_rnd_a_" .. u, "flua_val_" .. u, "flua_rv_" .. u
                     temps[#temps + 1] = "CVar " .. a .. ";"
@@ -1206,7 +1206,7 @@ end
                     local lm = materialize(l)
                     local rm = materialize(r)
                     emit("if (__builtin_expect(!!(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT && " .. rm .. ".data_.i != 0), 1)) {")
-                    emit("    if (" .. lm .. ".data_.i == INT64_MIN && " .. rm .. ".data_.i == -1) { " .. t .. " = " .. lm .. "; } else {")
+                    emit("    if (" .. lm .. ".data_.i == FL_INT64_MIN && " .. rm .. ".data_.i == -1) { " .. t .. " = " .. lm .. "; } else {")
                     emit("        int64_t __fl_q = (" .. lm .. ").data_.i / (" .. rm .. ").data_.i;")
                     emit("        int64_t __fl_rem = (" .. lm .. ").data_.i % (" .. rm .. ").data_.i;")
                     emit("        if (__fl_rem != 0 && ((__fl_rem < 0) != ((" .. rm .. ").data_.i < 0))) __fl_q -= 1;")
@@ -1219,7 +1219,7 @@ end
                     local lm = materialize(l)
                     local rm = materialize(r)
                     emit("if (__builtin_expect(!!(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT && " .. rm .. ".data_.i != 0), 1)) {")
-                    emit("    if (" .. lm .. ".data_.i == INT64_MIN && " .. rm .. ".data_.i == -1) {")
+                    emit("    if (" .. lm .. ".data_.i == FL_INT64_MIN && " .. rm .. ".data_.i == -1) {")
                     emit("        " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = 0};")
                     emit("    } else {")
                     emit("        int64_t __fl_m = (" .. lm .. ").data_.i % (" .. rm .. ").data_.i;")

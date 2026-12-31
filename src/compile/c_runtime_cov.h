@@ -160,7 +160,7 @@ static inline bool FlTableHasIntKey(VarTable *t, int64_t k) {
 
 /* 从 base 起向上数连续存在的整数键，返回前缀长度。*/
 static inline int64_t FlSeqScanFrom(VarTable *t, int64_t base) {
-    while (base < INT64_MAX && FlTableHasIntKey(t, base + 1)) {
+    while (base < FL_INT64_MAX && FlTableHasIntKey(t, base + 1)) {
         base++;
     }
     return base;
@@ -202,7 +202,7 @@ static inline void FlSeqNoteIntSet(VarTable *t, int64_t k, bool is_nil) {
         return;
     }
     /* 只有正好补上 t[len+1] 才会延长前缀，随后继续吸收先前写入的更高键。*/
-    if (t->seq_len_ < INT64_MAX && k == t->seq_len_ + 1) {
+    if (t->seq_len_ < FL_INT64_MAX && k == t->seq_len_ + 1) {
         t->seq_len_ = FlSeqScanFrom(t, k);
     }
 }
@@ -341,14 +341,14 @@ static inline CVar FlSliceMulti(State *state, CVar v, uint32_t start_idx) {
 }
 
 /* 2^63：精确 double，也是第一个无法放入 int64 的整数。
- * (double)INT64_MAX 会向上舍入成这个值，因此不能用 <= (double)INT64_MAX。 */
+ * (double)FL_INT64_MAX 会向上舍入成这个值，因此不能用 <= (double)FL_INT64_MAX。 */
 static const double FL_INT64_FLOAT_EXCL = 9223372036854775808.0;
 
 static inline int FlDoubleFitsInt64(double d, int64_t *out) {
     double ip;
     if (d != d) return 0;
     if (modf(d, &ip) != 0.0) return 0;
-    if (ip < (double) INT64_MIN || ip >= FL_INT64_FLOAT_EXCL) return 0;
+    if (ip < (double) FL_INT64_MIN || ip >= FL_INT64_FLOAT_EXCL) return 0;
     *out = (int64_t) ip;
     return 1;
 }
@@ -1115,7 +1115,7 @@ static inline CVar FlNewTableSpec(void *spec, SpecGetFn get_fn, SpecSetFn set_fn
 }
 
 static inline bool FlIntFloatEqual(int64_t i, double f) {
-    return (double) i == f && f >= (double) INT64_MIN && f < FL_INT64_FLOAT_EXCL && (int64_t) f == i;
+    return (double) i == f && f >= (double) FL_INT64_MIN && f < FL_INT64_FLOAT_EXCL && (int64_t) f == i;
 }
 
 static inline bool FlVarEqual(CVar a, CVar b) {
@@ -1136,8 +1136,17 @@ static inline bool FlVarEqual(CVar a, CVar b) {
                 if (sa->size_ != sb->size_) return false;
                 return memcmp(sa->data_, sb->data_, (size_t) sa->size_) == 0;
             }
-            case VAR_STRINGID:
-                return a.data_.i == b.data_.i;
+            case VAR_STRINGID: {
+                if (a.data_.i == b.data_.i) {
+                    return true;
+                }
+                VarString *sa = (VarString *) a.data_.i;
+                VarString *sb = (VarString *) b.data_.i;
+                if (sa->size_ != sb->size_) {
+                    return false;
+                }
+                return memcmp(sa->data_, sb->data_, (size_t) sa->size_) == 0;
+            }
             case VAR_TABLE:
                 return a.data_.t == b.data_.t;
             case VAR_CLOSURE:
@@ -1318,7 +1327,7 @@ static inline uint32_t NextPowerOfTwo(uint32_t v) {
 static inline bool FlTableInsertRaw(VarTable *tbl, CVar key, CVar val, uint32_t hash) {
     uint32_t mask = tbl->bucket_count_ - 1;
     uint32_t total_nodes = tbl->bucket_count_ + tbl->bucket_count_ / 2;
-    assert(tbl->count_ < total_nodes);
+    FlAssert(tbl->count_ < total_nodes);
     uint32_t idx = hash & mask;
     TableNode *main_node = &tbl->nodes_[idx];
     if (__builtin_expect(!!(main_node->entry.key.type_ == VAR_NIL), 1)) {
@@ -2980,10 +2989,10 @@ static inline CVar FlTonumber(CVar v) {
     }
     int64_t val = 0;
     for (; i < len; ++i) {
-        // 溢出检查：val * 10 + digit > INT64_MAX 时回退到 native（返回 float）
-        // 阈值: (INT64_MAX - digit) / 10，等价于 val > (INT64_MAX - digit) / 10
+        // 溢出检查：val * 10 + digit > FL_INT64_MAX 时回退到 native（返回 float）
+        // 阈值: (FL_INT64_MAX - digit) / 10，等价于 val > (FL_INT64_MAX - digit) / 10
         int digit = p[i] - '0';
-        if (val > (INT64_MAX - digit) / 10) {
+        if (val > (FL_INT64_MAX - digit) / 10) {
             return FakeluaCallByName(_S, kFlJitType, "tonumber", 1, v);
         }
         val = val * 10 + digit;
@@ -3034,11 +3043,11 @@ static inline CVar FlTableMove(CVar src, int64_t f, int64_t e, int64_t t, CVar d
     FlCheckConstTable(dst, __fl_hint);
     if (e >= f) {
         uint64_t count = (uint64_t) e - (uint64_t) f + 1;
-        if (__builtin_expect(!!(count == 0 || count > (uint64_t) INT64_MAX), 0)) {
+        if (__builtin_expect(!!(count == 0 || count > (uint64_t) FL_INT64_MAX), 0)) {
             FlRaise(_S, "bad argument #3 to 'table.move' (too many elements to move)", __fl_hint);
         }
         uint64_t last_off = count - 1;
-        if (__builtin_expect(!!(t > 0 && (uint64_t) t > (uint64_t) INT64_MAX - last_off), 0)) {
+        if (__builtin_expect(!!(t > 0 && (uint64_t) t > (uint64_t) FL_INT64_MAX - last_off), 0)) {
             FlRaise(_S, "bad argument #4 to 'table.move' (destination wrap around)", __fl_hint);
         }
         int64_t icount = (int64_t) count;
@@ -3249,21 +3258,21 @@ static inline int FlForLimitToInt(double flim, int64_t step, int64_t *out) {
     if (!isfinite(flim)) {
         if (flim > 0.0) {
             if (step < 0) return 1;
-            *out = INT64_MAX;
+            *out = FL_INT64_MAX;
             return 0;
         }
         if (step > 0) return 1;
-        *out = INT64_MIN;
+        *out = FL_INT64_MIN;
         return 0;
     }
     if (flim >= FL_INT64_FLOAT_EXCL) {
         if (step < 0) return 1;
-        *out = INT64_MAX;
+        *out = FL_INT64_MAX;
         return 0;
     }
-    if (flim < (double) INT64_MIN) {
+    if (flim < (double) FL_INT64_MIN) {
         if (step > 0) return 1;
-        *out = INT64_MIN;
+        *out = FL_INT64_MIN;
         return 0;
     }
     *out = step > 0 ? (int64_t) floor(flim) : (int64_t) ceil(flim);

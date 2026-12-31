@@ -166,7 +166,7 @@ static inline bool FlTableHasIntKey(VarTable *t, int64_t k) {
 
 /* 从 base 起向上数连续存在的整数键，返回前缀长度。*/
 static inline int64_t FlSeqScanFrom(VarTable *t, int64_t base) {
-    while (base < INT64_MAX && FlTableHasIntKey(t, base + 1)) {
+    while (base < FL_INT64_MAX && FlTableHasIntKey(t, base + 1)) {
         base++;
     }
     return base;
@@ -208,7 +208,7 @@ static inline void FlSeqNoteIntSet(VarTable *t, int64_t k, bool is_nil) {
         return;
     }
     /* 只有正好补上 t[len+1] 才会延长前缀，随后继续吸收先前写入的更高键。*/
-    if (t->seq_len_ < INT64_MAX && k == t->seq_len_ + 1) {
+    if (t->seq_len_ < FL_INT64_MAX && k == t->seq_len_ + 1) {
         t->seq_len_ = FlSeqScanFrom(t, k);
     }
 }
@@ -347,14 +347,14 @@ static inline CVar FlSliceMulti(State *state, CVar v, uint32_t start_idx) {
 }
 
 /* 2^63：精确 double，也是第一个无法放入 int64 的整数。
- * (double)INT64_MAX 会向上舍入成这个值，因此不能用 <= (double)INT64_MAX。 */
+ * (double)FL_INT64_MAX 会向上舍入成这个值，因此不能用 <= (double)FL_INT64_MAX。 */
 static const double FL_INT64_FLOAT_EXCL = 9223372036854775808.0;
 
 static inline int FlDoubleFitsInt64(double d, int64_t *out) {
     double ip;
     if (d != d) return 0;
     if (modf(d, &ip) != 0.0) return 0;
-    if (ip < (double) INT64_MIN || ip >= FL_INT64_FLOAT_EXCL) return 0;
+    if (ip < (double) FL_INT64_MIN || ip >= FL_INT64_FLOAT_EXCL) return 0;
     *out = (int64_t) ip;
     return 1;
 }
@@ -479,9 +479,10 @@ static inline CVar FlMakeClosure1(State *state, void *func_ptr, int expected_arg
     cl->upvalues[0] = up0;
     CVar res;
     res.type_ = VAR_CLOSURE;
-    res.flag_ = 0;
-    res.data_.]=]
-local embedded_chunk_2 = [=[cl = cl;
+    res.flag_ = 0;]=]
+local embedded_chunk_2 = [=[
+
+    res.data_.cl = cl;
     if (__builtin_expect(!!(is_const), 0)) {
         res.flag_ = CONST_FLAG;
         res = FakeluaPromoteConstBoxValue(state, res);
@@ -736,9 +737,9 @@ static inline CVar FlCallClosureArr(State *state, CVar cl_var, int arg_num, cons
             return __fl_ret;
         }
         case 26: {
-            FlLuaLoc __fl_saved_loc = *fl_active_loc;
-       ]=]
-local embedded_chunk_3 = [=[     CVar __fl_ret = ((CVar (*)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar))(addr))(cl, arg_arr[0], arg_arr[1], arg_arr[2], arg_arr[3], arg_arr[4], arg_arr[5], arg_arr[6], arg_arr[7], arg_arr[8], arg_arr[9], arg_arr[10], arg_arr[11], arg_arr[12], arg_arr[13], arg_arr[14], arg_arr[15], arg_arr[16], arg_arr[17], arg_arr[18], arg_arr[19], arg_arr[20], arg_arr[21], arg_arr[22], arg_arr[23], arg_arr[24], arg_arr[25]);
+            FlLuaLoc __fl_saved_loc = *fl_acti]=]
+local embedded_chunk_3 = [=[ve_loc;
+            CVar __fl_ret = ((CVar (*)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar))(addr))(cl, arg_arr[0], arg_arr[1], arg_arr[2], arg_arr[3], arg_arr[4], arg_arr[5], arg_arr[6], arg_arr[7], arg_arr[8], arg_arr[9], arg_arr[10], arg_arr[11], arg_arr[12], arg_arr[13], arg_arr[14], arg_arr[15], arg_arr[16], arg_arr[17], arg_arr[18], arg_arr[19], arg_arr[20], arg_arr[21], arg_arr[22], arg_arr[23], arg_arr[24], arg_arr[25]);
             *fl_active_loc = __fl_saved_loc;
             return __fl_ret;
         }
@@ -974,8 +975,8 @@ static inline CVar FlCallNamed7(State *state, const char *name, FlCallCache *cac
 }
 
 static inline CVar FlCallNamed8(State *state, const char *name, FlCallCache *cache, CVar a0, CVar a1, CVar a2, CVar a3, CVar a4, CVar a5, CVar a6, CVar a7) {
-    if (__builtin_expect(!!(cache->version == *fl_vm_version && ((a0.type_ != VAR_MULTI) && (a1.type_ != VAR_MULTI) && (a2.type_ != VAR_MULTI) && (a3.type_ != VAR_MULTI) && (a4.type_ != VAR_M]=]
-local embedded_chunk_4 = [=[ULTI) && (a5.type_ != VAR_MULTI) && (a6.type_ != VAR_MULTI) && (a7.type_ != VAR_MULTI))), 1)) {
+    if (__builtin_expect(!!(cache->version == *fl_vm_version && ((a0.type_ != VAR_MULTI) && (a1.type_ != VAR_MULTI) && (a2.type_ != VAR_MULTI) && (a3.type_ != VAR_MULTI) && (a4]=]
+local embedded_chunk_4 = [=[.type_ != VAR_MULTI) && (a5.type_ != VAR_MULTI) && (a6.type_ != VAR_MULTI) && (a7.type_ != VAR_MULTI))), 1)) {
         if (cache->kind == 2 && (cache->is_vararg || cache->expected_args == 8)) {
             CVar __fl_args[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
             return FakeluaCallNativeCached(state, cache->target, 8, __fl_args);
@@ -1124,7 +1125,7 @@ static inline CVar FlNewTableSpec(void *spec, SpecGetFn get_fn, SpecSetFn set_fn
 }
 
 static inline bool FlIntFloatEqual(int64_t i, double f) {
-    return (double) i == f && f >= (double) INT64_MIN && f < FL_INT64_FLOAT_EXCL && (int64_t) f == i;
+    return (double) i == f && f >= (double) FL_INT64_MIN && f < FL_INT64_FLOAT_EXCL && (int64_t) f == i;
 }
 
 static inline bool FlVarEqual(CVar a, CVar b) {
@@ -1145,8 +1146,17 @@ static inline bool FlVarEqual(CVar a, CVar b) {
                 if (sa->size_ != sb->size_) return false;
                 return memcmp(sa->data_, sb->data_, (size_t) sa->size_) == 0;
             }
-            case VAR_STRINGID:
-                return a.data_.i == b.data_.i;
+            case VAR_STRINGID: {
+                if (a.data_.i == b.data_.i) {
+                    return true;
+                }
+                VarString *sa = (VarString *) a.data_.i;
+                VarString *sb = (VarString *) b.data_.i;
+                if (sa->size_ != sb->size_) {
+                    return false;
+                }
+                return memcmp(sa->data_, sb->data_, (size_t) sa->size_) == 0;
+            }
             case VAR_TABLE:
                 return a.data_.t == b.data_.t;
             case VAR_CLOSURE:
@@ -1327,7 +1337,7 @@ static inline uint32_t NextPowerOfTwo(uint32_t v) {
 static inline bool FlTableInsertRaw(VarTable *tbl, CVar key, CVar val, uint32_t hash) {
     uint32_t mask = tbl->bucket_count_ - 1;
     uint32_t total_nodes = tbl->bucket_count_ + tbl->bucket_count_ / 2;
-    assert(tbl->count_ < total_nodes);
+    FlAssert(tbl->count_ < total_nodes);
     uint32_t idx = hash & mask;
     TableNode *main_node = &tbl->nodes_[idx];
     if (__builtin_expect(!!(main_node->entry.key.type_ == VAR_NIL), 1)) {
@@ -1346,7 +1356,8 @@ static inline bool FlTableInsertRaw(VarTable *tbl, CVar key, CVar val, uint32_t 
         if (curr->entry.hash == hash) {
             bool __eq;
             __eq = FlVarEqual(curr->entry.key, key);
-            if (__eq) {
+            if]=]
+local embedded_chunk_5 = [=[ (__eq) {
                 curr->entry.val = val;
                 return true;
             }
@@ -1360,8 +1371,7 @@ static inline bool FlTableInsertRaw(VarTable *tbl, CVar key, CVar val, uint32_t 
         return false;
     }
     uint32_t new_node_idx = tbl->free_list_idx_;
-    TableNode *new_no]=]
-local embedded_chunk_5 = [=[de = &tbl->nodes_[new_node_idx];
+    TableNode *new_node = &tbl->nodes_[new_node_idx];
     tbl->free_list_idx_ = new_node->next;
     new_node->entry.key = key;
     new_node->entry.val = val;
@@ -1775,15 +1785,15 @@ static inline bool FlArrSetInt(VarTable *tbl, int64_t k, CVar v) {
         if (__builtin_expect(!!(tbl->count_ != 0), 0)) {
             FlArrMigrate(tbl);
         }
-        return true;
+ ]=]
+local embedded_chunk_6 = [=[       return true;
     }
     return false;
 }
 
 /* 哈希部分写满、即将为整数键 nk 扩容前，按 Lua 的 computesizes 规则判断是否应把整数键迁入数组：
    选取最大的 2^i，使 1..2^i 内的整数键数量超过 2^i 的一半。返回 true 表示数组已扩大。 */
-static inline void FlCountIntKey(int64_t kk, uint32_t *nums, uint64_t *total)]=]
-local embedded_chunk_6 = [=[ {
+static inline void FlCountIntKey(int64_t kk, uint32_t *nums, uint64_t *total) {
     if (kk >= 1 && kk <= (1LL << 30)) {
         nums[kk == 1 ? 0 : 64 - __builtin_clzll((uint64_t) kk - 1)]++;
         (*total)++;
@@ -2222,7 +2232,8 @@ static inline void FlTableExpandMulti(CVar t, int64_t start_idx, CVar v , const 
     if (__builtin_expect(!!(v.type_ != VAR_MULTI), 1)) {
         FlSetTableInt(t, start_idx, v , __fl_hint);
     } else {
-        VarMulti *m = v.data_.m;
+       ]=]
+local embedded_chunk_7 = [=[ VarMulti *m = v.data_.m;
         for (uint32_t i = 0; i < m->count; ++i) {
             FlSetTableInt(t, start_idx + i, m->vars[i] , __fl_hint);
         }
@@ -2232,8 +2243,7 @@ static inline void FlTableExpandMulti(CVar t, int64_t start_idx, CVar v , const 
 
 static inline void FlCheckNum(CVar v, const FlSpecHint *__fl_hint) {
     if (__builtin_expect(!!(v.type_ != VAR_INT && v.type_ != VAR_FLOAT), 0)) {
-        FlRaise(_S, "attempt to perform arithmetic on non-numer]=]
-local embedded_chunk_7 = [=[ic value", __fl_hint);
+        FlRaise(_S, "attempt to perform arithmetic on non-numeric value", __fl_hint);
     }
 }
 
@@ -2681,7 +2691,8 @@ static inline CVar FlOpConcat(CVar a, CVar b, const FlSpecHint *__fl_hint) {
 }
 
 static inline CVar FlStringChar1(int64_t c , const FlSpecHint *__fl_hint) {
-    if (__builtin_expect(!!(c < 0 || c > 255), 0)) {
+    if (__builtin_exp]=]
+local embedded_chunk_8 = [=[ect(!!(c < 0 || c > 255), 0)) {
         FlRaise(_S, "bad argument to string.char: value out of range", __fl_hint);
     }
     VarString *vs = (VarString *) FlFastAlloc(_S, sizeof(VarString) + 1, FlInConstInit());
@@ -2696,8 +2707,7 @@ static inline CVar FlStringChar1(int64_t c , const FlSpecHint *__fl_hint) {
 }
 
 
-// s]=]
-local embedded_chunk_8 = [=[tring.lower / upper：ASCII 单遍 + 一次 arena 分配
+// string.lower / upper：ASCII 单遍 + 一次 arena 分配
 static inline CVar FlStringLower(CVar s) {
     const char *src = 0;
     int len = 0;
@@ -2993,10 +3003,10 @@ static inline CVar FlTonumber(CVar v) {
     }
     int64_t val = 0;
     for (; i < len; ++i) {
-        // 溢出检查：val * 10 + digit > INT64_MAX 时回退到 native（返回 float）
-        // 阈值: (INT64_MAX - digit) / 10，等价于 val > (INT64_MAX - digit) / 10
+        // 溢出检查：val * 10 + digit > FL_INT64_MAX 时回退到 native（返回 float）
+        // 阈值: (FL_INT64_MAX - digit) / 10，等价于 val > (FL_INT64_MAX - digit) / 10
         int digit = p[i] - '0';
-        if (val > (INT64_MAX - digit) / 10) {
+        if (val > (FL_INT64_MAX - digit) / 10) {
             return FakeluaCallByName(_S, kFlJitType, "tonumber", 1, v);
         }
         val = val * 10 + digit;
@@ -3047,11 +3057,11 @@ static inline CVar FlTableMove(CVar src, int64_t f, int64_t e, int64_t t, CVar d
     FlCheckConstTable(dst, __fl_hint);
     if (e >= f) {
         uint64_t count = (uint64_t) e - (uint64_t) f + 1;
-        if (__builtin_expect(!!(count == 0 || count > (uint64_t) INT64_MAX), 0)) {
+        if (__builtin_expect(!!(count == 0 || count > (uint64_t) FL_INT64_MAX), 0)) {
             FlRaise(_S, "bad argument #3 to 'table.move' (too many elements to move)", __fl_hint);
         }
         uint64_t last_off = count - 1;
-        if (__builtin_expect(!!(t > 0 && (uint64_t) t > (uint64_t) INT64_MAX - last_off), 0)) {
+        if (__builtin_expect(!!(t > 0 && (uint64_t) t > (uint64_t) FL_INT64_MAX - last_off), 0)) {
             FlRaise(_S, "bad argument #4 to 'table.move' (destination wrap around)", __fl_hint);
         }
         int64_t icount = (int64_t) count;
@@ -3113,15 +3123,15 @@ static inline void FlGetTableEntry(CVar tbl, uint32_t idx, CVar *out_k, CVar *ou
             gi -= gt->arr_size_;
             if (__builtin_expect(!!(gi >= gt->count_), 0)) {
                 out_k->type_ = VAR_NIL;
-                out_v->type_ = VAR_NIL;
+         ]=]
+local embedded_chunk_9 = [=[       out_v->type_ = VAR_NIL;
             } else if (__builtin_expect(!!(gt->bucket_count_ == 0), 1)) {
                 *out_k = gt->quick_data_[gi].key;
                 *out_v = gt->quick_data_[gi].val;
             } else {
                 uint32_t node_idx = gt->active_list_[gi];
                 *out_k = gt->nodes_[node_idx].entry.key;
-                *out_v = gt->nodes_[node_idx].entry.v]=]
-local embedded_chunk_9 = [=[al;
+                *out_v = gt->nodes_[node_idx].entry.val;
             }
         }
     }
@@ -3263,21 +3273,21 @@ static inline int FlForLimitToInt(double flim, int64_t step, int64_t *out) {
     if (!isfinite(flim)) {
         if (flim > 0.0) {
             if (step < 0) return 1;
-            *out = INT64_MAX;
+            *out = FL_INT64_MAX;
             return 0;
         }
         if (step > 0) return 1;
-        *out = INT64_MIN;
+        *out = FL_INT64_MIN;
         return 0;
     }
     if (flim >= FL_INT64_FLOAT_EXCL) {
         if (step < 0) return 1;
-        *out = INT64_MAX;
+        *out = FL_INT64_MAX;
         return 0;
     }
-    if (flim < (double) INT64_MIN) {
+    if (flim < (double) FL_INT64_MIN) {
         if (step > 0) return 1;
-        *out = INT64_MIN;
+        *out = FL_INT64_MIN;
         return 0;
     }
     *out = step > 0 ? (int64_t) floor(flim) : (int64_t) ceil(flim);
@@ -3358,6 +3368,25 @@ local embedded_frag_std_hosted = [=[#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+/* FL_-prefixed limit constants, matching the freestanding fragment (hosted values come from the standard headers). */
+static const int8_t FL_INT8_MAX = INT8_MAX;
+static const int8_t FL_INT8_MIN = INT8_MIN;
+static const uint8_t FL_UINT8_MAX = UINT8_MAX;
+static const int16_t FL_INT16_MAX = INT16_MAX;
+static const int16_t FL_INT16_MIN = INT16_MIN;
+static const uint16_t FL_UINT16_MAX = UINT16_MAX;
+static const int32_t FL_INT32_MAX = INT32_MAX;
+static const int32_t FL_INT32_MIN = INT32_MIN;
+static const uint32_t FL_UINT32_MAX = UINT32_MAX;
+static const int64_t FL_INT64_MAX = INT64_MAX;
+static const int64_t FL_INT64_MIN = INT64_MIN;
+static const uint64_t FL_UINT64_MAX = UINT64_MAX;
+static const int FL_RAND_MAX = RAND_MAX;
+
+static inline void FlAssert(int cond) {
+    assert(cond);
+}
 ]=]
 local embedded_frag_std_freestanding_lp64 = [=[/* LP64 (Linux / macOS 64-bit) freestanding width typedefs */
 typedef unsigned long size_t;
@@ -3387,18 +3416,18 @@ typedef unsigned short uint16_t;
 typedef unsigned int uint32_t;
 typedef unsigned long long uint64_t;
 
-static const int8_t INT8_MAX = 127;
-static const int8_t INT8_MIN = (-128);
-static const uint8_t UINT8_MAX = 255;
-static const int16_t INT16_MAX = 32767;
-static const int16_t INT16_MIN = (-32768);
-static const uint16_t UINT16_MAX = 65535;
-static const int32_t INT32_MAX = 2147483647;
-static const int32_t INT32_MIN = (-2147483647 - 1);
-static const uint32_t UINT32_MAX = 4294967295U;
-static const int64_t INT64_MAX = 9223372036854775807LL;
-static const int64_t INT64_MIN = (-9223372036854775807LL - 1);
-static const uint64_t UINT64_MAX = 18446744073709551615ULL;
+static const int8_t FL_INT8_MAX = 127;
+static const int8_t FL_INT8_MIN = (-128);
+static const uint8_t FL_UINT8_MAX = 255;
+static const int16_t FL_INT16_MAX = 32767;
+static const int16_t FL_INT16_MIN = (-32768);
+static const uint16_t FL_UINT16_MAX = 65535;
+static const int32_t FL_INT32_MAX = 2147483647;
+static const int32_t FL_INT32_MIN = (-2147483647 - 1);
+static const uint32_t FL_UINT32_MAX = 4294967295U;
+static const int64_t FL_INT64_MAX = 9223372036854775807LL;
+static const int64_t FL_INT64_MIN = (-9223372036854775807LL - 1);
+static const uint64_t FL_UINT64_MAX = 18446744073709551615ULL;
 
 /* ---- stdlib ---- */
 extern void abort(void);
@@ -3411,10 +3440,10 @@ extern long labs(long);
 extern long long llabs(long long);
 extern int rand(void);
 extern void srand(unsigned);
-static const int RAND_MAX = 2147483647;
+static const int FL_RAND_MAX = 2147483647;
 
 /* ---- assert ---- */
-static inline void assert(int cond) {
+static inline void FlAssert(int cond) {
     if (!cond) abort();
 }
 

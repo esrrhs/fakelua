@@ -139,7 +139,7 @@ TEST(infer, test_infer_degrade_func_call) {
     // x must be CVar (helper() is T_DYNAMIC).
     ASSERT_NE(code.find("CVar x = "), std::string::npos);
     // Dynamic arithmetic macro must be used.
-    ASSERT_NE(code.find("FlOpAdd("), std::string::npos);
+    ASSERT_NE(code.find("flua_inl_a_"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_degrade_func_call.lua", {.debug_mode = debug_mode});
@@ -353,7 +353,7 @@ TEST(infer, test_infer_bottom_up) {
     // dynamic_res must still be CVar (function call forces T_DYNAMIC).
     ASSERT_NE(code.find("CVar dynamic_res = "), std::string::npos);
     // Dynamic arithmetic macros must be used for dynamic_res.
-    ASSERT_NE(code.find("FlOpAdd("), std::string::npos);
+    ASSERT_NE(code.find("flua_inl_a_"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_bottom_up.lua", {.debug_mode = debug_mode});
@@ -413,7 +413,7 @@ TEST(infer, test_infer_assign_degraded_var) {
     ASSERT_NE(code.find("CVar sum = "), std::string::npos);
     // The assignment in the then-branch must use OpAdd (CVar arithmetic), NOT
     // the native  sum = ((sum) + (i))  form that would be a C type error.
-    ASSERT_NE(code.find("FlOpAdd("), std::string::npos);
+    ASSERT_NE(code.find("flua_inl_a_"), std::string::npos);
     ASSERT_EQ(code.find("int64_t sum"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -2498,7 +2498,8 @@ TEST(infer, test_spec_for_in_body) {
     const auto code = InferGetCCode("./infer/test_spec_for_in_body.lua");
     ASSERT_NE(code.find("CVar flua_fn_test(VarClosure *_CL, CVar n)"), std::string::npos);
     ASSERT_NE(code.find("CVar sum = "), std::string::npos);
-    ASSERT_NE(code.find("FlOpAdd((sum), (n),"), std::string::npos);
+    ASSERT_NE(code.find("= (n);"), std::string::npos);
+    ASSERT_NE(code.find("flua_inl_a_"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_spec_for_in_body.lua", {.debug_mode = debug_mode});
@@ -4448,7 +4449,7 @@ TEST(infer, test_infer_cvar_to_int) {
     ASSERT_NE(code.find("CVar x = "), std::string::npos);
     // x + 1 应被编译为动态的 OpAdd，y 也应当是 CVar
     ASSERT_NE(code.find("CVar y = "), std::string::npos);
-    ASSERT_NE(code.find("FlOpAdd("), std::string::npos);
+    ASSERT_NE(code.find("flua_inl_a_"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_cvar_to_int.lua", {.debug_mode = debug_mode});

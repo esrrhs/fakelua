@@ -101,7 +101,10 @@ ParseResult Compiler::CompileViaSelfhost(const std::string &compiler_path, const
     {
         constexpr std::string_view kGenMarker = "#line 1 \"<fakelua-generated>\"\n";
         const size_t pos = gr.c_code.find(kGenMarker);
-        if (pos != std::string::npos) {
+        // 只有标记之前已经带上运行时（定义了 CVar）的 selfhost 产物才拆出函数体，
+        // 交给各 JIT 按后端重新拼装运行时。测试用的 worker 桩代码也会带这个标记，
+        // 但它自己定义了 CVar 且前面没有运行时；若再拼一次运行时会重复定义 CVar。
+        if (pos != std::string::npos && gr.c_code.find("typedef struct CVar") < pos) {
             gr.c_body = gr.c_code.substr(pos + kGenMarker.size());
         }
     }

@@ -633,7 +633,7 @@ function try_emit_typed_fornum(cg, stmt)
         if loop_type == TI_INT then
             cg.emit(stopv .. " = 0;")
             if step_ival > 0 then
-                cg.emit("for (; " .. ctrl .. " <= " .. endv .. " && !" .. stopv .. "; " .. ctrl .. " >= INT64_MAX - " .. format_c_int64(step_ival - 1) .. " ? (" .. stopv .. " = 1) : (" .. ctrl .. " += " .. format_c_int64(step_ival) .. ")) {")
+                cg.emit("for (; " .. ctrl .. " <= " .. endv .. " && !" .. stopv .. "; " .. ctrl .. " >= FL_INT64_MAX - " .. format_c_int64(step_ival - 1) .. " ? (" .. stopv .. " = 1) : (" .. ctrl .. " += " .. format_c_int64(step_ival) .. ")) {")
             else
                 cg.emit("for (; " .. ctrl .. " >= " .. endv .. " && !" .. stopv .. "; " .. ctrl .. " <= (-9223372036854775807LL - 1LL) - (" .. format_c_int64(step_ival + 1) .. ") ? (" .. stopv .. " = 1) : (" .. ctrl .. " += " .. format_c_int64(step_ival) .. ")) {")
             end
