@@ -213,7 +213,6 @@ TCCHandle::TCCHandle(State *s, const CompileConfig &cfg) : s_(s) {
     tcc_add_symbol(tcc_state_, "FlHostStringLower", reinterpret_cast<void *>(FlHostStringLower));
     tcc_add_symbol(tcc_state_, "FlHostStringUpper", reinterpret_cast<void *>(FlHostStringUpper));
     tcc_add_symbol(tcc_state_, "FlHostStringReverse", reinterpret_cast<void *>(FlHostStringReverse));
-    tcc_define_symbol(tcc_state_, "FAKELUA_JIT_TYPE", std::to_string(static_cast<int>(JIT_TCC)).c_str());
 }
 
 TCCHandle::~TCCHandle() {

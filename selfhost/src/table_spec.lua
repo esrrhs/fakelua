@@ -3,9 +3,9 @@
 package "table_spec"
 
 local function format_double_lit(d)
-    if d ~= d then return "NAN" end
-    if d == math.huge then return "HUGE_VAL" end
-    if d == -math.huge then return "(-HUGE_VAL)" end
+    if d ~= d then return "((float)(0.0 / 0.0))" end
+    if d == math.huge then return "(1.0 / 0.0)" end
+    if d == -math.huge then return "(-(1.0 / 0.0))" end
     local s = string.format("%.17g", d)
     if string.find(s, ".", 1, true) == nil and string.find(s, "e", 1, true) == nil and string.find(s, "E", 1, true) == nil then
         s = s .. ".0"

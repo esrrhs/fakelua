@@ -1,155 +1,161 @@
--- 把 src/compile/c_runtime_cov.h 的字节内容嵌入 selfhost/src/embedded_runtime.lua 的标记区，
--- 使编译器在不给 --runtime-hdr 时也能自包含生成代码（纯 Lua 源码形态）。
--- 运行（种子 flua）：
---   flua selfhost/gen_embedded_runtime.lua src/compile/c_runtime_cov.h selfhost/src/embedded_runtime.lua --once
--- 或：flua selfhost/gen_embedded_runtime.lua --hdr=... --target=... --once
--- 仅替换标记区内的一个 local 赋值，其余源码不动；长括号层级自动选取未与正文冲突者。
-
 package "main"
+
+-- 把 src/compile/c_runtime_cov.h 及 src/compile/runtime/*.h 的字节内容嵌入 selfhost/src/embedded_runtime.lua 的标记区，
+-- 保持单文件自包含。修改运行时头后执行：
+--   flua selfhost/gen_embedded_runtime.lua --once
 
 local function read_all(path)
     local f = io.open(path, "r")
     if f == nil then
         return nil
     end
-    local content = f:read("*a")
+    local s = f:read("*a")
     f:close()
-    if content == nil then
-        content = ""
-    end
-    return content
+    return s
 end
 
-local function write_all(path, content)
+local function write_all(path, data)
     local f = io.open(path, "w")
     if f == nil then
         return false
     end
-    f:write(content)
+    f:write(data)
     f:close()
     return true
 end
 
+local function pick_eq(text)
+    local level = 1
+    while level < 12 do
+        local close = "]" .. string.rep("=", level) .. "]"
+        if string.find(text, close, 1, true) == nil then
+            return string.rep("=", level)
+        end
+        level = level + 1
+    end
+    return string.rep("=", 12)
+end
+
+local function emit_literal(var_name, text)
+    local eq = pick_eq(text)
+    local body = text
+    if string.sub(body, 1, 1) == "\n" or string.sub(body, 1, 1) == "\r" then
+        body = "\n" .. body
+    end
+    return "local " .. var_name .. " = [" .. eq .. "[" .. body .. "]" .. eq .. "]\n"
+end
+
 function init()
     local hdrp = "src/compile/c_runtime_cov.h"
+    local rt_dir = "src/compile/runtime"
     local target = "selfhost/src/embedded_runtime.lua"
-    local n = os.argc()
+    local args = os.args()
     local i = 1
-    local positional = {}
-    local npos = 0
-    while i <= n do
-        local a = os.argv(i)
-        if a == nil then
-            break
-        end
-        if string.sub(a, 1, 6) == "--hdr=" then
+    local pos = 0
+    while i <= #args do
+        local a = args[i]
+        if a == "--hdr" then
+            i = i + 1
+            hdrp = args[i]
+        elseif string.sub(a, 1, 6) == "--hdr=" then
             hdrp = string.sub(a, 7)
-            i = i + 1
-        elseif a == "--hdr" then
-            i = i + 1
-            local v = os.argv(i)
-            if v == nil then
-                print("gen_embedded_runtime: missing value for --hdr")
-                flua.set_exit(1)
-                return 1
-            end
-            hdrp = v
-            i = i + 1
-        elseif string.sub(a, 1, 9) == "--target=" then
-            target = string.sub(a, 10)
-            i = i + 1
         elseif a == "--target" then
             i = i + 1
-            local v = os.argv(i)
-            if v == nil then
-                print("gen_embedded_runtime: missing value for --target")
-                flua.set_exit(1)
-                return 1
-            end
-            target = v
-            i = i + 1
-        elseif string.sub(a, 1, 2) == "--" then
+            target = args[i]
+        elseif string.sub(a, 1, 9) == "--target=" then
+            target = string.sub(a, 10)
+        elseif string.sub(a, 1, 1) == "-" then
             print("gen_embedded_runtime: unknown option " .. a)
             flua.set_exit(1)
             return 1
         else
-            npos = npos + 1
-            positional[npos] = a
-            i = i + 1
+            pos = pos + 1
+            if pos == 1 then hdrp = a
+            elseif pos == 2 then target = a
+            end
         end
+        i = i + 1
     end
-    if npos >= 1 then
-        hdrp = positional[1]
-    end
-    if npos >= 2 then
-        target = positional[2]
-    end
+
     local header = read_all(hdrp)
     if header == nil then
         print("gen_embedded_runtime: cannot read " .. hdrp)
         flua.set_exit(1)
         return 1
     end
+
+    local frag_names = {
+        "std_hosted",
+        "std_freestanding_lp64",
+        "std_freestanding_llp64",
+        "std_freestanding",
+        "frame_track",
+        "frame_eh",
+        "str_tcc",
+        "str_c",
+    }
+    local frags = {}
+    for k = 1, #frag_names do
+        local p = rt_dir .. "/" .. frag_names[k] .. ".h"
+        local s = read_all(p)
+        if s == nil then
+            print("gen_embedded_runtime: cannot read " .. p)
+            flua.set_exit(1)
+            return 1
+        end
+        frags[k] = { name = frag_names[k], content = s }
+    end
+
     local source = read_all(target)
     if source == nil then
         print("gen_embedded_runtime: cannot read " .. target)
         flua.set_exit(1)
         return 1
     end
+
     local begin_marker = "-- BEGIN EMBEDDED RUNTIME"
     local end_marker = "-- END EMBEDDED RUNTIME"
-    local b0, b1 = string.find(source, begin_marker, 1, true)
+    local b0 = string.find(source, begin_marker, 1, true)
     local e0, e1 = string.find(source, end_marker, 1, true)
-    if b0 == nil or e0 == nil or e1 < b1 then
+    if b0 == nil or e0 == nil or e0 <= b0 then
         print("gen_embedded_runtime: markers not found in " .. target)
         flua.set_exit(1)
         return 1
     end
-    -- 分块内嵌：单字符串字面量过大会触发种子 arena 单块上限（1MB），故按 16KB 切块，
-    -- 运行时用 .. 拼回完整头（拼接结果与原文件逐字节一致）。
+
     local chunk_size = 16384
     local chunks = {}
     local nchunks = 0
-    local pos = 1
-    while pos <= #header do
+    local p = 1
+    while p <= #header do
         nchunks = nchunks + 1
-        chunks[nchunks] = string.sub(header, pos, pos + chunk_size - 1)
-        pos = pos + chunk_size
+        chunks[nchunks] = string.sub(header, p, p + chunk_size - 1)
+        p = p + chunk_size
     end
-    local level = 1
-    while level < 12 do
-        local close = "]" .. string.rep("=", level) .. "]"
-        local conflict = false
-        for i = 1, nchunks do
-            if string.find(chunks[i], close, 1, true) ~= nil then
-                conflict = true
-                break
-            end
-        end
-        if not conflict then
-            break
-        end
-        level = level + 1
-    end
-    local eq = string.rep("=", level)
-    local block = begin_marker .. " (generated by selfhost/gen_embedded_runtime.lua from src/compile/c_runtime_cov.h; do not edit by hand)\n"
+    local eq = pick_eq(header)
+    local block = begin_marker .. " (generated by selfhost/gen_embedded_runtime.lua from src/compile/c_runtime_cov.h + src/compile/runtime/*.h; do not edit by hand)\n"
     local join_parts = {}
-    for i = 1, nchunks do
-        local body = chunks[i]
+    for k = 1, nchunks do
+        local body = chunks[k]
         if string.sub(body, 1, 1) == "\n" or string.sub(body, 1, 1) == "\r" then
             body = "\n" .. body
         end
-        block = block .. "local embedded_chunk_" .. tostring(i) .. " = [" .. eq .. "[" .. body .. "]" .. eq .. "]\n"
-        join_parts[#join_parts + 1] = "embedded_chunk_" .. tostring(i)
+        block = block .. "local embedded_chunk_" .. tostring(k) .. " = [" .. eq .. "[" .. body .. "]" .. eq .. "]\n"
+        join_parts[#join_parts + 1] = "embedded_chunk_" .. tostring(k)
     end
-    block = block .. "local embedded_runtime_header = " .. table.concat(join_parts, " .. ") .. "\n" .. end_marker
+    block = block .. "local embedded_runtime_header = " .. table.concat(join_parts, " .. ") .. "\n"
+    for k = 1, #frags do
+        block = block .. emit_literal("embedded_frag_" .. frags[k].name, frags[k].content)
+    end
+    block = block .. end_marker
+
     local out = string.sub(source, 1, b0 - 1) .. block .. string.sub(source, e1 + 1)
     if not write_all(target, out) then
         print("gen_embedded_runtime: cannot write " .. target)
         flua.set_exit(1)
         return 1
     end
-    print("gen_embedded_runtime: embedded " .. hdrp .. " (" .. tostring(#header) .. " bytes, level " .. tostring(level) .. ") into " .. target)
+    print("gen_embedded_runtime: embedded " .. hdrp .. " (" .. tostring(#header) .. " bytes) + " .. tostring(#frags) .. " fragments into " .. target)
     flua.set_exit(0)
     return 0
 end

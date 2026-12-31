@@ -85,7 +85,7 @@ TEST(infer, test_infer_typed_int_for) {
     ASSERT_NE(code.find("int64_t sum = 0;"), std::string::npos);
     ASSERT_NE(code.find("int64_t i = flua_for_ctrl_"), std::string::npos);
     // Native integer addition wraps via FL_INT_ADD — no OpAdd macro.
-    ASSERT_NE(code.find("sum = FL_INT_ADD((sum), (i));"), std::string::npos);
+    ASSERT_NE(code.find("sum = (int64_t)((uint64_t)(sum) + (uint64_t)(i));"), std::string::npos);
     // No dynamic (CVar) accumulator declaration.
     ASSERT_EQ(code.find("CVar sum"), std::string::npos);
 
@@ -139,7 +139,7 @@ TEST(infer, test_infer_degrade_func_call) {
     // x must be CVar (helper() is T_DYNAMIC).
     ASSERT_NE(code.find("CVar x = "), std::string::npos);
     // Dynamic arithmetic macro must be used.
-    ASSERT_NE(code.find("OpAdd("), std::string::npos);
+    ASSERT_NE(code.find("FlOpAdd("), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_degrade_func_call.lua", {.debug_mode = debug_mode});
@@ -198,7 +198,7 @@ TEST(infer, test_infer_reassign_stable) {
     const auto code = InferGetCCode("./infer/test_infer_reassign_stable.lua");
     // x must stay int64_t throughout.
     ASSERT_NE(code.find("int64_t x = 1;"), std::string::npos);
-    ASSERT_NE(code.find("x = FL_INT_ADD((x), (2));"), std::string::npos);
+    ASSERT_NE(code.find("x = (int64_t)((uint64_t)(x) + (uint64_t)(2));"), std::string::npos);
     ASSERT_EQ(code.find("CVar x"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -353,7 +353,7 @@ TEST(infer, test_infer_bottom_up) {
     // dynamic_res must still be CVar (function call forces T_DYNAMIC).
     ASSERT_NE(code.find("CVar dynamic_res = "), std::string::npos);
     // Dynamic arithmetic macros must be used for dynamic_res.
-    ASSERT_NE(code.find("OpAdd("), std::string::npos);
+    ASSERT_NE(code.find("FlOpAdd("), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_bottom_up.lua", {.debug_mode = debug_mode});
@@ -413,7 +413,7 @@ TEST(infer, test_infer_assign_degraded_var) {
     ASSERT_NE(code.find("CVar sum = "), std::string::npos);
     // The assignment in the then-branch must use OpAdd (CVar arithmetic), NOT
     // the native  sum = ((sum) + (i))  form that would be a C type error.
-    ASSERT_NE(code.find("OpAdd("), std::string::npos);
+    ASSERT_NE(code.find("FlOpAdd("), std::string::npos);
     ASSERT_EQ(code.find("int64_t sum"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -436,7 +436,7 @@ TEST(infer, test_infer_return_stale_type) {
     ASSERT_NE(code.find("CVar x = "), std::string::npos);
     // The return statement must pass the CVar directly ("return x;"), NOT box it
     // with a VAR_INT wrapper which would silently corrupt a string payload.
-    ASSERT_NE(code.find("return x;"), std::string::npos);
+    ASSERT_NE(code.find("__fl_frame_ret = x;"), std::string::npos);
     // No return statement that boxes with VAR_INT (checks for the pattern that
     // would be emitted if the stale-EvalType bug were present).
     ASSERT_EQ(code.find("return (CVar){.type_ = VAR_INT, .data_.i = (int64_t)(x)"), std::string::npos);
@@ -456,7 +456,7 @@ TEST(infer, test_infer_paren_exp) {
     const auto code = InferGetCCode("./infer/test_infer_paren_exp.lua");
     // Both a and b must be int64_t.
     ASSERT_NE(code.find("int64_t a = 3;"), std::string::npos);
-    ASSERT_NE(code.find("int64_t b = FL_INT_ADD((a), (2));"), std::string::npos);
+    ASSERT_NE(code.find("int64_t b = (int64_t)((uint64_t)(a) + (uint64_t)(2));"), std::string::npos);
     ASSERT_EQ(code.find("CVar a"), std::string::npos);
     ASSERT_EQ(code.find("CVar b"), std::string::npos);
 
@@ -505,7 +505,7 @@ TEST(infer, test_infer_for_shadow_case3) {
     const auto code = InferGetCCode("./infer/test_infer_for_shadow_case3.lua");
     ASSERT_NE(code.find("int64_t a = 2;"), std::string::npos);// outer a
     ASSERT_TRUE(code.find("int64_t a = flua_for_ctrl_") != std::string::npos || code.find("int64_t flua_s_a_") != std::string::npos);
-    ASSERT_NE(code.find("a = FL_INT_ADD((a), (1));"), std::string::npos);// outer post-loop assign
+    ASSERT_NE(code.find("a = (int64_t)((uint64_t)(a) + (uint64_t)(1));"), std::string::npos);// outer post-loop assign
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_for_shadow_case3.lua", {.debug_mode = debug_mode});
@@ -522,7 +522,7 @@ TEST(infer, test_infer_for_shadow_case4) {
     ASSERT_NE(code.find("int64_t a = 2;"), std::string::npos);// outer a
     ASSERT_TRUE(code.find("CVar a = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)(flua_for_ctrl_") != std::string::npos ||
                 code.find("CVar flua_s_a_") != std::string::npos);
-    ASSERT_NE(code.find("a = FL_INT_ADD((a), (1));"), std::string::npos);// outer post-loop assign
+    ASSERT_NE(code.find("a = (int64_t)((uint64_t)(a) + (uint64_t)(1));"), std::string::npos);// outer post-loop assign
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_for_shadow_case4.lua", {.debug_mode = debug_mode});
@@ -551,7 +551,7 @@ TEST(infer, test_infer_do_shadow_typed_over_dynamic) {
 TEST(infer, test_infer_typed_int_minus) {
     const auto code = InferGetCCode("./infer/test_infer_typed_int_minus.lua");
     ASSERT_NE(code.find("int64_t x = 10;"), std::string::npos);
-    ASSERT_NE(code.find("x = FL_INT_SUB((x), (3));"), std::string::npos);
+    ASSERT_NE(code.find("x = (int64_t)((uint64_t)(x) - (uint64_t)(3));"), std::string::npos);
     ASSERT_EQ(code.find("CVar x"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -566,7 +566,7 @@ TEST(infer, test_infer_typed_int_minus) {
 TEST(infer, test_infer_typed_int_star) {
     const auto code = InferGetCCode("./infer/test_infer_typed_int_star.lua");
     ASSERT_NE(code.find("int64_t x = 3;"), std::string::npos);
-    ASSERT_NE(code.find("int64_t y = FL_INT_MUL((x), (4));"), std::string::npos);
+    ASSERT_NE(code.find("int64_t y = (int64_t)((uint64_t)(x) * (uint64_t)(4));"), std::string::npos);
     ASSERT_EQ(code.find("CVar x"), std::string::npos);
     ASSERT_EQ(code.find("CVar y"), std::string::npos);
 
@@ -616,7 +616,7 @@ TEST(infer, test_infer_typed_int_for_star) {
     const auto code = InferGetCCode("./infer/test_infer_typed_int_for_star.lua");
     ASSERT_NE(code.find("int64_t sum = 0;"), std::string::npos);
     ASSERT_NE(code.find("int64_t i = flua_for_ctrl_"), std::string::npos);
-    ASSERT_NE(code.find("sum = FL_INT_ADD((sum), (FL_INT_MUL((i), (2))));"), std::string::npos);
+    ASSERT_NE(code.find("sum = (int64_t)((uint64_t)(sum) + (uint64_t)((int64_t)((uint64_t)(i) * (uint64_t)(2))));"), std::string::npos);
     ASSERT_EQ(code.find("CVar sum"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -677,7 +677,7 @@ TEST(infer, test_infer_typed_int_mod) {
     ASSERT_NE(code.find("int64_t x = "), std::string::npos);
     ASSERT_EQ(code.find("CVar x"), std::string::npos);
     // Must use the FlModInt helper.
-    ASSERT_NE(code.find("FlModInt("), std::string::npos);
+    ASSERT_NE(code.find("__fl_ma % __fl_mb"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_typed_int_mod.lua", {.debug_mode = debug_mode});
@@ -759,16 +759,16 @@ TEST(infer, test_spec_fib) {
     ASSERT_NE(code.find("fib_0(n.data_.i)"), std::string::npos);
     ASSERT_NE(code.find("fib_1(n.data_.f)"), std::string::npos);
     // Inside fib_0, recursive calls must go directly to fib_0 (not fib).
-    ASSERT_NE(code.find("fib_0(FL_INT_SUB((n), (1)))"), std::string::npos);
-    ASSERT_NE(code.find("fib_0(FL_INT_SUB((n), (2)))"), std::string::npos);
+    ASSERT_NE(code.find("fib_0((int64_t)((uint64_t)(n) - (uint64_t)(1)))"), std::string::npos);
+    ASSERT_NE(code.find("fib_0((int64_t)((uint64_t)(n) - (uint64_t)(2)))"), std::string::npos);
     // Inside fib_1, recursive calls must go directly to fib_1.
     ASSERT_NE(code.find("fib_1(((n) - (1)))"), std::string::npos);
     ASSERT_NE(code.find("fib_1(((n) - (2)))"), std::string::npos);
     // The entry dispatcher must NOT be called recursively from fib_0/fib_1.
     // Check: no FakeluaCallByName("fib") in the generated code.
-    ASSERT_EQ(code.find("FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"fib\""), std::string::npos);
+    ASSERT_EQ(code.find("FakeluaCallByName(_S, kFlJitType, \"fib\""), std::string::npos);
     // Verify spec bodies use native add directly (no CVar wrapping of recursive results).
-    ASSERT_NE(code.find("return FL_INT_ADD((flua_native_"), std::string::npos);
+    ASSERT_NE(code.find("__fl_frame_ret = (int64_t)((uint64_t)(flua_native_"), std::string::npos);
 
     // Functional verification: fib(10) == 55.
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -897,7 +897,7 @@ TEST(infer, test_infer_typed_int_leftshift) {
     const auto code = InferGetCCode("./infer/test_infer_typed_int_leftshift.lua");
     ASSERT_NE(code.find("int64_t x = 1;"), std::string::npos);
     // CompileNumericExp now uses FlLShiftInt for Lua-correct clamping semantics.
-    ASSERT_NE(code.find("FlLShiftInt(((int64_t)(x)), ((int64_t)(4)),"), std::string::npos);
+    ASSERT_NE(code.find("FlLShiftInt(((int64_t)(x)), ((int64_t)(4)))"), std::string::npos);
     ASSERT_NE(code.find("int64_t y ="), std::string::npos);
     ASSERT_EQ(code.find("CVar x"), std::string::npos);
     ASSERT_EQ(code.find("CVar y"), std::string::npos);
@@ -916,7 +916,7 @@ TEST(infer, test_infer_typed_int_rightshift) {
     const auto code = InferGetCCode("./infer/test_infer_typed_int_rightshift.lua");
     ASSERT_NE(code.find("int64_t x = 256;"), std::string::npos);
     // CompileNumericExp now uses FlRShiftInt for Lua-correct clamping semantics.
-    ASSERT_NE(code.find("FlRShiftInt(((int64_t)(x)), ((int64_t)(3)),"), std::string::npos);
+    ASSERT_NE(code.find("FlRShiftInt(((int64_t)(x)), ((int64_t)(3)))"), std::string::npos);
     ASSERT_NE(code.find("int64_t y ="), std::string::npos);
     ASSERT_EQ(code.find("CVar x"), std::string::npos);
     ASSERT_EQ(code.find("CVar y"), std::string::npos);
@@ -938,7 +938,7 @@ TEST(infer, test_infer_typed_int_unary_minus) {
     ASSERT_NE(code.find("int64_t n = 5;"), std::string::npos);
     ASSERT_NE(code.find("int64_t x = "), std::string::npos);
     // Lua 5.4：整数取负走无符号回绕，不能写成 C 的 `-(n)`（INT64_MIN 是 UB）。
-    ASSERT_NE(code.find("FL_INT_SUB(0, (n))"), std::string::npos);
+    ASSERT_NE(code.find("(int64_t)(0ULL - (uint64_t)(n))"), std::string::npos);
     ASSERT_EQ(code.find("CVar x"), std::string::npos);
     ASSERT_EQ(code.find("OpUnaryMinus("), std::string::npos);
 
@@ -990,7 +990,7 @@ TEST(infer, test_infer_unary_minus_for_bound) {
     ASSERT_NE(code.find("int64_t sum = 0;"), std::string::npos);
     ASSERT_NE(code.find("int64_t flua_for_ctrl_"), std::string::npos);
     ASSERT_NE(code.find("int64_t i = flua_for_ctrl_"), std::string::npos);
-    ASSERT_NE(code.find("FL_INT_SUB(0, (bound))"), std::string::npos);
+    ASSERT_NE(code.find("(int64_t)(0ULL - (uint64_t)(bound))"), std::string::npos);
     ASSERT_EQ(code.find("CVar sum"), std::string::npos);
     ASSERT_EQ(code.find("CVar i"), std::string::npos);
     ASSERT_EQ(code.find("CVar flua_for_ctrl_"), std::string::npos);
@@ -1222,7 +1222,7 @@ TEST(infer, test_spec_reassign_gcd) {
     // Entry dispatcher must check type and route.
     ASSERT_NE(code.find("CVar flua_fn_test(VarClosure *_CL, CVar a, CVar b)"), std::string::npos);
     // In the all-int specialization, the reassignment of b must use native int64_t modulo.
-    ASSERT_NE(code.find("FlModInt("), std::string::npos);
+    ASSERT_NE(code.find("__fl_ma % __fl_mb"), std::string::npos);
     // In the all-int specialization, while condition b != 0 must be a direct C comparison.
     ASSERT_NE(code.find("(b) != (0)"), std::string::npos);
     // No dynamic IsTrue for the while condition in the int specialization.
@@ -1249,7 +1249,7 @@ TEST(infer, test_spec_reassign_powmod) {
     // Entry dispatcher must exist with CVar params.
     ASSERT_NE(code.find("CVar flua_fn_test(VarClosure *_CL, CVar base, CVar exp, CVar mod)"), std::string::npos);
     // In the int specialization, loop body arithmetic must use native int64_t.
-    ASSERT_NE(code.find("FlModInt("), std::string::npos);
+    ASSERT_NE(code.find("__fl_ma % __fl_mb"), std::string::npos);
     ASSERT_NE(code.find("FlFloorDivInt("), std::string::npos);
     // The while condition in the int specialization must be a direct C comparison.
     ASSERT_NE(code.find("(exp) > (0)"), std::string::npos);
@@ -2350,7 +2350,7 @@ TEST(infer, test_infer_native_binop_rshift) {
 // Both operands T_INT -> native fast path for PLUS. -3 + 7 = 4.
 TEST(infer, test_infer_native_unop_minus_in_binop) {
     const auto code = InferGetCCode("./infer/test_infer_native_unop_minus_in_binop.lua");
-    ASSERT_NE(code.find("FL_INT_SUB(0, (x))"), std::string::npos);
+    ASSERT_NE(code.find("(int64_t)(0ULL - (uint64_t)(x))"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_native_unop_minus_in_binop.lua", {.debug_mode = debug_mode});
@@ -2390,7 +2390,7 @@ TEST(infer, test_infer_typed_float_var_cvar_assign) {
 TEST(infer, test_infer_native_binop_star) {
     const auto code = InferGetCCode("./infer/test_infer_native_binop_star.lua");
     // Native multiplication must appear in the generated C code.
-    ASSERT_NE(code.find("FL_INT_MUL((x), (4))"), std::string::npos);
+    ASSERT_NE(code.find("(int64_t)((uint64_t)(x) * (uint64_t)(4))"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_native_binop_star.lua", {.debug_mode = debug_mode});
@@ -2465,7 +2465,7 @@ TEST(infer, test_infer_native_binop_floor_div_float) {
 TEST(infer, test_infer_native_binop_mod_int) {
     const auto code = InferGetCCode("./infer/test_infer_native_binop_mod_int.lua");
     // FlModInt must be emitted for integer modulo.
-    ASSERT_NE(code.find("FlModInt("), std::string::npos);
+    ASSERT_NE(code.find("__fl_ma % __fl_mb"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_native_binop_mod_int.lua", {.debug_mode = debug_mode});
@@ -2498,7 +2498,7 @@ TEST(infer, test_spec_for_in_body) {
     const auto code = InferGetCCode("./infer/test_spec_for_in_body.lua");
     ASSERT_NE(code.find("CVar flua_fn_test(VarClosure *_CL, CVar n)"), std::string::npos);
     ASSERT_NE(code.find("CVar sum = "), std::string::npos);
-    ASSERT_NE(code.find("OpAdd((sum), (n),"), std::string::npos);
+    ASSERT_NE(code.find("FlOpAdd((sum), (n),"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_spec_for_in_body.lua", {.debug_mode = debug_mode});
@@ -3622,7 +3622,7 @@ TEST(infer, test_table_constructor_fast_path) {
 TEST(infer, test_table_dot_access_fast_path) {
     const auto code = InferGetCCode("./infer/test_table_dot_access_fast_path.lua");
     // Should use either FlGetTableStrId or spec fast path for t.a and t.b reads.
-    ASSERT_TRUE(code.find("FlGetTableStrId(") != std::string::npos || code.find("SET_TABLE_SPEC(") != std::string::npos);
+    ASSERT_TRUE(code.find("FlGetTableStrId(") != std::string::npos || code.find("FlNewTableSpec(") != std::string::npos);
     // Should NOT use FlGetTable for dot access.
     ASSERT_EQ(code.find("FlGetTable("), std::string::npos);
 
@@ -3638,7 +3638,7 @@ TEST(infer, test_table_dot_access_fast_path) {
 TEST(infer, test_table_bracket_string_fast_path) {
     const auto code = InferGetCCode("./infer/test_table_bracket_string_fast_path.lua");
     // Should use either FlGetTableStrId or spec fast path for t["hello"] and t["world"] reads.
-    ASSERT_TRUE(code.find("FlGetTableStrId(") != std::string::npos || code.find("SET_TABLE_SPEC(") != std::string::npos);
+    ASSERT_TRUE(code.find("FlGetTableStrId(") != std::string::npos || code.find("FlNewTableSpec(") != std::string::npos);
     // Should NOT use FlGetTable for string literal bracket access.
     ASSERT_EQ(code.find("FlGetTable("), std::string::npos);
 
@@ -3741,9 +3741,9 @@ TEST(infer, test_spec_direct_access) {
     // 确保直接利用指针解引用读取字段，不再包含 FlGetTableStrId
     ASSERT_EQ(code.find("FlGetTableStrId("), std::string::npos);
     // 确保使用的是精简的 FL_SPEC 宏形式
-    ASSERT_TRUE(code.find("FL_SPEC(") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
+    ASSERT_TRUE(code.find("->spec)->") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
     // 确保写入时使用的是精简的 FL_SET_SPEC 宏指针偏移形式
-    ASSERT_NE(code.find("FL_SET_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("->spec_vals["), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_spec_direct_access.lua", {.debug_mode = debug_mode});
@@ -3816,8 +3816,8 @@ TEST(infer, test_math_spec_mixed) {
 TEST(infer, test_global_table_spec) {
     const auto code = InferGetCCode("./infer/test_global_table_spec.lua");
     // Global table should also be specialized
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_global_table_spec.lua", {.debug_mode = debug_mode});
@@ -3834,7 +3834,7 @@ TEST(infer, test_global_table_spec) {
 TEST(infer, test_global_init_multi_names_funcall) {
     const auto code = InferGetCCode("./infer/test_global_init_multi_names_funcall.lua");
     // The init function must actually call func() rather than assigning nil to both.
-    ASSERT_NE(code.find("= flua_fn_func(NULL);"), std::string::npos);
+    ASSERT_NE(code.find("= flua_fn_func(0);"), std::string::npos);
     ASSERT_EQ(code.find("a = kNil;"), std::string::npos);
     ASSERT_EQ(code.find("b = kNil;"), std::string::npos);
 
@@ -3848,7 +3848,7 @@ TEST(infer, test_global_init_multi_names_funcall) {
 
 TEST(infer, test_spec_basic) {
     const auto code = InferGetCCode("./infer/test_spec_basic.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     ASSERT_NE(code.find("FlGetTableStrId_"), std::string::npos);
     ASSERT_NE(code.find("FlGetTableStrId_"), std::string::npos);
 
@@ -3862,7 +3862,7 @@ TEST(infer, test_spec_basic) {
 
 TEST(infer, test_spec_single_field) {
     const auto code = InferGetCCode("./infer/test_spec_single_field.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     ASSERT_NE(code.find("FlGetTableStrId_"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -3875,7 +3875,7 @@ TEST(infer, test_spec_single_field) {
 
 TEST(infer, test_spec_write_multi) {
     const auto code = InferGetCCode("./infer/test_spec_write_multi.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     // 初始化写入走 FlSetTableStrId，特化字段属性赋值优化为走 FL_SET_SPEC*
     int count_id = 0;
     int count_set_spec = 0;
@@ -3885,7 +3885,7 @@ TEST(infer, test_spec_write_multi) {
         pos++;
     }
     pos = 0;
-    while ((pos = code.find("FL_SET_SPEC(", pos)) != std::string::npos) {
+    while ((pos = code.find("->spec_vals[", pos)) != std::string::npos) {
         count_set_spec++;
         pos++;
     }
@@ -3917,9 +3917,9 @@ TEST(infer, test_spec_write_multi) {
 
 TEST(infer, test_spec_pairs) {
     const auto code = InferGetCCode("./infer/test_spec_pairs.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     // pairs 遍历走 GET_TABLE_ENTRY（hash），初始化时双写保证 hash 有数据
-    ASSERT_NE(code.find("GET_TABLE_ENTRY("), std::string::npos);
+    ASSERT_NE(code.find("FlGetTableEntry("), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_spec_pairs.lua", {.debug_mode = debug_mode});
@@ -3931,9 +3931,9 @@ TEST(infer, test_spec_pairs) {
 
 TEST(infer, test_spec_dynamic_write) {
     const auto code = InferGetCCode("./infer/test_spec_dynamic_write.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     // 确保使用了 FL_SPEC 宏来直连访问属性
-    ASSERT_TRUE(code.find("FL_SPEC(") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
+    ASSERT_TRUE(code.find("->spec)->") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
     // x 走 FlGetTableStrId_xxxx (通过特化)
     ASSERT_NE(code.find("FlGetTableStrId_"), std::string::npos);
     // y 走普通 FlGetTableStrId (非特化)
@@ -3949,7 +3949,7 @@ TEST(infer, test_spec_dynamic_write) {
 
 TEST(infer, test_spec_dynamic_key) {
     const auto code = InferGetCCode("./infer/test_spec_dynamic_key.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     // 动态 key 写入走 FlSetTable（非 FlSetTableStrId）
     ASSERT_NE(code.find("FlSetTable("), std::string::npos);
     // 读取 x 走 FlGetTableStrId
@@ -3965,7 +3965,7 @@ TEST(infer, test_spec_dynamic_key) {
 
 TEST(infer, test_spec_func_param) {
     const auto code = InferGetCCode("./infer/test_spec_func_param.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     // 参数动态访问走 FlGetTable（非 FlGetTableStrId）
     ASSERT_NE(code.find("FlGetTable("), std::string::npos);
 
@@ -3984,13 +3984,13 @@ TEST(infer, test_spec_multi_tables) {
     // 两个 table 各自特化
     int spec_count = 0;
     std::string::size_type pos = 0;
-    while ((pos = code.find("SET_TABLE_SPEC(", pos)) != std::string::npos) {
+    while ((pos = code.find("FlNewTableSpec(", pos)) != std::string::npos) {
         spec_count++;
         pos++;
     }
     ASSERT_EQ(spec_count, 2);
     // 确保使用了 FL_SPEC 宏来直连访问属性
-    ASSERT_TRUE(code.find("FL_SPEC(") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
+    ASSERT_TRUE(code.find("->spec)->") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_spec_multi_tables.lua", {.debug_mode = debug_mode});
@@ -4005,13 +4005,13 @@ TEST(infer, test_spec_nested) {
     // 外层和内层 table 都会被特化（全是 kObject 字段）
     int spec_count = 0;
     std::string::size_type pos = 0;
-    while ((pos = code.find("SET_TABLE_SPEC(", pos)) != std::string::npos) {
+    while ((pos = code.find("FlNewTableSpec(", pos)) != std::string::npos) {
         spec_count++;
         pos++;
     }
     ASSERT_EQ(spec_count, 2);
     // 外层访问使用了 FL_SPEC
-    ASSERT_TRUE(code.find("FL_SPEC(") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
+    ASSERT_TRUE(code.find("->spec)->") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
     // 内层读取走 FlGetTableStrId（通过外层 spec_get fallback）
     ASSERT_NE(code.find("FlGetTableStrId_"), std::string::npos);
 
@@ -4026,9 +4026,9 @@ TEST(infer, test_spec_nested) {
 TEST(infer, test_table_spec_dynamic_key) {
     const auto code = InferGetCCode("./infer/test_table_spec_dynamic_key.lua");
     // 因为是 { x = 10, y = 20 }，它仍会被特化构造
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     // 但动态 key "t[k]" 会退化，不能产生 FL_SPEC 或 FL_SET_SPEC
-    ASSERT_EQ(code.find("FL_SPEC("), std::string::npos);
+    ASSERT_EQ(code.find("->spec)->"), std::string::npos);
     ASSERT_NE(code.find("FlGetTable("), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -4042,9 +4042,9 @@ TEST(infer, test_table_spec_dynamic_key) {
 TEST(infer, test_table_spec_empty) {
     const auto code = InferGetCCode("./infer/test_table_spec_empty.lua");
     // 空 table 构造，不开启特化
-    ASSERT_EQ(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_EQ(code.find("FL_SPEC("), std::string::npos);
-    ASSERT_EQ(code.find("FL_SET_SPEC("), std::string::npos);
+    ASSERT_EQ(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_EQ(code.find("->spec)->"), std::string::npos);
+    ASSERT_EQ(code.find("->spec_vals["), std::string::npos);
     // 应退化到普通的 table 读写接口
     ASSERT_NE(code.find("FlSetTableStrId("), std::string::npos);
     ASSERT_NE(code.find("FlGetTableStrId("), std::string::npos);
@@ -4060,8 +4060,8 @@ TEST(infer, test_table_spec_empty) {
 TEST(infer, test_table_spec_mixed) {
     const auto code = InferGetCCode("./infer/test_table_spec_mixed.lua");
     // 含有数组索引字段，开启特化
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_TRUE(code.find("FL_SPEC(") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_TRUE(code.find("->spec)->") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
     ASSERT_EQ(code.find("FlGetTableStrId("), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -4075,14 +4075,14 @@ TEST(infer, test_table_spec_mixed) {
 TEST(infer, test_table_spec_undefined_field) {
     const auto code = InferGetCCode("./infer/test_table_spec_undefined_field.lua");
     // table 本身只有 x = 10，能特化
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     // 读取已定义属性 x 使用特化偏移
-    ASSERT_TRUE(code.find("FL_SPEC(") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
+    ASSERT_TRUE(code.find("->spec)->") != std::string::npos || code.find("FL_SPEC_INT(") != std::string::npos || code.find("FL_SPEC_FLOAT(") != std::string::npos);
     // 写入/读取未定义的 y 字段时退化
     ASSERT_NE(code.find("FlSetTableStrId("), std::string::npos);
     ASSERT_NE(code.find("FlGetTableStrId("), std::string::npos);
     // 且绝对不会有针对 y 的特化读写
-    ASSERT_EQ(code.find("FL_SET_SPEC("), std::string::npos);
+    ASSERT_EQ(code.find("->spec_vals["), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_table_spec_undefined_field.lua", {.debug_mode = debug_mode});
@@ -4095,10 +4095,10 @@ TEST(infer, test_table_spec_undefined_field) {
 TEST(infer, test_table_spec_control_flow) {
     const auto code = InferGetCCode("./infer/test_table_spec_control_flow.lua");
     // 两个分支都会特化构造 table，因此有 SET_TABLE_SPEC
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     // Phase 2: 两分支的 {x=10} / {y=20} 合并为统一结构体 {x?,y?}，
     // 汇合后 t.x 走 FL_SPEC 偏移读（缺失字段读出 nil CVar，由 nil 初始化保证）。
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_table_spec_control_flow.lua", {.debug_mode = debug_mode});
@@ -4117,9 +4117,9 @@ TEST(infer, test_table_spec_if_else_soundness) {
     // 详见 test_table_spec_if_else_soundness.lua。
     const auto code = InferGetCCode("./infer/test_table_spec_if_else_soundness.lua");
     // 分支内构造 table 仍会特化（SET_TABLE_SPEC 出现在分支内部）
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     // 汇合后 a.x / a.y 访问走 FL_SPEC 偏移读
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_table_spec_if_else_soundness.lua", {.debug_mode = debug_mode});
@@ -4140,12 +4140,12 @@ TEST(infer, test_table_spec_if_else_diff_key) {
     // 详见 test_table_spec_if_else_diff_key.lua。
     const auto code = InferGetCCode("./infer/test_table_spec_if_else_diff_key.lua");
     // 分支内构造 table 仍会特化（SET_TABLE_SPEC 出现在分支内部）
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     // 汇合后 a.a / a.b 访问走 FL_SPEC 偏移读（合并布局 {a,b}）
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
     // 汇合点应同时存在对字段 a (idx 0) 和字段 b (idx 1) 的偏移写入，
     // 证明合并布局含两个 spec 字段，且均走 FL_SET_SPEC 路径。
-    ASSERT_NE(code.find("FL_SET_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("->spec_vals["), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_table_spec_if_else_diff_key.lua", {.debug_mode = debug_mode});
@@ -4165,9 +4165,9 @@ TEST(infer, test_table_spec_if_else_same_key_diff_type) {
     // 详见 test_table_spec_if_else_same_key_diff_type.lua。
     const auto code = InferGetCCode("./infer/test_table_spec_if_else_same_key_diff_type.lua");
     // 分支内构造 table 仍会特化（SET_TABLE_SPEC 出现在分支内部）
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     // 汇合后 a.x 仍走 FL_SPEC 偏移读（两分支 layout 相同）
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_table_spec_if_else_same_key_diff_type.lua", {.debug_mode = debug_mode});
@@ -4185,7 +4185,7 @@ TEST(infer, test_table_spec_func_param_degrade) {
     const auto code = InferGetCCode("./infer/test_table_spec_func_param_degrade.lua");
     // get_x 里的 tbl.x 属性访问没有特化，因为 tbl 是形参 (T_DYNAMIC)
     ASSERT_NE(code.find("FlGetTableStrId("), std::string::npos);
-    ASSERT_EQ(code.find("FL_SPEC("), std::string::npos);
+    ASSERT_EQ(code.find("->spec)->"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_table_spec_func_param_degrade.lua", {.debug_mode = debug_mode});
@@ -4197,9 +4197,9 @@ TEST(infer, test_table_spec_func_param_degrade) {
 
 TEST(infer, test_spec_int_key) {
     const auto code = InferGetCCode("./infer/test_spec_int_key.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SET_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
+    ASSERT_NE(code.find("->spec_vals["), std::string::npos);
     ASSERT_EQ(code.find("FlGetTableInt("), std::string::npos);
     ASSERT_EQ(code.find("FlGetTable("), std::string::npos);
 
@@ -4213,9 +4213,9 @@ TEST(infer, test_spec_int_key) {
 
 TEST(infer, test_spec_bool_key) {
     const auto code = InferGetCCode("./infer/test_spec_bool_key.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SET_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
+    ASSERT_NE(code.find("->spec_vals["), std::string::npos);
     ASSERT_EQ(code.find("FlGetTable("), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -4228,9 +4228,9 @@ TEST(infer, test_spec_bool_key) {
 
 TEST(infer, test_spec_float_key) {
     const auto code = InferGetCCode("./infer/test_spec_float_key.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SET_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
+    ASSERT_NE(code.find("->spec_vals["), std::string::npos);
     ASSERT_EQ(code.find("FlGetTable("), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -4243,9 +4243,9 @@ TEST(infer, test_spec_float_key) {
 
 TEST(infer, test_spec_mixed_keys) {
     const auto code = InferGetCCode("./infer/test_spec_mixed_keys.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SET_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
+    ASSERT_NE(code.find("->spec_vals["), std::string::npos);
     ASSERT_EQ(code.find("FlGetTableStrId("), std::string::npos);
     ASSERT_EQ(code.find("FlGetTableInt("), std::string::npos);
     ASSERT_EQ(code.find("FlGetTable("), std::string::npos);
@@ -4261,7 +4261,7 @@ TEST(infer, test_spec_mixed_keys) {
 TEST(infer, test_spec_non_string_dynamic) {
     const auto code = InferGetCCode("./infer/test_spec_non_string_dynamic.lua");
     // 动态 Key 读取无法特化，因此必须有 FlGetTable 和 FlSetTable
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
     ASSERT_NE(code.find("FlGetTable("), std::string::npos);
     ASSERT_NE(code.find("FlSetTable("), std::string::npos);
 
@@ -4275,7 +4275,7 @@ TEST(infer, test_spec_non_string_dynamic) {
 
 TEST(infer, test_spec_nil_traversal) {
     const auto code = InferGetCCode("./infer/test_spec_nil_traversal.lua");
-    ASSERT_NE(code.find("GET_TABLE_ENTRY("), std::string::npos);
+    ASSERT_NE(code.find("FlGetTableEntry("), std::string::npos);
     ASSERT_NE(code.find(".type_ == VAR_NIL"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -4289,9 +4289,9 @@ TEST(infer, test_spec_nil_traversal) {
 
 TEST(infer, test_table_spec_negative_int_key) {
     const auto code = InferGetCCode("./infer/test_table_spec_negative_int_key.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SET_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
+    ASSERT_NE(code.find("->spec_vals["), std::string::npos);
     ASSERT_NE(code.find("_int__1"), std::string::npos);
     ASSERT_NE(code.find("_int__2"), std::string::npos);
     ASSERT_NE(code.find("_int__3"), std::string::npos);
@@ -4307,9 +4307,9 @@ TEST(infer, test_table_spec_negative_int_key) {
 
 TEST(infer, test_table_spec_expr_key) {
     const auto code = InferGetCCode("./infer/test_table_spec_func_call_value.lua");
-    ASSERT_EQ(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_EQ(code.find("FL_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("SET_TABLE("), std::string::npos);
+    ASSERT_EQ(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_EQ(code.find("->spec)->"), std::string::npos);
+    ASSERT_NE(code.find("FlNewTable("), std::string::npos);
     ASSERT_NE(code.find("FlTableExpandMulti("), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
@@ -4322,9 +4322,9 @@ TEST(infer, test_table_spec_expr_key) {
 
 TEST(infer, test_table_spec_var_value) {
     const auto code = InferGetCCode("./infer/test_table_spec_var_value.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SET_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
+    ASSERT_NE(code.find("->spec_vals["), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_table_spec_var_value.lua", {.debug_mode = debug_mode});
@@ -4338,9 +4338,9 @@ TEST(infer, test_table_spec_var_value) {
 
 TEST(infer, test_table_spec_string_negative_int) {
     const auto code = InferGetCCode("./infer/test_table_spec_string_negative_int.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SET_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
+    ASSERT_NE(code.find("->spec_vals["), std::string::npos);
     ASSERT_NE(code.find("_int__1"), std::string::npos);
     ASSERT_NE(code.find("_int__2"), std::string::npos);
     ASSERT_EQ(code.find("_int_-1"), std::string::npos);
@@ -4355,8 +4355,8 @@ TEST(infer, test_table_spec_string_negative_int) {
 
 TEST(infer, test_table_spec_reassign_to_table) {
     const auto code = InferGetCCode("./infer/test_table_spec_reassign_to_table.lua");
-    ASSERT_NE(code.find("SET_TABLE_SPEC("), std::string::npos);
-    ASSERT_NE(code.find("FL_SPEC("), std::string::npos);
+    ASSERT_NE(code.find("FlNewTableSpec("), std::string::npos);
+    ASSERT_NE(code.find("->spec)->"), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_table_spec_reassign_to_table.lua", {.debug_mode = debug_mode});
@@ -4428,7 +4428,7 @@ TEST(infer, test_infer_degrade_later) {
     ASSERT_EQ(code.find("CVar y"), std::string::npos);
     // x 应被解包为 x.data_.i 参与原生 C 加法，不使用动态 OpAdd
     ASSERT_NE(code.find("x.data_.i"), std::string::npos);
-    ASSERT_EQ(code.find("OpAdd("), std::string::npos);
+    ASSERT_EQ(code.find("FlOpAdd("), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_degrade_later.lua", {.debug_mode = debug_mode});
@@ -4448,7 +4448,7 @@ TEST(infer, test_infer_cvar_to_int) {
     ASSERT_NE(code.find("CVar x = "), std::string::npos);
     // x + 1 应被编译为动态的 OpAdd，y 也应当是 CVar
     ASSERT_NE(code.find("CVar y = "), std::string::npos);
-    ASSERT_NE(code.find("OpAdd("), std::string::npos);
+    ASSERT_NE(code.find("FlOpAdd("), std::string::npos);
 
     InferRunHelper([](State *s, JITType type, bool debug_mode) {
         CompileFile(s, "./infer/test_infer_cvar_to_int.lua", {.debug_mode = debug_mode});

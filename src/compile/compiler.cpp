@@ -98,6 +98,13 @@ ParseResult Compiler::CompileViaSelfhost(const std::string &compiler_path, const
 
     GenResult gr;
     gr.c_code = std::move(out.c_code);
+    {
+        constexpr std::string_view kGenMarker = "#line 1 \"<fakelua-generated>\"\n";
+        const size_t pos = gr.c_code.find(kGenMarker);
+        if (pos != std::string::npos) {
+            gr.c_body = gr.c_code.substr(pos + kGenMarker.size());
+        }
+    }
     gr.use_aot_manifest = true;
 
     if (need_c_jit && !cfg.disable_jit[JIT_TCC]) {

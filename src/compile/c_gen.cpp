@@ -6,7 +6,6 @@
 #include <ranges>
 
 #include "compile/c_runtime_header.h"
-#include "compile/c_tcc_freestanding.h"
 #include "state/state.h"
 #include "util/common.h"
 #include "util/exception.h"
@@ -240,7 +239,7 @@ std::string CGen::TryBuildLibraryMethodCall(const std::string &method_name, cons
         if (i > 0) arg_list += ", ";
         arg_list += args[i];
     }
-    return std::format("FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"string.{}\", {}, {})", method_name, args.size(), arg_list);
+    return std::format("FakeluaCallByName(_S, kFlJitType, \"string.{}\", {}, {})", method_name, args.size(), arg_list);
 }
 
 CGen::CGen(State *s) : s_(s) {
@@ -290,6 +289,7 @@ GenResult CGen::Generate(const ParseResult &pr, const InferResult &ir, const Ana
 
     file_name_ = pr.file_name;
     code_file_name_ = pr.from_string ? "<fakelua-string>" : pr.file_name;
+    emit_line_directives_ = cfg.emit_line_directives;
     ir_ = ir;
     ar_ = ar;
 
@@ -391,14 +391,20 @@ GenResult CGen::Build(const ParseResult &pr, const CompileConfig &cfg) {
         gr.recorded_c_code = GetSectionStr(Section::Globals) + GetSectionStr(Section::Decls) + GetSectionStr(Section::Impls);
     }
     GenerateBindings();
-    gr.c_code = GetSectionStr(Section::Includes) + GetSectionStr(Section::StringDecls) + GetSectionStr(Section::Headers) + GetSectionStr(Section::Globals) + GetSectionStr(Section::Decls) +
+    gr.c_body = GetSectionStr(Section::Includes) + GetSectionStr(Section::StringDecls) + GetSectionStr(Section::Headers) + GetSectionStr(Section::Globals) + GetSectionStr(Section::Decls) +
                 GetSectionStr(Section::Impls) + GetSectionStr(Section::Bindings);
+    {
+        CRuntimeAssemblyOptions opts;
+        opts.jit_type = JIT_GCC;
+        opts.freestanding = false;
+        opts.emit_line_directives = cfg.emit_line_directives;
+        gr.c_code = AssembleCTranslationUnit(gr.c_body, opts);
+    }
     return gr;
 }
 
 void CGen::GenerateBindings() {
     SectionGuard sg(*this, Section::Bindings);
-    Out() << "#if !FL_SPEC_TRACK_FRAME\n";
     Out() << "static const FlLuaFnMap fl_lua_fn_map[] = {\n";
     int fn_map_n = 0;
     for (const auto &func: all_funcs_) {
@@ -427,7 +433,6 @@ void CGen::GenerateBindings() {
     }
     Out() << "};\n";
     Out() << "static const int fl_lua_fn_map_n = " << fn_map_n << ";\n";
-    Out() << "#endif\n";
     Out() << "void *" << aot_symbol_prefix_ << "__fakelua_bind(void *s, void *temp, void *constant, const char *file, int64_t (*intern)(void *, const char *, size_t), void *active_loc, const void *vm_ver, void *lua_frames, int *lua_depth, const void *const_alloc) {\n"
           << "    _S = s; fl_temp_heap = temp; fl_const_heap = constant; fl_lua_file = file;\n"
           << "    if (active_loc) { fl_active_loc = (FlLuaLoc *) active_loc; fl_active_base = fl_active_loc; }\n"
@@ -435,9 +440,7 @@ void CGen::GenerateBindings() {
           << "    if (lua_frames) fl_lua_frames = (FlLuaFrame *) lua_frames;\n"
           << "    if (lua_depth) fl_lua_depth = lua_depth;\n"
           << "    if (const_alloc) fl_const_alloc = (const bool *) const_alloc;\n"
-          << "#if !FL_SPEC_TRACK_FRAME\n"
-          << "    if (fl_lua_fn_map_n > 0) FakeluaRegisterFnMap((State *) s, &fl_lua_loc, fl_lua_fn_map, fl_lua_fn_map_n, file);\n"
-          << "#endif\n";
+          << "    FlRegisterFnMapIfNeeded((State *) s, fl_lua_fn_map, fl_lua_fn_map_n, file);\n";
     for (size_t i = 0; i < string_literals_.size(); ++i) {
         Out() << "    __fakelua_cache_sid_" << i << " = intern(s, \"" << EscapeCStringLiteral(string_literals_[i]) << "\", " << string_literals_[i].size() << ");\n";
     }
@@ -473,7 +476,7 @@ void CGen::GenerateAotManifest(const GenResult &gr) {
 void CGen::EmitSpecAccessorBody(const SpecTypeMetadata &meta, bool is_get) {
     // ---- string keys ----
     if (meta.has_string_keys) {
-        Out() << "    if (LIKELY(k.type_ == VAR_STRINGID)) {\n";
+        Out() << "    if (__builtin_expect(!!(k.type_ == VAR_STRINGID), 1)) {\n";
 
         auto emit_id_match = [&](const TableFieldInfo &f, int index) {
             Out() << "            if (k.data_.i == " << StringId(f.key) << ") { ";
@@ -551,9 +554,9 @@ void CGen::EmitSpecAccessorBody(const SpecTypeMetadata &meta, bool is_get) {
         for (const auto &f: meta.fields) {
             if (f.key_kind == TableKeyKind::kInt) {
                 if (is_get) {
-                    Out() << "        if (FL_INT_FLOAT_EQUAL(" << FormatCInt64Literal(f.int_value) << ", __fval)) { *__finish = true; return s->" << f.c_field_name << "; }\n";
+                    Out() << "        if (FlIntFloatEqual(" << FormatCInt64Literal(f.int_value) << ", __fval)) { *__finish = true; return s->" << f.c_field_name << "; }\n";
                 } else {
-                    Out() << "        if (FL_INT_FLOAT_EQUAL(" << FormatCInt64Literal(f.int_value) << ", __fval)) { s->" << f.c_field_name << " = v; tbl->spec_vals[" << f_idx << "] = v; tbl->spec_keys["
+                    Out() << "        if (FlIntFloatEqual(" << FormatCInt64Literal(f.int_value) << ", __fval)) { s->" << f.c_field_name << " = v; tbl->spec_vals[" << f_idx << "] = v; tbl->spec_keys["
                           << f_idx << "] = k; *__finish = true; return; }\n";
                 }
             }
@@ -584,9 +587,9 @@ void CGen::EmitSpecAccessorBody(const SpecTypeMetadata &meta, bool is_get) {
         for (const auto &f: meta.fields) {
             if (f.key_kind == TableKeyKind::kFloat) {
                 if (is_get) {
-                    Out() << "        if (FL_INT_FLOAT_EQUAL(__ival, " << FormatCDoubleLiteral(f.float_value) << ")) { *__finish = true; return s->" << f.c_field_name << "; }\n";
+                    Out() << "        if (FlIntFloatEqual(__ival, " << FormatCDoubleLiteral(f.float_value) << ")) { *__finish = true; return s->" << f.c_field_name << "; }\n";
                 } else {
-                    Out() << "        if (FL_INT_FLOAT_EQUAL(__ival, " << FormatCDoubleLiteral(f.float_value) << ")) { s->" << f.c_field_name << " = v; tbl->spec_vals[" << f_idx
+                    Out() << "        if (FlIntFloatEqual(__ival, " << FormatCDoubleLiteral(f.float_value) << ")) { s->" << f.c_field_name << " = v; tbl->spec_vals[" << f_idx
                           << "] = v; tbl->spec_keys[" << f_idx << "] = k; *__finish = true; return; }\n";
                 }
             }
@@ -645,48 +648,8 @@ void CGen::EmitSpecTypeBoilerplate(const std::string &spec_type, const SpecTypeM
 }
 
 void CGen::GenerateHeader() {
-    SectionGuard sg(*this, Section::Includes);
-    // TCC JIT runs with -nostdinc/-nostdlib and freestanding decls (no build-tree
-    // CONFIG_TCCDIR, no /usr/include). GCC JIT / AOT keep normal system headers.
-    Out() << "// Generated by FakeLua CGen\n";
-    Out() << "#if defined(__TINYC__) || defined(FAKELUA_FREESTANDING)\n";
-    Out() << kTccFreestandingHeader;
-    Out() << "#else\n";
-    Out() << R"(#include <assert.h>
-#include <math.h>
-#include <stdarg.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-)";
-    Out() << "#endif\n\n";
-
     SectionGuard runtime_header(*this, Section::Headers);
-    // StringDecls is assembled between Includes and Headers: spec helpers below
-    // can use interned IDs even when those literals are discovered later.
-    // Each loaded image is private to one compilation/State. Bind once, never
-    // embed process addresses in persistent code or look them up on hot paths.
-    Out() << "static void * _S;\n";
-    Out() << "static bool __fakelua_init_flag__ = false;\n";
-    Out() << "static void * fl_temp_heap;\n";
-    Out() << "static void * fl_const_heap;\n";
-
-    // C 运行时类型定义、宏 and 函数。正文只维护 c_runtime_cov.h，由 CMake 生成嵌入串。
-    Out() << "static const char *fl_lua_file;\n";
-
-    // Attribute the pasted Fl* runtime to the checked-in view header so USE_COV
-    // gcov → lcov → Codecov can display hits on a real repo path (not
-    // build/jit_cov/fakelua_jit_*.c). Preamble above (_S, heaps, fl_lua_file)
-    // stays on the temp .c. kCRuntimeHeader begins with '\n', so do not write a
-    // newline after #line — logical line 1 becomes the first line of
-    // src/compile/c_runtime_cov.h. Reset afterward so per-TU spec boilerplate is
-    // not falsely mapped onto that header; Lua body #line directives still apply.
-    Out() << "#line 1 \"" << kCRuntimeCovPath << "\"";
-    Out() << kCRuntimeHeader;
-    Out() << "#line 1 \"<fakelua-generated>\"\n";
+    // 标准库声明、平台/后端适配器与纯 C99 核心运行时头现由 AssembleCTranslationUnit 统一拼装。
 
     // 前置发射所有 spec 类型的 typedef + 特化 get/set 函数（读取 TypeInferencer 预计算的
     // ir.spec_type_metadata）。CGen 不再在 CompileTableconstructor 里懒发射这些样板代码。
@@ -975,7 +938,7 @@ void CGen::GenerateImpl(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
                 Out() << ") {\n";
                 CompileFuncBody(func->name, func_block, bitmask, sections_[static_cast<size_t>(Section::Impls)]);
                 if (!BlockEndsWithReturn(func_block)) {
-                    Out() << "#if FL_SPEC_TRACK_FRAME\n    FL_LUA_POP(&__fl_saved_frame);\n#endif\n";
+                    Out() << "    if (kFlTrackFrame && fl_lua_frames && fl_lua_depth) { int __fl_d = *fl_lua_depth - 1; if (__fl_d < 0) __fl_d = 0; *fl_lua_depth = __fl_d; if (__builtin_expect(!!(__fl_d >= kFlLuaStackMax), 0)) fl_lua_frames[kFlLuaStackMax] = __fl_saved_frame; fl_active_loc = __fl_d > 0 ? (FlLuaLoc *)&fl_lua_frames[__fl_d - 1 < kFlLuaStackMax ? __fl_d - 1 : kFlLuaStackMax] : fl_active_base; }\n";
                     if (spec_ret == T_INT) {
                         Out() << "    return 0;\n";
                     } else if (spec_ret == T_FLOAT) {
@@ -998,7 +961,7 @@ void CGen::GenerateImpl(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
             Out() << ") {\n";
             CompileFuncBody(func->name, func_block, -1, sections_[static_cast<size_t>(Section::Impls)]);
             if (!BlockEndsWithReturn(func_block)) {
-                Out() << "#if FL_SPEC_TRACK_FRAME\n    FL_LUA_POP(&__fl_saved_frame);\n#endif\n    return kNil;\n";
+                Out() << "    if (kFlTrackFrame && fl_lua_frames && fl_lua_depth) { int __fl_d = *fl_lua_depth - 1; if (__fl_d < 0) __fl_d = 0; *fl_lua_depth = __fl_d; if (__builtin_expect(!!(__fl_d >= kFlLuaStackMax), 0)) fl_lua_frames[kFlLuaStackMax] = __fl_saved_frame; fl_active_loc = __fl_d > 0 ? (FlLuaLoc *)&fl_lua_frames[__fl_d - 1 < kFlLuaStackMax ? __fl_d - 1 : kFlLuaStackMax] : fl_active_base; }\n    return kNil;\n";
             }
             Out() << "}\n";
             GenerateEntryDispatcher(name, func->name, c_func_params, math_params, dyn_name);
@@ -1010,7 +973,7 @@ void CGen::GenerateImpl(const SyntaxTreeInterfacePtr &chunk, GenResult &gr) {
             Out() << ") {\n";
             CompileFuncBody(func->name, func_block, -1, sections_[static_cast<size_t>(Section::Impls)]);
             if (!BlockEndsWithReturn(func_block)) {
-                Out() << "#if FL_SPEC_TRACK_FRAME\n    FL_LUA_POP(&__fl_saved_frame);\n#endif\n    return kNil;\n";
+                Out() << "    if (kFlTrackFrame && fl_lua_frames && fl_lua_depth) { int __fl_d = *fl_lua_depth - 1; if (__fl_d < 0) __fl_d = 0; *fl_lua_depth = __fl_d; if (__builtin_expect(!!(__fl_d >= kFlLuaStackMax), 0)) fl_lua_frames[kFlLuaStackMax] = __fl_saved_frame; fl_active_loc = __fl_d > 0 ? (FlLuaLoc *)&fl_lua_frames[__fl_d - 1 < kFlLuaStackMax ? __fl_d - 1 : kFlLuaStackMax] : fl_active_base; }\n    return kNil;\n";
             }
             Out() << "}\n";
         }
@@ -1048,7 +1011,7 @@ void CGen::GenerateEntryDispatcher(const std::string &c_name, const std::string 
     // 任一数学参数不是数值时（string/bool/nil/table 等），spec miss → 去优化到
     // 动态变体执行，对齐 INTERP 后端：函数体内可能存在 type() 守卫提前 return，
     // 或 tonumber() 转换等合法 Lua 语义，入口无权直接判错。
-    Out() << "    if (UNLIKELY(";
+    Out() << "    if (__builtin_expect(!!(";
     for (int i = 0; i < k; ++i) {
         if (i > 0) {
             Out() << " || ";
@@ -1056,7 +1019,7 @@ void CGen::GenerateEntryDispatcher(const std::string &c_name, const std::string 
         const auto &mp_name = func_params[static_cast<size_t>(math_param_indices[i])];
         Out() << std::format("({0}.type_ != VAR_INT && {0}.type_ != VAR_FLOAT)", mp_name);
     }
-    Out() << ")) { return " << dyn_name << "(_CL";
+    Out() << "), 0)) { return " << dyn_name << "(_CL";
     for (size_t i = 0; i < func_params.size(); ++i) {
         Out() << ", " << func_params[i];
     }
@@ -1103,15 +1066,7 @@ std::string CGen::GenTab() const {
 void CGen::EmitFramedReturn(const std::string &expr, const std::string &ctype) {
     const auto tab = GenTab();
     // GCC 不弹帧。-O0 也不会把临时变量消掉，返回值必须直接 return，否则每次调用多一次结构体拷贝。
-    Out() << "#if FL_SPEC_TRACK_FRAME\n";
-    Out() << tab << "{\n";
-    Out() << tab << "    " << ctype << " __fl_frame_ret = " << expr << ";\n";
-    Out() << tab << "    FL_LUA_POP(&__fl_saved_frame);\n";
-    Out() << tab << "    return __fl_frame_ret;\n";
-    Out() << tab << "}\n";
-    Out() << "#else\n";
-    Out() << tab << "return " << expr << ";\n";
-    Out() << "#endif\n";
+    Out() << tab << "{ " << ctype << " __fl_frame_ret = " << expr << "; if (kFlTrackFrame && fl_lua_frames && fl_lua_depth) { int __fl_d = *fl_lua_depth - 1; if (__fl_d < 0) __fl_d = 0; *fl_lua_depth = __fl_d; if (__builtin_expect(!!(__fl_d >= kFlLuaStackMax), 0)) fl_lua_frames[kFlLuaStackMax] = __fl_saved_frame; fl_active_loc = __fl_d > 0 ? (FlLuaLoc *)&fl_lua_frames[__fl_d - 1 < kFlLuaStackMax ? __fl_d - 1 : kFlLuaStackMax] : fl_active_base; } return __fl_frame_ret; }\n";
 }
 
 void CGen::EmitLuaLine(const SyntaxTreeInterface *node, bool emit_loc_set) {
@@ -1122,11 +1077,11 @@ void CGen::EmitLuaLine(const SyntaxTreeInterface *node, bool emit_loc_set) {
     if (line <= 0) {
         return;
     }
-    Out() << "#line " << line << " \"" << EscapeCStringLiteral(code_file_name_) << "\"\n";
-    // GCC 不在语句上写行号，递归的普通函数也会被这个存储拖慢。抛错时用函数定义行。
-    // TCC 没有展开信息，仍写语句行。
+    if (emit_line_directives_) {
+        Out() << "#line " << line << " \"" << EscapeCStringLiteral(code_file_name_) << "\"\n";
+    }
     if (emit_loc_set) {
-        Out() << "#if FL_LUA_RECORD_STMT_LINE\n" << GenTab() << "FL_LOC_SET(fl_lua_file, " << line << ");\n#endif\n";
+        Out() << GenTab() << "if (kFlLuaRecordStmtLine) { if (fl_lua_frames && fl_lua_depth && *fl_lua_depth > 0) { int __fl_top = *fl_lua_depth - 1; if (__fl_top >= kFlLuaStackMax) __fl_top = kFlLuaStackMax; fl_active_loc = (FlLuaLoc *) &fl_lua_frames[__fl_top]; } fl_active_loc->file = fl_lua_file; fl_active_loc->line = " << line << "; }\n";
     }
 }
 
@@ -1332,7 +1287,7 @@ void CGen::CompileFuncBody(const std::string &func_name, const SyntaxTreeInterfa
                 const auto &pname = cur_func_info_->params[pi];
                 const auto cpname = DefSlotCIdent(parlist_ptr, pi, pname);
                 if (IsSlotCapturedInStmt(parlist_ptr, pi, pname)) {
-                    func_temp_decls_ << "    CVar *__box_" << cpname << " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);\n";
+                    func_temp_decls_ << "    CVar *__box_" << cpname << " = FlAllocUpvalueBox(_S, FlInConstInit());\n";
                     if (cur_spec_ctx_) {
                         if (const auto pit = cur_spec_ctx_->entry_param_types.find(pname); pit != cur_spec_ctx_->entry_param_types.end()) {
                             if (pit->second == T_INT) {
@@ -1379,7 +1334,7 @@ void CGen::CompileFuncBody(const std::string &func_name, const SyntaxTreeInterfa
         // ConstAllocScope 析构自动回落到常规堆分配。
         out << "    if (fl_const_alloc != &fl_const_alloc_false) __fakelua_init_flag__ = true;\n";
         out << "    fl_lua_loc.file = fl_lua_file;\n";
-        out << "    FakeluaRegisterLuaLoc(_S, FAKELUA_JIT_TYPE, &fl_lua_loc);\n";
+        out << "    FakeluaRegisterLuaLoc(_S, kFlJitType, &fl_lua_loc);\n";
     }
     // 普通函数也会递归。GCC 上谁都不在每次调用时压帧，抛错分支带上函数名。
     // TCC 没有 .eh_frame，仍写帧。
@@ -1387,17 +1342,14 @@ void CGen::CompileFuncBody(const std::string &func_name, const SyntaxTreeInterfa
         const int def_line = (cur_func_info_ && cur_func_info_->node) ? static_cast<int>(cur_func_info_->node->Loc().begin.line) : 0;
         const std::string_view raw_name = cur_func_info_ ? std::string_view(cur_func_info_->name) : std::string_view{};
         const std::string frame_name = LuaCallFrameName(raw_name, cur_func_info_ && cur_func_info_->parent == nullptr, cur_package_name_);
-        out << "#undef FL_SPEC_NAME\n#undef FL_SPEC_FILE\n#undef FL_SPEC_LINE\n";
-        out << "#define FL_SPEC_NAME \"" << EscapeCStringLiteral(frame_name) << "\"\n";
-        out << "#define FL_SPEC_FILE fl_lua_file\n";
-        out << "#define FL_SPEC_LINE " << def_line << "\n";
-        out << "#if FL_SPEC_TRACK_FRAME\n    FlLuaFrame __fl_saved_frame;\n    FL_LUA_PUSH(\"" << EscapeCStringLiteral(frame_name) << "\", " << def_line << ", &__fl_saved_frame);\n#endif\n";
+        out << "    static const FlSpecHint fl_spec_hint = { \"" << EscapeCStringLiteral(frame_name) << "\", " << def_line << " };\n";
+        out << "    (void)fl_spec_hint;\n";
+        out << "    FlLuaFrame __fl_saved_frame;\n"
+            << "    if (kFlTrackFrame && fl_lua_frames && fl_lua_depth) { int __fl_d = *fl_lua_depth; if (__fl_d < 0) __fl_d = 0; int __fl_i = __fl_d < kFlLuaStackMax ? __fl_d : kFlLuaStackMax; FlLuaFrame *__fl_fr = &fl_lua_frames[__fl_i]; if (__builtin_expect(!!(__fl_d >= kFlLuaStackMax), 0)) __fl_saved_frame = *__fl_fr; __fl_fr->file = fl_lua_file; __fl_fr->line = " << def_line << "; __fl_fr->func = \"" << EscapeCStringLiteral(frame_name) << "\"; *fl_lua_depth = __fl_d + 1; fl_active_loc = (FlLuaLoc *)__fl_fr; }\n";
     }
     out << func_temp_decls_.str();
     if (func_name == kInitFunctionName) out << global_initializers_.str();
     out << body_ss.str();
-    out << "#undef FL_SPEC_NAME\n#undef FL_SPEC_FILE\n#undef FL_SPEC_LINE\n";
-    out << "#define FL_SPEC_NAME ((const char *)0)\n#define FL_SPEC_FILE ((const char *)0)\n#define FL_SPEC_LINE 0\n";
     if (func_name == kInitFunctionName) {
         // init 内 SET_TABLE 已给整棵表树打 CONST_FLAG；此处只标记 init 结束，
         // 之后再 SETTABLE const 表才会抛错。
@@ -1507,7 +1459,7 @@ static std::string FormatNativeNumericComparison(const std::string &left, const 
     const std::string &integer = left_is_int ? left : right;
     const std::string &floating = left_is_int ? right : left;
     if (op_kind == BinOpKind::kEqual || op_kind == BinOpKind::kNotEqual) {
-        const auto eq = std::format("FL_INT_FLOAT_EQUAL(({}), ({}))", integer, floating);
+        const auto eq = std::format("FlIntFloatEqual(({}), ({}))", integer, floating);
         return op_kind == BinOpKind::kEqual ? eq : std::format("!({})", eq);
     }
 
@@ -1933,11 +1885,12 @@ void CGen::CompileStmtReturn(const SyntaxTreeInterfacePtr &stmt) {
             }
             EmitFramedReturn(std::format("FlCombineMulti(_S, {}, {}, {})", prefix_args.size(), prefix_arr_name, last_arg), "CVar");
         } else {
-            std::string call = std::format("FlMakeMulti(_S, {}", exps.size());
-            for (const auto &exp: exps) {
-                call += ", " + CompileExp(exp, false);
+            std::string call = std::format("FlMakeMultiFromArray(_S, {0}, (const CVar[{0}]){{", exps.size());
+            for (size_t i = 0; i < exps.size(); ++i) {
+                if (i > 0) call += ", ";
+                call += CompileExp(exps[i], false);
             }
-            call += ")";
+            call += "})";
             EmitFramedReturn(call, "CVar");
         }
     }
@@ -2109,7 +2062,7 @@ void CGen::CompileStmtAssign(const SyntaxTreeInterfacePtr &stmt) {
             Out() << GenTab() << tmp << " = " << rhs << ";\n";
             if (var_type == T_FLOAT) {
                 // 运行时检查：CVar 必须是数值类型，否则报错。
-                Out() << GenTab() << "if (LIKELY(" << tmp << ".type_ == VAR_FLOAT)) {\n";
+                Out() << GenTab() << "if (__builtin_expect(!!(" << tmp << ".type_ == VAR_FLOAT), 1)) {\n";
                 cur_tab_++;
                 Out() << GenTab() << cname << " = " << tmp << ".data_.f;\n";
                 cur_tab_--;
@@ -2119,12 +2072,12 @@ void CGen::CompileStmtAssign(const SyntaxTreeInterfacePtr &stmt) {
                 cur_tab_--;
                 Out() << GenTab() << "} else {\n";
                 cur_tab_++;
-                Out() << GenTab() << "FL_RAISE(_S, \"attempt to assign non-numeric value to typed float variable\");\n";
+                Out() << GenTab() << "FlRaise(_S, \"attempt to assign non-numeric value to typed float variable\");\n";
                 cur_tab_--;
                 Out() << GenTab() << "}\n";
             } else {
                 // 运行时检查：CVar 必须是数值类型，否则报错。
-                Out() << GenTab() << "if (LIKELY(" << tmp << ".type_ == VAR_INT)) {\n";
+                Out() << GenTab() << "if (__builtin_expect(!!(" << tmp << ".type_ == VAR_INT), 1)) {\n";
                 cur_tab_++;
                 Out() << GenTab() << cname << " = " << tmp << ".data_.i;\n";
                 cur_tab_--;
@@ -2134,7 +2087,7 @@ void CGen::CompileStmtAssign(const SyntaxTreeInterfacePtr &stmt) {
                 cur_tab_--;
                 Out() << GenTab() << "} else {\n";
                 cur_tab_++;
-                Out() << GenTab() << "FL_RAISE(_S, \"attempt to assign non-numeric value to typed int variable\");\n";
+                Out() << GenTab() << "FlRaise(_S, \"attempt to assign non-numeric value to typed int variable\", &fl_spec_hint);\n";
                 cur_tab_--;
                 Out() << GenTab() << "}\n";
             }
@@ -2142,7 +2095,7 @@ void CGen::CompileStmtAssign(const SyntaxTreeInterfacePtr &stmt) {
     } else {
         const std::string rhs = CompileExp(exps[0]);
         if (const auto dit = var_to_def_map_.find(v_ptr.get()); dit != var_to_def_map_.end() && dit->second->is_captured) {
-            if (const auto box_ptr = CompileUpvaluePointer(dit->second); box_ptr != "NULL") {
+            if (const auto box_ptr = CompileUpvaluePointer(dit->second); box_ptr != "0") {
                 Out() << GenTab() << "FlStoreUpvalueBox(_S, " << box_ptr << ", " << rhs << ");\n";
                 return;
             }
@@ -2188,7 +2141,8 @@ std::string CGen::CompileCondBoolExpr(const SyntaxTreeInterfacePtr &exp, const s
                 if (auto it = kCmpFunctions.find(op_kind); it != kCmpFunctions.end()) {
                     const auto left_expr = CompileExp(e->Left());
                     const auto right_expr = CompileExp(e->Right());
-                    return std::format("{}({}, {})", it->second, left_expr, right_expr);
+                    const bool needs_hint = (op_kind != BinOpKind::kEqual && op_kind != BinOpKind::kNotEqual);
+                    return needs_hint ? std::format("{}({}, {}, &fl_spec_hint)", it->second, left_expr, right_expr) : std::format("{}({}, {})", it->second, left_expr, right_expr);
                 }
             }
         }
@@ -2457,7 +2411,7 @@ void CGen::CompileTypedNumericForLoop(const std::shared_ptr<SyntaxTreeForLoop> &
         if (!is_constant_step) {
             const auto native_step = CompileNumericExp(for_stmt->ExpStep());
             Out() << GenTab() << step_var << " = " << native_step << ";\n";
-            Out() << GenTab() << "if (UNLIKELY(" << step_var << " == 0)) { FL_RAISE(_S, \"'for' step is zero\"); }\n";
+            Out() << GenTab() << "if (__builtin_expect(!!(" << step_var << " == 0), 0)) { FlRaise(_S, \"'for' step is zero\", &fl_spec_hint); }\n";
         }
         Out() << GenTab() << skip_var << " = FlForLimitToInt(" << native_end << ", " << step_expr << ", &" << end_var << ");\n";
         Out() << GenTab() << "if (!" << skip_var << ") {\n";
@@ -2494,7 +2448,7 @@ void CGen::CompileTypedNumericForLoop(const std::shared_ptr<SyntaxTreeForLoop> &
     } else if (!float_end_to_int) {
         const auto native_step = CompileNumericExp(for_stmt->ExpStep());
         Out() << GenTab() << step_var << " = " << cast_prefix << "(" << native_step << ");\n";
-        Out() << GenTab() << "if (UNLIKELY(" << step_var << " == " << zero_str << ")) { FL_RAISE(_S, \"'for' step is zero\"); }\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << step_var << " == " << zero_str << "), 0)) { FlRaise(_S, \"'for' step is zero\", &fl_spec_hint); }\n";
         if (loop_type == T_INT) {
             Out() << GenTab() << stop_var << " = 0;\n";
             Out() << GenTab() << "for (; ((" << step_var << " > 0) ? (" << ctrl_var << " <= " << end_var << ") : (" << ctrl_var << " >= " << end_var << ")) && !" << stop_var << "; " << stop_var
@@ -2566,16 +2520,16 @@ void CGen::CompileDynamicForLoop(const std::shared_ptr<SyntaxTreeForLoop> &for_s
         const auto step_expr = CompileExp(for_stmt->ExpStep());
         Out() << GenTab() << step_var << " = " << step_expr << ";\n";
     } else {
-        Out() << GenTab() << "SET_INT(" << step_var << ", 1);\n";
+        Out() << GenTab() << step_var << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = 1};\n";
     }
 
-    Out() << GenTab() << "if (LIKELY(" << step_var << ".type_ == VAR_INT)) {\n";
-    Out() << GenTab() << "    if (UNLIKELY(" << step_var << ".data_.i == 0)) { FL_RAISE(_S, \"'for' step is zero\"); }\n";
+    Out() << GenTab() << "if (__builtin_expect(!!(" << step_var << ".type_ == VAR_INT), 1)) {\n";
+    Out() << GenTab() << "    if (__builtin_expect(!!(" << step_var << ".data_.i == 0), 0)) { FlRaise(_S, \"'for' step is zero\", &fl_spec_hint); }\n";
     Out() << GenTab() << "    " << step_pos_var << " = (" << step_var << ".data_.i > 0);\n";
     Out() << GenTab() << "} else if (" << step_var << ".type_ == VAR_FLOAT) {\n";
-    Out() << GenTab() << "    if (UNLIKELY(" << step_var << ".data_.f == 0.0)) { FL_RAISE(_S, \"'for' step is zero\"); }\n";
+    Out() << GenTab() << "    if (__builtin_expect(!!(" << step_var << ".data_.f == 0.0), 0)) { FlRaise(_S, \"'for' step is zero\", &fl_spec_hint); }\n";
     Out() << GenTab() << "    " << step_pos_var << " = (" << step_var << ".data_.f > 0.0);\n";
-    Out() << GenTab() << "} else { FL_RAISE(_S, \"'for' step must be a number\"); " << step_pos_var << " = 1; }\n";
+    Out() << GenTab() << "} else { FlRaise(_S, \"'for' step must be a number\", &fl_spec_hint); " << step_pos_var << " = 1; }\n";
 
     // Lua 5.4 FORPREP：init+step 都是整数走 forlimit；否则转 float，用严格 < 跳过（NaN 不跳）。
     Out() << GenTab() << is_int_var << " = (" << ctrl_var << ".type_ == VAR_INT && " << step_var << ".type_ == VAR_INT);\n";
@@ -2586,9 +2540,9 @@ void CGen::CompileDynamicForLoop(const std::shared_ptr<SyntaxTreeForLoop> &for_s
     Out() << GenTab() << "    " << lim_var << " = " << end_var << ".data_.i;\n";
     Out() << GenTab() << "} else if (" << end_var << ".type_ == VAR_FLOAT) {\n";
     Out() << GenTab() << "    " << skip_var << " = FlForLimitToInt(" << end_var << ".data_.f, " << step_var << ".data_.i, &" << lim_var << ");\n";
-    Out() << GenTab() << "} else { FL_RAISE(_S, \"'for' limit must be a number\"); " << lim_var << " = 0; }\n";
+    Out() << GenTab() << "} else { FlRaise(_S, \"'for' limit must be a number\", &fl_spec_hint); " << lim_var << " = 0; }\n";
     Out() << GenTab() << "if (!" << skip_var << ") {\n";
-    Out() << GenTab() << "    SET_INT(" << end_var << ", " << lim_var << ");\n";
+    Out() << GenTab() << "    " << end_var << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = " << lim_var << "};\n";
     Out() << GenTab() << "    " << skip_var << " = (" << step_var << ".data_.i > 0) ? (" << ctrl_var << ".data_.i > " << lim_var << ") : (" << ctrl_var << ".data_.i < " << lim_var << ");\n";
     Out() << GenTab() << "}\n";
     cur_tab_--;
@@ -2596,17 +2550,17 @@ void CGen::CompileDynamicForLoop(const std::shared_ptr<SyntaxTreeForLoop> &for_s
     cur_tab_++;
     Out() << GenTab() << "if (" << step_pos_var << ") {\n";
     cur_tab_++;
-    Out() << GenTab() << std::format("OpLt(({0}), ({1}), {2});\n", end_var, ctrl_var, cmp_var);
+    Out() << GenTab() << std::format("{2} = FlOpLt(({0}), ({1}), &fl_spec_hint);\n", end_var, ctrl_var, cmp_var);
     cur_tab_--;
     Out() << GenTab() << "} else {\n";
     cur_tab_++;
-    Out() << GenTab() << std::format("OpLt(({0}), ({1}), {2});\n", ctrl_var, end_var, cmp_var);
+    Out() << GenTab() << std::format("{2} = FlOpLt(({0}), ({1}), &fl_spec_hint);\n", ctrl_var, end_var, cmp_var);
     cur_tab_--;
     Out() << GenTab() << "}\n";
     Out() << GenTab() << skip_var << " = FlIsTrue(" << cmp_var << ");\n";
-    Out() << GenTab() << "SET_FLOAT(" << ctrl_var << ", CVAR_TO_DOUBLE(" << ctrl_var << "));\n";
-    Out() << GenTab() << "SET_FLOAT(" << end_var << ", CVAR_TO_DOUBLE(" << end_var << "));\n";
-    Out() << GenTab() << "SET_FLOAT(" << step_var << ", CVAR_TO_DOUBLE(" << step_var << "));\n";
+    Out() << GenTab() << ctrl_var << " = (CVar){.type_ = VAR_FLOAT, .flag_ = 0, .data_.f = FlCVarToDouble(" << ctrl_var << ")};\n";
+    Out() << GenTab() << end_var << " = (CVar){.type_ = VAR_FLOAT, .flag_ = 0, .data_.f = FlCVarToDouble(" << end_var << ")};\n";
+    Out() << GenTab() << step_var << " = (CVar){.type_ = VAR_FLOAT, .flag_ = 0, .data_.f = FlCVarToDouble(" << step_var << ")};\n";
     cur_tab_--;
     Out() << GenTab() << "}\n";
 
@@ -2740,12 +2694,12 @@ void CGen::CompileStmtForIn(const SyntaxTreeInterfacePtr &stmt) {
         func_temp_decls_ << "    int64_t " << idx_var << ";\n";
 
         Out() << GenTab() << tbl_var << " = " << tbl_expr << ";\n";
-        Out() << GenTab() << "if (UNLIKELY(" << tbl_var << ".type_ != VAR_TABLE)) { FL_RAISE(_S, \"for in: not a table\"); }\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << tbl_var << ".type_ != VAR_TABLE), 0)) { FlRaise(_S, \"for in: not a table\", &fl_spec_hint); }\n";
         Out() << GenTab() << "for (" << idx_var << " = 1; ; " << idx_var << "++) {\n";
         cur_tab_++;
 
         const auto tmp_v = std::format("flua_fi_v_{}", tmp_var_counter_++);
-        Out() << GenTab() << "CVar " << tmp_v << " = FlGetTableInt(" << tbl_var << ", " << idx_var << ");\n";
+        Out() << GenTab() << "CVar " << tmp_v << " = FlGetTableInt(" << tbl_var << ", " << idx_var << ", &fl_spec_hint);\n";
         Out() << GenTab() << "if (" << tmp_v << ".type_ == VAR_NIL) { break; }\n";
         const auto tmp_k = std::format("flua_fi_k_{}", tmp_var_counter_++);
         Out() << GenTab() << "CVar " << tmp_k << " = (CVar){.type_ = VAR_INT, .data_.i = " << idx_var << "};\n";
@@ -2775,7 +2729,7 @@ void CGen::CompileStmtForIn(const SyntaxTreeInterfacePtr &stmt) {
         func_temp_decls_ << "    uint32_t " << idx_var << ";\n";
 
         Out() << GenTab() << tbl_var << " = " << tbl_expr << ";\n";
-        Out() << GenTab() << "if (UNLIKELY(" << tbl_var << ".type_ != VAR_TABLE)) { FL_RAISE(_S, \"for in: not a table\"); }\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << tbl_var << ".type_ != VAR_TABLE), 0)) { FlRaise(_S, \"for in: not a table\", &fl_spec_hint); }\n";
         Out() << GenTab() << "FlEnsureNativeSpecSnapshotInline(" << tbl_var << ".data_.t);\n";
         Out() << GenTab() << sz_var << " = " << tbl_var << ".data_.t->count_ + " << tbl_var << ".data_.t->spec_count + " << tbl_var << ".data_.t->arr_size_;\n";
 
@@ -2789,12 +2743,12 @@ void CGen::CompileStmtForIn(const SyntaxTreeInterfacePtr &stmt) {
         if (names.size() >= 2) {
             tmp_v = std::format("flua_fi_v_{}", tmp_var_counter_++);
             Out() << GenTab() << "CVar " << tmp_v << ";\n";
-            Out() << GenTab() << std::format("GET_TABLE_ENTRY({}, {}, {}, {});\n", tbl_var, idx_var, tmp_k, tmp_v);
+            Out() << GenTab() << std::format("FlGetTableEntry({}, {}, &{}, &{});\n", tbl_var, idx_var, tmp_k, tmp_v);
             Out() << GenTab() << std::format("if ({} == VAR_NIL) {{ continue; }}\n", tmp_v + ".type_");
         } else {
             const auto dummy_val = std::format("flua_fi_dummy_val_{}", tmp_var_counter_++);
             func_temp_decls_ << "    CVar " << dummy_val << ";\n";
-            Out() << GenTab() << std::format("GET_TABLE_ENTRY({}, {}, {}, {});\n", tbl_var, idx_var, tmp_k, dummy_val);
+            Out() << GenTab() << std::format("FlGetTableEntry({}, {}, &{}, &{});\n", tbl_var, idx_var, tmp_k, dummy_val);
             Out() << GenTab() << std::format("if ({} == VAR_NIL) {{ continue; }}\n", dummy_val + ".type_");
         }
 
@@ -2864,7 +2818,7 @@ void CGen::CompileStmtForIn(const SyntaxTreeInterfacePtr &stmt) {
         cur_tab_++;
 
         std::string iter_res = std::format("flua_fi_res_{}", tmp_var_counter_++);
-        Out() << GenTab() << "CVar " << iter_res << " = FlCallClosure2(_S, " << iter_f << ", " << iter_s << ", " << iter_var << ");\n";
+        Out() << GenTab() << "CVar " << iter_res << " = FlCallClosure2(_S, " << iter_f << ", " << iter_s << ", " << iter_var << ", &fl_spec_hint);\n";
         if (cur_stmt_node_ != nullptr) {
             EmitLuaLine(cur_stmt_node_);
         }
@@ -2939,11 +2893,17 @@ std::string CGen::CompileExp(const SyntaxTreeInterfacePtr &exp, bool preserve_mu
                 return std::format("FlMakeClosure1(_S, (void*){}, {}, {}, {})", func->unique_c_name, func->params.size(), func->is_vararg ? "true" : "false",
                                    CompileUpvaluePointer(func->captured_vars[0]));
             }
-            std::string closure_expr = std::format("FlMakeClosure(_S, (void*){}, {}, {}, {}", func->unique_c_name, func->captured_vars.size(), func->params.size(), func->is_vararg ? "true" : "false");
-            for (VarDef *up: func->captured_vars) {
-                closure_expr += ", " + CompileUpvaluePointer(up);
+            std::string closure_expr = std::format("FlMakeClosureFromArray(_S, (void*){}, {}, {}, {}, ", func->unique_c_name, func->captured_vars.size(), func->params.size(), func->is_vararg ? "true" : "false");
+            if (func->captured_vars.empty()) {
+                closure_expr += "(CVar **)0)";
+            } else {
+                closure_expr += "(CVar *[" + std::to_string(func->captured_vars.size()) + "]){";
+                for (size_t i = 0; i < func->captured_vars.size(); ++i) {
+                    if (i > 0) closure_expr += ", ";
+                    closure_expr += CompileUpvaluePointer(func->captured_vars[i]);
+                }
+                closure_expr += "})";
             }
-            closure_expr += ")";
             return closure_expr;
         }
         case ExpKind::kBinop:
@@ -3018,7 +2978,7 @@ std::string CGen::CompileTableconstructor(const SyntaxTreeInterfacePtr &tc) {
             const auto set_fn = std::format("FlSetTableStrId_{}", spec_type);
 
             // 发射 table 分配宏（对应的 typedef 与 get/set 函数由 GenerateHeader 发射）。
-            Out() << GenTab() << "SET_TABLE_SPEC(" << var_name << ", " << spec_type << ", " << get_fn << ", " << set_fn << ", " << fields.size() << ");\n";
+            Out() << GenTab() << var_name << " = FlNewTableSpec(FlFastAlloc(_S, sizeof(" << spec_type << "), FlInConstInit()), " << get_fn << ", " << set_fn << ", " << fields.size() << ");\n";
 
             // 填充 spec_keys/spec_vals (以正确的左到右语法顺序)
             int cur_array_idx = 1;
@@ -3032,10 +2992,10 @@ std::string CGen::CompileTableconstructor(const SyntaxTreeInterfacePtr &tc) {
                 if (fp->GetFieldKind() == FieldKind::kObject) {
                     const auto key_name = fp->Name();
                     const auto id = StringId(key_name);
-                    Out() << GenTab() << std::format("FlSetTableStrId({}, {}, {});\n", var_name, id, value_str);
+                    Out() << GenTab() << std::format("FlSetTableStrId({}, {}, {}, &fl_spec_hint);\n", var_name, id, value_str);
                 } else {
                     if (fp->Key() == nullptr) {
-                        Out() << GenTab() << std::format("FlSetTableInt({}, {}, {});\n", var_name, cur_array_idx, value_str);
+                        Out() << GenTab() << std::format("FlSetTableInt({}, {}, {}, &fl_spec_hint);\n", var_name, cur_array_idx, value_str);
                         cur_array_idx++;
                     } else {
                         const auto key_exp = std::dynamic_pointer_cast<SyntaxTreeExp>(fp->Key());
@@ -3045,19 +3005,19 @@ std::string CGen::CompileTableconstructor(const SyntaxTreeInterfacePtr &tc) {
                                 switch (key_info.kind) {
                                     case TableKeyKind::kString: {
                                         const auto id = StringId(key_info.repr);
-                                        Out() << GenTab() << std::format("FlSetTableStrId({}, {}, {});\n", var_name, id, value_str);
+                                        Out() << GenTab() << std::format("FlSetTableStrId({}, {}, {}, &fl_spec_hint);\n", var_name, id, value_str);
                                         break;
                                     }
                                     case TableKeyKind::kInt: {
-                                        Out() << GenTab() << std::format("FlSetTableInt({}, {}, {});\n", var_name, FormatCInt64Literal(key_info.int_value), value_str);
+                                        Out() << GenTab() << std::format("FlSetTableInt({}, {}, {}, &fl_spec_hint);\n", var_name, FormatCInt64Literal(key_info.int_value), value_str);
                                         break;
                                     }
                                     case TableKeyKind::kFloat: {
-                                        Out() << GenTab() << std::format("FlSetTable({}, (CVar){{.type_ = VAR_FLOAT, .data_.f = {}}}, {});\n", var_name, FormatCDoubleLiteral(key_info.float_value), value_str);
+                                        Out() << GenTab() << std::format("FlSetTable({}, (CVar){{.type_ = VAR_FLOAT, .data_.f = {}}}, {}, &fl_spec_hint);\n", var_name, FormatCDoubleLiteral(key_info.float_value), value_str);
                                         break;
                                     }
                                     case TableKeyKind::kBool:
-                                        Out() << GenTab() << std::format("FlSetTable({}, {}, {});\n", var_name, key_info.repr == "true" ? "kTrue" : "kFalse", value_str);
+                                        Out() << GenTab() << std::format("FlSetTable({}, {}, {}, &fl_spec_hint);\n", var_name, key_info.repr == "true" ? "kTrue" : "kFalse", value_str);
                                         break;
                                 }
                             }
@@ -3071,7 +3031,7 @@ std::string CGen::CompileTableconstructor(const SyntaxTreeInterfacePtr &tc) {
             // 导致 pairs 迭代读到未定义内存。nil 值会被 for-in 的 `if (val == VAR_NIL) continue` 跳过。
             for (size_t f_idx = 0; f_idx < fields.size(); ++f_idx) {
                 if (fields[f_idx].optional) {
-                    Out() << GenTab() << std::format("FL_SET_SPEC({}, {}, {}, {}, kNil);\n", spec_type, var_name, fields[f_idx].c_field_name, f_idx);
+                    Out() << GenTab() << std::format("{{ CVar __flsv = kNil; FlCheckConstTable(({1}), &fl_spec_hint); ((({0} *)({1}).data_.t->spec)->{2}) = __flsv; ({1}).data_.t->spec_vals[({3})] = __flsv; }}\n", spec_type, var_name, fields[f_idx].c_field_name, f_idx);
                     Out() << GenTab() << std::format("{}.data_.t->spec_keys[{}] = kNil;\n", var_name, f_idx);
                 }
             }
@@ -3081,7 +3041,7 @@ std::string CGen::CompileTableconstructor(const SyntaxTreeInterfacePtr &tc) {
     }
 
     // 普通路径：无特化，使用 hash 操作
-    Out() << GenTab() << "SET_TABLE(" << var_name << ");\n";
+    Out() << GenTab() << var_name << " = FlNewTable();\n";
     if (const auto fieldlist = tc_ptr->Fieldlist()) {
         DEBUG_ASSERT(fieldlist->Type() == SyntaxTreeType::FieldList);
         const auto fieldlist_ptr = std::dynamic_pointer_cast<SyntaxTreeFieldlist>(fieldlist);
@@ -3109,31 +3069,31 @@ std::string CGen::CompileTableconstructor(const SyntaxTreeInterfacePtr &tc) {
             if (fkind == FieldKind::kObject) {
                 const auto name = field_ptr->Name();
                 const auto id = StringId(name);
-                Out() << GenTab() << std::format("FlSetTableStrId({}, {}, {});\n", var_name, id, value_str);
+                Out() << GenTab() << std::format("FlSetTableStrId({}, {}, {}, &fl_spec_hint);\n", var_name, id, value_str);
             } else {
                 DEBUG_ASSERT(fkind == FieldKind::kArray);
                 if (const auto key = field_ptr->Key()) {
                     if (const auto key_exp = std::dynamic_pointer_cast<SyntaxTreeExp>(key); key_exp && key_exp->GetExpKind() == ExpKind::kString) {
                         const auto id = StringId(key_exp->ExpValue());
-                        Out() << GenTab() << std::format("FlSetTableStrId({}, {}, {});\n", var_name, id, value_str);
+                        Out() << GenTab() << std::format("FlSetTableStrId({}, {}, {}, &fl_spec_hint);\n", var_name, id, value_str);
                     } else {
                         if (const auto key_type = GetType(key); key_type == T_INT) {
                             if (const auto native_key = TryCompileNativeExpr(key); !native_key.empty()) {
-                                Out() << GenTab() << std::format("FlSetTableInt({}, {}, {});\n", var_name, native_key, value_str);
+                                Out() << GenTab() << std::format("FlSetTableInt({}, {}, {}, &fl_spec_hint);\n", var_name, native_key, value_str);
                             } else {
                                 const auto key_str = CompileExp(key);
-                                Out() << GenTab() << std::format("FlSetTable({}, {}, {});\n", var_name, key_str, value_str);
+                                Out() << GenTab() << std::format("FlSetTable({}, {}, {}, &fl_spec_hint);\n", var_name, key_str, value_str);
                             }
                         } else {
                             const auto key_str = CompileExp(key);
-                            Out() << GenTab() << std::format("FlSetTable({}, {}, {});\n", var_name, key_str, value_str);
+                            Out() << GenTab() << std::format("FlSetTable({}, {}, {}, &fl_spec_hint);\n", var_name, key_str, value_str);
                         }
                     }
                 } else {
                     if (is_expand) {
-                        Out() << GenTab() << std::format("FlTableExpandMulti({}, {}, {});\n", var_name, array_idx, value_str);
+                        Out() << GenTab() << std::format("FlTableExpandMulti({}, {}, {}, &fl_spec_hint);\n", var_name, array_idx, value_str);
                     } else {
-                        Out() << GenTab() << std::format("FlSetTableInt({}, {}, {});\n", var_name, array_idx, value_str);
+                        Out() << GenTab() << std::format("FlSetTableInt({}, {}, {}, &fl_spec_hint);\n", var_name, array_idx, value_str);
                         ++array_idx;
                     }
                 }
@@ -3232,30 +3192,34 @@ std::string CGen::CompileBinop(const SyntaxTreeInterfacePtr &exp, const SyntaxTr
     const auto r = std::format("({})", right_str);
 
     // Lookup table for binary operators that use the OpXxx macro pattern.
-    static const std::unordered_map<BinOpKind, std::string_view> kBinOpMacros = {
-            {BinOpKind::kPlus, "OpAdd"},
-            {BinOpKind::kMinus, "OpSub"},
-            {BinOpKind::kStar, "OpMul"},
-            {BinOpKind::kSlash, "OpDiv"},
-            {BinOpKind::kDoubleSlash, "OpFloorDiv"},
-            {BinOpKind::kPow, "OpPow"},
-            {BinOpKind::kMod, "OpMod"},
-            {BinOpKind::kBitAnd, "OpBitAnd"},
-            {BinOpKind::kXor, "OpBitXor"},
-            {BinOpKind::kBitOr, "OpBitOr"},
-            {BinOpKind::kRightShift, "OpRightShift"},
-            {BinOpKind::kLeftShift, "OpLeftShift"},
-            {BinOpKind::kConcat, "OpConcat"},
-            {BinOpKind::kLess, "OpLt"},
-            {BinOpKind::kLessEqual, "OpLe"},
-            {BinOpKind::kMore, "OpGt"},
-            {BinOpKind::kMoreEqual, "OpGe"},
-            {BinOpKind::kEqual, "OpEq"},
-            {BinOpKind::kNotEqual, "OpNe"},
+    static const std::unordered_map<BinOpKind, std::pair<std::string_view, bool>> kBinOpFuncs = {
+            {BinOpKind::kPlus, {"FlOpAdd", true}},
+            {BinOpKind::kMinus, {"FlOpSub", true}},
+            {BinOpKind::kStar, {"FlOpMul", true}},
+            {BinOpKind::kSlash, {"FlOpDiv", true}},
+            {BinOpKind::kDoubleSlash, {"FlOpFloorDiv", true}},
+            {BinOpKind::kPow, {"FlOpPow", true}},
+            {BinOpKind::kMod, {"FlOpMod", true}},
+            {BinOpKind::kBitAnd, {"FlOpBitAnd", true}},
+            {BinOpKind::kXor, {"FlOpBitXor", true}},
+            {BinOpKind::kBitOr, {"FlOpBitOr", true}},
+            {BinOpKind::kRightShift, {"FlOpRightShift", true}},
+            {BinOpKind::kLeftShift, {"FlOpLeftShift", true}},
+            {BinOpKind::kConcat, {"FlOpConcat", true}},
+            {BinOpKind::kLess, {"FlOpLt", true}},
+            {BinOpKind::kLessEqual, {"FlOpLe", true}},
+            {BinOpKind::kMore, {"FlOpGt", true}},
+            {BinOpKind::kMoreEqual, {"FlOpGe", true}},
+            {BinOpKind::kEqual, {"FlOpEq", false}},
+            {BinOpKind::kNotEqual, {"FlOpNe", false}},
     };
 
-    if (const auto it = kBinOpMacros.find(op_kind); it != kBinOpMacros.end()) {
-        Out() << GenTab() << std::format("{}({}, {}, {});\n", it->second, l, r, tmp);
+    if (const auto it = kBinOpFuncs.find(op_kind); it != kBinOpFuncs.end()) {
+        if (it->second.second) {
+            Out() << GenTab() << std::format("{} = {}({}, {}, &fl_spec_hint);\n", tmp, it->second.first, l, r);
+        } else {
+            Out() << GenTab() << std::format("{} = {}({}, {});\n", tmp, it->second.first, l, r);
+        }
     } else {
         ThrowError("binary operator not supported", op);
     }
@@ -3308,13 +3272,13 @@ std::string CGen::CompileUnop(const SyntaxTreeInterfacePtr &exp, const SyntaxTre
     const auto r = std::format("({})", right_str);
 
     if (op_kind == UnOpKind::kNot) {
-        Out() << GenTab() << std::format("OpNot({}, {});\n", r, tmp);
+        Out() << GenTab() << std::format("{} = FlOpNot({});\n", tmp, r);
     } else if (op_kind == UnOpKind::kMinus) {
-        Out() << GenTab() << std::format("OpUnaryMinus({}, {});\n", r, tmp);
+        Out() << GenTab() << std::format("{} = FlOpUnaryMinus({}, &fl_spec_hint);\n", tmp, r);
     } else if (op_kind == UnOpKind::kBitNot) {
-        Out() << GenTab() << std::format("OpBitNot({}, {});\n", r, tmp);
+        Out() << GenTab() << std::format("{} = FlOpBitNot({}, &fl_spec_hint);\n", tmp, r);
     } else if (op_kind == UnOpKind::kNumberSign) {
-        Out() << GenTab() << std::format("OpLen({}, {});\n", r, tmp);
+        Out() << GenTab() << std::format("{} = FlOpLen({}, &fl_spec_hint);\n", tmp, r);
     } else {
         ThrowError("unary operator not supported", op);
     }
@@ -3360,7 +3324,7 @@ std::string CGen::CompileRawNativeArithBinop(const SyntaxTreeInterfacePtr &left,
         if (operand_type == T_FLOAT) {
             const auto itmp = std::format("flua_native_{}", tmp_var_counter_++);
             func_temp_decls_ << "    int64_t " << itmp << ";\n";
-            Out() << GenTab() << std::format("FlToIntChecked(({}), {});\n", native_operand, itmp);
+            Out() << GenTab() << std::format("{} = FlToIntChecked(({}), &fl_spec_hint);\n", itmp, native_operand);
             return itmp;
         }
         ThrowSpecMiss("bitwise operand is not numeric", operand_node);
@@ -3369,19 +3333,19 @@ std::string CGen::CompileRawNativeArithBinop(const SyntaxTreeInterfacePtr &left,
 
     if (op_kind == BinOpKind::kPlus) {
         if (result_type == T_INT) {
-            return std::format("FL_INT_ADD(({}), ({}))", left_native, right_native);
+            return std::format("(int64_t)((uint64_t)({}) + (uint64_t)({}))", left_native, right_native);
         }
         return std::format("(({}) + ({}))", left_native, right_native);
     }
     if (op_kind == BinOpKind::kMinus) {
         if (result_type == T_INT) {
-            return std::format("FL_INT_SUB(({}), ({}))", left_native, right_native);
+            return std::format("(int64_t)((uint64_t)({}) - (uint64_t)({}))", left_native, right_native);
         }
         return std::format("(({}) - ({}))", left_native, right_native);
     }
     if (op_kind == BinOpKind::kStar) {
         if (result_type == T_INT) {
-            return std::format("FL_INT_MUL(({}), ({}))", left_native, right_native);
+            return std::format("(int64_t)((uint64_t)({}) * (uint64_t)({}))", left_native, right_native);
         }
         return std::format("(({}) * ({}))", left_native, right_native);
     }
@@ -3395,7 +3359,7 @@ std::string CGen::CompileRawNativeArithBinop(const SyntaxTreeInterfacePtr &left,
         if (result_type == T_INT) {
             const auto ntmp = std::format("flua_native_{}", tmp_var_counter_++);
             func_temp_decls_ << "    int64_t " << ntmp << ";\n";
-            Out() << GenTab() << std::format("FlFloorDivInt(({}), ({}), {});\n", left_native, right_native, ntmp);
+            Out() << GenTab() << std::format("{} = FlFloorDivInt(({}), ({}), &fl_spec_hint);\n", ntmp, left_native, right_native);
             return ntmp;
         }
         return std::format("floor((double)({}) / (double)({}))", left_native, right_native);
@@ -3404,12 +3368,12 @@ std::string CGen::CompileRawNativeArithBinop(const SyntaxTreeInterfacePtr &left,
         if (result_type == T_INT) {
             const auto ntmp = std::format("flua_native_{}", tmp_var_counter_++);
             func_temp_decls_ << "    int64_t " << ntmp << ";\n";
-            Out() << GenTab() << std::format("FlModInt(({}), ({}), {});\n", left_native, right_native, ntmp);
+            Out() << GenTab() << std::format("{{ int64_t __fl_ma = ({}), __fl_mb = ({}); if (__builtin_expect(!!(__fl_mb == 0), 0)) {{ FlRaise(_S, \"modulo by zero\", &fl_spec_hint); {} = 0; }} else if (__builtin_expect(!!(__fl_ma == INT64_MIN && __fl_mb == -1), 0)) {{ {} = 0; }} else {{ int64_t __fl_mr = __fl_ma % __fl_mb; if (__fl_mr != 0 && ((__fl_mr < 0) != (__fl_mb < 0))) __fl_mr += __fl_mb; {} = __fl_mr; }} }}\n", left_native, right_native, ntmp, ntmp, ntmp);
             return ntmp;
         }
         const auto ntmp = std::format("flua_native_{}", tmp_var_counter_++);
         func_temp_decls_ << "    double " << ntmp << ";\n";
-        Out() << GenTab() << std::format("FlModFloat((double)({}), (double)({}), {});\n", left_native, right_native, ntmp);
+        Out() << GenTab() << std::format("{} = FlModFloat((double)({}), (double)({}));\n", ntmp, left_native, right_native);
         return ntmp;
     }
     if (op_kind == BinOpKind::kBitAnd || op_kind == BinOpKind::kBitOr || op_kind == BinOpKind::kXor || op_kind == BinOpKind::kLeftShift || op_kind == BinOpKind::kRightShift) {
@@ -3427,13 +3391,13 @@ std::string CGen::CompileRawNativeArithBinop(const SyntaxTreeInterfacePtr &left,
         if (op_kind == BinOpKind::kLeftShift) {
             const auto ntmp = std::format("flua_native_{}", tmp_var_counter_++);
             func_temp_decls_ << "    int64_t " << ntmp << ";\n";
-            Out() << GenTab() << std::format("FlLShiftInt(({}), ({}), {});\n", left_int, right_int, ntmp);
+            Out() << GenTab() << std::format("{} = FlLShiftInt(({}), ({}));\n", ntmp, left_int, right_int);
             return ntmp;
         }
         if (op_kind == BinOpKind::kRightShift) {
             const auto ntmp = std::format("flua_native_{}", tmp_var_counter_++);
             func_temp_decls_ << "    int64_t " << ntmp << ";\n";
-            Out() << GenTab() << std::format("FlRShiftInt(({}), ({}), {});\n", left_int, right_int, ntmp);
+            Out() << GenTab() << std::format("{} = FlRShiftInt(({}), ({}));\n", ntmp, left_int, right_int);
             return ntmp;
         }
     }
@@ -3454,7 +3418,7 @@ std::string CGen::CompileNativeCmpBinop(const SyntaxTreeInterfacePtr &left, cons
                         const auto native_bool = FormatNativeNumericComparison(left_native, right_native, lt, rt, op_kind);
                         const auto tmp = std::format("flua_op_{}", tmp_var_counter_++);
                         func_temp_decls_ << "    CVar " << tmp << ";\n";
-                        Out() << GenTab() << std::format("SET_BOOL({}, {});\n", tmp, native_bool);
+                        Out() << GenTab() << std::format("{} = (CVar){{.type_ = VAR_BOOL, .flag_ = 0, .data_.b = ({})}};\n", tmp, native_bool);
                         snap.Commit();
                         return tmp;
                     }
@@ -3492,7 +3456,7 @@ std::string CGen::CompileRawNativeUnop(const SyntaxTreeInterfacePtr &right, UnOp
             const auto native_operand = CompileNumericExp(right);
             if (op_kind == UnOpKind::kMinus) {
                 if (result_type == T_INT) {
-                    return std::format("FL_INT_SUB(0, ({}))", native_operand);
+                    return std::format("(int64_t)(0ULL - (uint64_t)({}))", native_operand);
                 }
                 return std::format("(-({}))", native_operand);
             }
@@ -3500,7 +3464,7 @@ std::string CGen::CompileRawNativeUnop(const SyntaxTreeInterfacePtr &right, UnOp
                 if (result_type == T_FLOAT) {
                     const auto itmp = std::format("flua_native_{}", tmp_var_counter_++);
                     func_temp_decls_ << "    int64_t " << itmp << ";\n";
-                    Out() << GenTab() << std::format("FlToIntChecked(({}), {});\n", native_operand, itmp);
+                    Out() << GenTab() << std::format("{} = FlToIntChecked(({}), &fl_spec_hint);\n", itmp, native_operand);
                     return std::format("(~({}))", itmp);
                 }
                 return std::format("(~((int64_t)({})))", native_operand);
@@ -3534,7 +3498,7 @@ std::string CGen::CompileVar(const SyntaxTreeInterfacePtr &v) {
         if (const auto it = var_to_def_map_.find(v_ptr.get()); it != var_to_def_map_.end()) {
             VarDef *def = it->second;
             if (def->is_captured) {
-                if (const auto box_ptr = CompileUpvaluePointer(def); box_ptr != "NULL") {
+                if (const auto box_ptr = CompileUpvaluePointer(def); box_ptr != "0") {
                     return std::format("FlLoadUpvalueBox({})", box_ptr);
                 }
             }
@@ -3588,19 +3552,19 @@ std::string CGen::CompileVar(const SyntaxTreeInterfacePtr &v) {
             if (ClassifyLiteralKey(exp, info)) {
                 if (TryMatchSpecKey(spec_type, info.repr, info.kind)) {
                     const auto c_name = GetSpecFieldCName(spec_type, info.repr, info.kind);
-                    return std::format("FL_SPEC({}, {}, {})", spec_type, pe_ret, c_name);
+                    return std::format("((({} *)({}).data_.t->spec)->{})", spec_type, pe_ret, c_name);
                 }
                 switch (info.kind) {
                     case TableKeyKind::kString: {
                         const auto id = StringId(info.repr);
-                        return std::format("FlGetTableStrId({}, {})", pe_ret, id);
+                        return std::format("FlGetTableStrId({}, {}, &fl_spec_hint)", pe_ret, id);
                     }
                     case TableKeyKind::kInt:
-                        return std::format("FlGetTableInt({}, {})", pe_ret, FormatCInt64Literal(info.int_value));
+                        return std::format("FlGetTableInt({}, {}, &fl_spec_hint)", pe_ret, FormatCInt64Literal(info.int_value));
                     case TableKeyKind::kFloat:
-                        return std::format("FlGetTable({}, (CVar){{.type_ = VAR_FLOAT, .data_.f = {}}})", pe_ret, FormatCDoubleLiteral(info.float_value));
+                        return std::format("FlGetTable({}, (CVar){{.type_ = VAR_FLOAT, .data_.f = {}}}, &fl_spec_hint)", pe_ret, FormatCDoubleLiteral(info.float_value));
                     case TableKeyKind::kBool:
-                        return std::format("FlGetTable({}, {})", pe_ret, info.repr == "true" ? "kTrue" : "kFalse");
+                        return std::format("FlGetTable({}, {}, &fl_spec_hint)", pe_ret, info.repr == "true" ? "kTrue" : "kFalse");
                 }
             }
         }
@@ -3608,11 +3572,11 @@ std::string CGen::CompileVar(const SyntaxTreeInterfacePtr &v) {
         // Integer key fast path: use FlGetTableInt when key is known T_INT.
         if (const auto key_type = GetType(exp); key_type == T_INT) {
             if (const auto native_key = TryCompileNativeExpr(exp); !native_key.empty()) {
-                return std::format("FlGetTableInt({}, {})", pe_ret, native_key);
+                return std::format("FlGetTableInt({}, {}, &fl_spec_hint)", pe_ret, native_key);
             }
         }
         auto exp_ret = CompileExp(exp);
-        return std::format("FlGetTable({}, {})", pe_ret, exp_ret);
+        return std::format("FlGetTable({}, {}, &fl_spec_hint)", pe_ret, exp_ret);
     } else /*if (var_kind == VarKind::kDot)*/ {
         DEBUG_ASSERT(cur_section_ != Section::Globals);
         const auto pe = v_ptr->GetPrefixexp();
@@ -3629,7 +3593,7 @@ std::string CGen::CompileVar(const SyntaxTreeInterfacePtr &v) {
                             return "(CVar){.type_ = VAR_FLOAT, .data_.f = 3.14159265358979323846}";
                         }
                         if (name == "huge") {
-                            return "(CVar){.type_ = VAR_FLOAT, .data_.f = HUGE_VAL}";
+                            return "(CVar){.type_ = VAR_FLOAT, .data_.f = (1.0 / 0.0)}";
                         }
                         if (name == "maxinteger") {
                             return "(CVar){.type_ = VAR_INT, .data_.i = 9223372036854775807LL}";
@@ -3683,7 +3647,7 @@ std::string CGen::CompileVar(const SyntaxTreeInterfacePtr &v) {
                     // Lua 5.4 中它们是文件对象而非函数，编译为对内部取值函数的 0 参调用。
                     if (base_var->GetName() == "io") {
                         if (name == "stdin" || name == "stdout" || name == "stderr") {
-                            return std::format("FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"io.__std_{}\", 0)", name);
+                            return std::format("FakeluaCallByName(_S, kFlJitType, \"io.__std_{}\", 0)", name);
                         }
                     }
                 }
@@ -3695,12 +3659,12 @@ std::string CGen::CompileVar(const SyntaxTreeInterfacePtr &v) {
         const auto spec_type = GetSpecTypeForVar(pe);
         if (!spec_type.empty() && IsSpecField(spec_type, name, TableKeyKind::kString)) {
             const auto c_name = GetSpecFieldCName(spec_type, name, TableKeyKind::kString);
-            return std::format("FL_SPEC({}, {}, {})", spec_type, pe_ret, c_name);
+            return std::format("((({} *)({}).data_.t->spec)->{})", spec_type, pe_ret, c_name);
         }
 
         // String constant key fast path: use FlGetTableStrId directly.
         const auto id = StringId(name);
-        return std::format("FlGetTableStrId({}, {})", pe_ret, id);
+        return std::format("FlGetTableStrId({}, {}, &fl_spec_hint)", pe_ret, id);
     }
 }
 
@@ -3855,7 +3819,7 @@ std::string CGen::CompileNumericExp(const SyntaxTreeInterfacePtr &exp) {
             const auto operand_cvar = CompileExp(e->Right());
             const auto ntmp = std::format("flua_native_{}", tmp_var_counter_++);
             func_temp_decls_ << "    int64_t " << ntmp << ";\n";
-            Out() << GenTab() << std::format("FlLenInt(({}), {});\n", operand_cvar, ntmp);
+            Out() << GenTab() << std::format("{} = FlLenInt(({}), &fl_spec_hint);\n", ntmp, operand_cvar);
             return ntmp;
         }
         const auto rt = GetType(e->Right());
@@ -4148,11 +4112,11 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         func_temp_decls_ << "    CVar " << arg_tmp << ";\n";
         func_temp_decls_ << "    double " << val_tmp << ";\n";
         Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
-        Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_INT || " << arg_tmp << ".type_ == VAR_FLOAT)) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_INT || " << arg_tmp << ".type_ == VAR_FLOAT), 1)) {\n";
         Out() << GenTab() << "    " << val_tmp << " = (" << arg_tmp << ".type_ == VAR_INT ? (double)" << arg_tmp << ".data_.i : " << arg_tmp << ".data_.f);\n";
         Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_FLOAT, .data_.f = " << c_func << "(" << val_tmp << ")};\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math." << lua_name << "\", 1, " << arg_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math." << lua_name << "\", 1, " << arg_tmp << ");\n";
         Out() << GenTab() << "}\n";
     };
 
@@ -4163,7 +4127,7 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         for (const auto &raw_arg: raw_args) {
             compiled.push_back(CompileExp(raw_arg));
         }
-        Out() << GenTab() << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math." << lua_name << "\", " << compiled.size();
+        Out() << GenTab() << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math." << lua_name << "\", " << compiled.size();
         for (const auto &c: compiled) {
             Out() << ", " << c;
         }
@@ -4184,19 +4148,19 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         Out() << "int64_t __fl_abs = " << arg << ".data_.i; if (__fl_abs < 0) __fl_abs = (int64_t)(0ull - (uint64_t)__fl_abs); ";
         Out() << tmp << " = (CVar){.type_ = VAR_INT, .data_.i = __fl_abs}; } ";
         Out() << "else if (" << arg << ".type_ == VAR_FLOAT) { " << tmp << " = (CVar){.type_ = VAR_FLOAT, .data_.f = fabs(" << arg << ".data_.f)}; } ";
-        Out() << "else { " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.abs\", 1, " << arg << "); }\n";
+        Out() << "else { " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.abs\", 1, " << arg << "); }\n";
         return tmp;
     }
     if (method_name == "floor" && raw_args.size() == 1) {
         std::string arg = MaterializeArg(raw_args[0]);
         // 数值走共享的 FlMathFloor（pushnumint 规则）；数字串等其它类型回退 native
         Out() << GenTab() << tmp << " = ((" << arg << ".type_ == VAR_INT || " << arg << ".type_ == VAR_FLOAT) ? FlMathFloor(" << arg
-              << ") : FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.floor\", 1, " << arg << "));\n";
+              << ") : FakeluaCallByName(_S, kFlJitType, \"math.floor\", 1, " << arg << "));\n";
         return tmp;
     }
     if (method_name == "ceil" && raw_args.size() == 1) {
         std::string arg = MaterializeArg(raw_args[0]);
-        Out() << GenTab() << tmp << " = ((" << arg << ".type_ == VAR_INT || " << arg << ".type_ == VAR_FLOAT) ? FlMathCeil(" << arg << ") : FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.ceil\", 1, "
+        Out() << GenTab() << tmp << " = ((" << arg << ".type_ == VAR_INT || " << arg << ".type_ == VAR_FLOAT) ? FlMathCeil(" << arg << ") : FakeluaCallByName(_S, kFlJitType, \"math.ceil\", 1, "
               << arg << "));\n";
         return tmp;
     }
@@ -4205,7 +4169,7 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         std::string arg2 = MaterializeArg(raw_args[1]);
         const auto cond_tmp = std::format("flua_cmp_{}", tmp_var_counter_++);
         func_temp_decls_ << "    CVar " << cond_tmp << ";\n";
-        Out() << GenTab() << "OpGe((" << arg1 << "), (" << arg2 << "), " << cond_tmp << ");\n";
+        Out() << GenTab() << cond_tmp << " = FlOpGe((" << arg1 << "), (" << arg2 << "), &fl_spec_hint);\n";
         Out() << GenTab() << tmp << " = (" << cond_tmp << ".data_.b ? (" << arg1 << ") : (" << arg2 << "));\n";
         return tmp;
     }
@@ -4214,7 +4178,7 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         std::string arg2 = MaterializeArg(raw_args[1]);
         const auto cond_tmp = std::format("flua_cmp_{}", tmp_var_counter_++);
         func_temp_decls_ << "    CVar " << cond_tmp << ";\n";
-        Out() << GenTab() << "OpLe((" << arg1 << "), (" << arg2 << "), " << cond_tmp << ");\n";
+        Out() << GenTab() << cond_tmp << " = FlOpLe((" << arg1 << "), (" << arg2 << "), &fl_spec_hint);\n";
         Out() << GenTab() << tmp << " = (" << cond_tmp << ".data_.b ? (" << arg1 << ") : (" << arg2 << "));\n";
         return tmp;
     }
@@ -4247,13 +4211,13 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         func_temp_decls_ << "    double " << val2_tmp << ";\n";
         Out() << GenTab() << a1_tmp << " = " << arg1 << ";\n";
         Out() << GenTab() << a2_tmp << " = " << arg2 << ";\n";
-        Out() << GenTab() << "if (LIKELY((" << a1_tmp << ".type_ == VAR_INT || " << a1_tmp << ".type_ == VAR_FLOAT) && " << "(" << a2_tmp << ".type_ == VAR_INT || " << a2_tmp
-              << ".type_ == VAR_FLOAT))) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!((" << a1_tmp << ".type_ == VAR_INT || " << a1_tmp << ".type_ == VAR_FLOAT) && " << "(" << a2_tmp << ".type_ == VAR_INT || " << a2_tmp
+              << ".type_ == VAR_FLOAT)), 1)) {\n";
         Out() << GenTab() << "    " << val1_tmp << " = (" << a1_tmp << ".type_ == VAR_INT ? (double)" << a1_tmp << ".data_.i : " << a1_tmp << ".data_.f);\n";
         Out() << GenTab() << "    " << val2_tmp << " = (" << a2_tmp << ".type_ == VAR_INT ? (double)" << a2_tmp << ".data_.i : " << a2_tmp << ".data_.f);\n";
         Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_FLOAT, .data_.f = pow(" << val1_tmp << ", " << val2_tmp << ")};\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.pow\", 2, " << a1_tmp << ", " << a2_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.pow\", 2, " << a1_tmp << ", " << a2_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -4311,11 +4275,11 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         Out() << GenTab() << a1_tmp << " = " << arg1 << ";\n";
         Out() << GenTab() << a2_tmp << " = " << arg2 << ";\n";
         // 整数对/含浮点的区分与除零报错全部在 FlMathFmod 内，与 native 同一实现
-        Out() << GenTab() << "if (LIKELY((" << a1_tmp << ".type_ == VAR_INT || " << a1_tmp << ".type_ == VAR_FLOAT) && "
-              << "(" << a2_tmp << ".type_ == VAR_INT || " << a2_tmp << ".type_ == VAR_FLOAT))) {\n";
-        Out() << GenTab() << "    " << tmp << " = FlMathFmod(" << a1_tmp << ", " << a2_tmp << ");\n";
+        Out() << GenTab() << "if (__builtin_expect(!!((" << a1_tmp << ".type_ == VAR_INT || " << a1_tmp << ".type_ == VAR_FLOAT) && "
+              << "(" << a2_tmp << ".type_ == VAR_INT || " << a2_tmp << ".type_ == VAR_FLOAT)), 1)) {\n";
+        Out() << GenTab() << "    " << tmp << " = FlMathFmod(" << a1_tmp << ", " << a2_tmp << ", &fl_spec_hint);\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.fmod\", 2, " << a1_tmp << ", " << a2_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.fmod\", 2, " << a1_tmp << ", " << a2_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -4332,14 +4296,14 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         func_temp_decls_ << "    int64_t " << exp_tmp << ";\n";
         Out() << GenTab() << a1_tmp << " = " << arg1 << ";\n";
         Out() << GenTab() << a2_tmp << " = " << arg2 << ";\n";
-        Out() << GenTab() << "if (LIKELY((" << a1_tmp << ".type_ == VAR_INT || " << a1_tmp << ".type_ == VAR_FLOAT) && " << "(" << a2_tmp << ".type_ == VAR_INT || " << a2_tmp
-              << ".type_ == VAR_FLOAT))) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!((" << a1_tmp << ".type_ == VAR_INT || " << a1_tmp << ".type_ == VAR_FLOAT) && " << "(" << a2_tmp << ".type_ == VAR_INT || " << a2_tmp
+              << ".type_ == VAR_FLOAT)), 1)) {\n";
         Out() << GenTab() << "    " << val1_tmp << " = (" << a1_tmp << ".type_ == VAR_INT ? (double)" << a1_tmp << ".data_.i : " << a1_tmp << ".data_.f);\n";
         Out() << GenTab() << "    if (" << a2_tmp << ".type_ == VAR_INT) { " << exp_tmp << " = " << a2_tmp << ".data_.i; } ";
-        Out() << "else { FlToIntChecked(" << a2_tmp << ".data_.f, " << exp_tmp << "); }\n";
+        Out() << "else { " << exp_tmp << " = FlToIntChecked(" << a2_tmp << ".data_.f, &fl_spec_hint); }\n";
         Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_FLOAT, .data_.f = FlMathLdexp(" << val1_tmp << ", " << exp_tmp << ")};\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.ldexp\", 2, " << a1_tmp << ", " << a2_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.ldexp\", 2, " << a1_tmp << ", " << a2_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -4359,7 +4323,7 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         Out() << GenTab() << "if (" << arg << ".type_ == VAR_INT) { " << tmp << " = " << arg << "; } ";
         Out() << "else if (" << arg << ".type_ == VAR_FLOAT && FlDoubleFitsInt64(" << arg << ".data_.f, &" << iv_tmp << ")) { ";
         Out() << tmp << " = (CVar){.type_ = VAR_INT, .data_.i = " << iv_tmp << "}; } ";
-        Out() << "else { " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.tointeger\", 1, " << arg << "); }\n";
+        Out() << "else { " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.tointeger\", 1, " << arg << "); }\n";
         return tmp;
     }
     if (method_name == "ult" && raw_args.size() >= 2) {
@@ -4372,10 +4336,10 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         Out() << GenTab() << a_tmp << " = " << arg1 << ";\n";
         Out() << GenTab() << b_tmp << " = " << arg2 << ";\n";
         // 未检查类型时 .data_.i 会读到 float/string 的 union 位型。非 INT 走 native CheckIntegerArg。
-        Out() << GenTab() << "if (LIKELY(" << a_tmp << ".type_ == VAR_INT && " << b_tmp << ".type_ == VAR_INT)) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << a_tmp << ".type_ == VAR_INT && " << b_tmp << ".type_ == VAR_INT), 1)) {\n";
         Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_BOOL, .data_.b = ((uint64_t)" << a_tmp << ".data_.i < (uint64_t)" << b_tmp << ".data_.i)};\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.ult\", 2, " << a_tmp << ", " << b_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.ult\", 2, " << a_tmp << ", " << b_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -4386,11 +4350,11 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         func_temp_decls_ << "    CVar " << arg_tmp << ";\n";
         func_temp_decls_ << "    double " << val_tmp << ";\n";
         Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
-        Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_INT || " << arg_tmp << ".type_ == VAR_FLOAT)) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_INT || " << arg_tmp << ".type_ == VAR_FLOAT), 1)) {\n";
         Out() << GenTab() << "    " << val_tmp << " = (" << arg_tmp << ".type_ == VAR_INT ? (double)" << arg_tmp << ".data_.i : " << arg_tmp << ".data_.f);\n";
         Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_FLOAT, .data_.f = " << val_tmp << " * (180.0 / 3.14159265358979323846)};\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.deg\", 1, " << arg_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.deg\", 1, " << arg_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -4401,11 +4365,11 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         func_temp_decls_ << "    CVar " << arg_tmp << ";\n";
         func_temp_decls_ << "    double " << val_tmp << ";\n";
         Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
-        Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_INT || " << arg_tmp << ".type_ == VAR_FLOAT)) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_INT || " << arg_tmp << ".type_ == VAR_FLOAT), 1)) {\n";
         Out() << GenTab() << "    " << val_tmp << " = (" << arg_tmp << ".type_ == VAR_INT ? (double)" << arg_tmp << ".data_.i : " << arg_tmp << ".data_.f);\n";
         Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_FLOAT, .data_.f = " << val_tmp << " * (3.14159265358979323846 / 180.0)};\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.rad\", 1, " << arg_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.rad\", 1, " << arg_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -4421,7 +4385,7 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
             Out() << GenTab() << a_tmp << " = " << arg << ";\n";
             Out() << GenTab() << "if (" << a_tmp << ".type_ == VAR_INT || " << a_tmp << ".type_ == VAR_FLOAT) {\n";
             Out() << GenTab() << "if (" << a_tmp << ".type_ == VAR_INT) { " << val_tmp << " = " << a_tmp << ".data_.i; } ";
-            Out() << "else if (" << a_tmp << ".type_ == VAR_FLOAT) { FlToIntChecked(" << a_tmp << ".data_.f, " << val_tmp << "); } ";
+            Out() << "else if (" << a_tmp << ".type_ == VAR_FLOAT) { " << val_tmp << " = FlToIntChecked(" << a_tmp << ".data_.f, &fl_spec_hint); } ";
             Out() << "\n";
             // 与 Lua 5.4 对齐：
             //   random(0)  -> 全范围随机整数（拼 4 个 rand 填满 64 位，跨平台一致）
@@ -4433,9 +4397,9 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
             Out() << rv_tmp << " = (uint64_t)FlRandomInt64(); ";
             Out() << tmp << " = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)" << rv_tmp << "}; }\n";
             Out() << GenTab() << "else if (" << val_tmp << " < 0) { ";
-            Out() << "FL_RAISE(_S, \"bad argument #1 to 'math.random' (interval is empty)\"); }\n";
+            Out() << "FlRaise(_S, \"bad argument #1 to 'math.random' (interval is empty)\", &fl_spec_hint); }\n";
             Out() << GenTab() << "else { " << tmp << " = (CVar){.type_ = VAR_INT, .data_.i = 1 + (rand() % " << val_tmp << ")}; }\n";
-            Out() << GenTab() << "} else { " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.random\", 1, " << a_tmp << "); }\n";
+            Out() << GenTab() << "} else { " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.random\", 1, " << a_tmp << "); }\n";
         } else {
             std::string arg1 = CompileExp(raw_args[0]);
             std::string arg2 = CompileExp(raw_args[1]);
@@ -4451,9 +4415,9 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
             Out() << GenTab() << a2_tmp << " = " << arg2 << ";\n";
             Out() << GenTab() << "if ((" << a1_tmp << ".type_ == VAR_INT || " << a1_tmp << ".type_ == VAR_FLOAT) && (" << a2_tmp << ".type_ == VAR_INT || " << a2_tmp << ".type_ == VAR_FLOAT)) {\n";
             Out() << GenTab() << "if (" << a1_tmp << ".type_ == VAR_INT) { " << val1_tmp << " = " << a1_tmp << ".data_.i; } ";
-            Out() << "else if (" << a1_tmp << ".type_ == VAR_FLOAT) { FlToIntChecked(" << a1_tmp << ".data_.f, " << val1_tmp << "); } ";
+            Out() << "else if (" << a1_tmp << ".type_ == VAR_FLOAT) { " << val1_tmp << " = FlToIntChecked(" << a1_tmp << ".data_.f, &fl_spec_hint); } ";
             Out() << GenTab() << "if (" << a2_tmp << ".type_ == VAR_INT) { " << val2_tmp << " = " << a2_tmp << ".data_.i; } ";
-            Out() << "else if (" << a2_tmp << ".type_ == VAR_FLOAT) { FlToIntChecked(" << a2_tmp << ".data_.f, " << val2_tmp << "); } ";
+            Out() << "else if (" << a2_tmp << ".type_ == VAR_FLOAT) { " << val2_tmp << " = FlToIntChecked(" << a2_tmp << ".data_.f, &fl_spec_hint); } ";
             Out() << "\n";
             // 与 Lua 5.4 对齐：
             //   l > u -> 抛异常 "interval is empty"
@@ -4464,7 +4428,7 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
             func_temp_decls_ << "    uint64_t " << range_tmp << ";\n";
             func_temp_decls_ << "    uint64_t " << rv_tmp << ";\n";
             Out() << GenTab() << "if (" << val1_tmp << " > " << val2_tmp << ") { ";
-            Out() << "FL_RAISE(_S, \"bad argument #1 to 'math.random' (interval is empty)\"); }\n";
+            Out() << "FlRaise(_S, \"bad argument #1 to 'math.random' (interval is empty)\", &fl_spec_hint); }\n";
             Out() << GenTab() << "else if (" << val1_tmp << " == " << val2_tmp << ") { ";
             Out() << tmp << " = (CVar){.type_ = VAR_INT, .data_.i = " << val1_tmp << "}; }\n";
             Out() << GenTab() << "else { ";
@@ -4472,13 +4436,13 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
             Out() << "if (" << range_tmp << " == 0) { " << tmp << " = (CVar){.type_ = VAR_INT, .data_.i = FlRandomInt64()}; } ";
             Out() << "else { " << rv_tmp << " = ((uint64_t)rand() << 32) | (uint64_t)rand(); ";
             Out() << tmp << " = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)((uint64_t)" << val1_tmp << " + (" << rv_tmp << " % " << range_tmp << "))}; } }\n";
-            Out() << GenTab() << "} else { " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.random\", 2, " << a1_tmp << ", " << a2_tmp << "); }\n";
+            Out() << GenTab() << "} else { " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.random\", 2, " << a1_tmp << ", " << a2_tmp << "); }\n";
         }
         return tmp;
     }
     if (method_name == "randomseed") {
         if (raw_args.empty()) {
-            Out() << GenTab() << "srand((unsigned int)time(NULL));\n";
+            Out() << GenTab() << "srand((unsigned int)time(0));\n";
             Out() << GenTab() << tmp << " = kNil;\n";
         } else {
             std::string arg = CompileExp(raw_args[0]);
@@ -4486,11 +4450,11 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
             func_temp_decls_ << "    CVar " << arg_tmp << ";\n";
             Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
             // 只内联 INT。Float 的 NaN/Inf/2^63 强转 unsigned 是 UB，交给 native。
-            Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_INT)) {\n";
+            Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_INT), 1)) {\n";
             Out() << GenTab() << "    srand((unsigned int)" << arg_tmp << ".data_.i);\n";
             Out() << GenTab() << "    " << tmp << " = kNil;\n";
             Out() << GenTab() << "} else {\n";
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.randomseed\", 1, " << arg_tmp << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.randomseed\", 1, " << arg_tmp << ");\n";
             Out() << GenTab() << "}\n";
         }
         return tmp;
@@ -4500,10 +4464,10 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         const auto arg_tmp = std::format("flua_modf_a_{}", tmp_var_counter_++);
         func_temp_decls_ << "    CVar " << arg_tmp << ";\n";
         Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
-        Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_INT || " << arg_tmp << ".type_ == VAR_FLOAT)) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_INT || " << arg_tmp << ".type_ == VAR_FLOAT), 1)) {\n";
         Out() << GenTab() << "    " << tmp << " = FlMathModf(" << arg_tmp << ");\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.modf\", 1, " << arg_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.modf\", 1, " << arg_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -4518,14 +4482,14 @@ std::string CGen::TryCompileBuiltinMathCall(const std::shared_ptr<SyntaxTreeFunc
         func_temp_decls_ << "    double " << frac_tmp << ";\n";
         func_temp_decls_ << "    double " << val_tmp << ";\n";
         Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
-        Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_INT || " << arg_tmp << ".type_ == VAR_FLOAT)) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_INT || " << arg_tmp << ".type_ == VAR_FLOAT), 1)) {\n";
         Out() << GenTab() << "    " << val_tmp << " = (" << arg_tmp << ".type_ == VAR_INT ? (double)" << arg_tmp << ".data_.i : " << arg_tmp << ".data_.f);\n";
         Out() << GenTab() << "    " << frac_tmp << " = frexp(" << val_tmp << ", &" << exp_tmp << ");\n";
         Out() << GenTab() << "    " << tmp << " = FlAllocMulti(_S, 2);\n";
         Out() << GenTab() << "    " << tmp << ".data_.m->vars[0] = (CVar){.type_ = VAR_FLOAT, .data_.f = " << frac_tmp << "};\n";
         Out() << GenTab() << "    " << tmp << ".data_.m->vars[1] = (CVar){.type_ = VAR_INT, .data_.i = " << exp_tmp << "};\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.frexp\", 1, " << arg_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"math.frexp\", 1, " << arg_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -4602,14 +4566,14 @@ std::string CGen::TryCompileBuiltinTableCall(const std::shared_ptr<SyntaxTreeFun
         Out() << GenTab() << dst_tmp << " = " << (has_dst ? dst_arg : src_tmp) << ";\n";
         // 仅当 f/e/t 均为 INT 且 src/dst 为合法 table（或 dst 为 nil）时走 FlTableMove 内联快路径；
         // 其余（如 2.0 精确浮点下标、数字字符串、非法类型报错等）回退到 native 统一处理。
-        Out() << GenTab() << "if (LIKELY(" << src_tmp << ".type_ == VAR_TABLE && (" << dst_tmp << ".type_ == VAR_TABLE || " << dst_tmp << ".type_ == VAR_NIL) && " << f_c << ".type_ == VAR_INT && "
-              << e_c << ".type_ == VAR_INT && " << t_c << ".type_ == VAR_INT)) {\n";
-        Out() << GenTab() << "    " << tmp << " = FlTableMove(" << src_tmp << ", " << f_c << ".data_.i, " << e_c << ".data_.i, " << t_c << ".data_.i, " << dst_tmp << ");\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << src_tmp << ".type_ == VAR_TABLE && (" << dst_tmp << ".type_ == VAR_TABLE || " << dst_tmp << ".type_ == VAR_NIL) && " << f_c << ".type_ == VAR_INT && "
+              << e_c << ".type_ == VAR_INT && " << t_c << ".type_ == VAR_INT), 1)) {\n";
+        Out() << GenTab() << "    " << tmp << " = FlTableMove(" << src_tmp << ", " << f_c << ".data_.i, " << e_c << ".data_.i, " << t_c << ".data_.i, " << dst_tmp << ", &fl_spec_hint);\n";
         Out() << GenTab() << "} else {\n";
         if (has_dst) {
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.move\", 5, " << src_tmp << ", " << f_c << ", " << e_c << ", " << t_c << ", " << dst_tmp << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"table.move\", 5, " << src_tmp << ", " << f_c << ", " << e_c << ", " << t_c << ", " << dst_tmp << ");\n";
         } else {
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.move\", 4, " << src_tmp << ", " << f_c << ", " << e_c << ", " << t_c << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"table.move\", 4, " << src_tmp << ", " << f_c << ", " << e_c << ", " << t_c << ");\n";
         }
         Out() << GenTab() << "}\n";
         return tmp;
@@ -4629,20 +4593,20 @@ std::string CGen::TryCompileBuiltinTableCall(const std::shared_ptr<SyntaxTreeFun
         func_temp_decls_ << "    int64_t " << idx_tmp << ";\n";
         Out() << GenTab() << seq_tmp << " = " << seq_arg << ";\n";
         Out() << GenTab() << val_tmp << " = " << val_arg << ";\n";
-        Out() << GenTab() << "if (LIKELY(" << seq_tmp << ".type_ == VAR_INT)) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << seq_tmp << ".type_ == VAR_INT), 1)) {\n";
         Out() << GenTab() << "    " << count_tmp << " = " << seq_tmp << ".data_.i;\n";
-        Out() << GenTab() << "    SET_TABLE(" << tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FlNewTable();\n";
         Out() << GenTab() << "    if (" << val_tmp << ".type_ != VAR_NIL) {\n";
-        Out() << GenTab() << "        if ((uint64_t)" << count_tmp << " > 10000000ULL) { FL_RAISE(_S, \"table.create: too many items\"); }\n";
+        Out() << GenTab() << "        if ((uint64_t)" << count_tmp << " > 10000000ULL) { FlRaise(_S, \"table.create: too many items\", &fl_spec_hint); }\n";
         Out() << GenTab() << "        for (" << idx_tmp << " = 1; " << idx_tmp << " <= " << count_tmp << "; " << idx_tmp << "++) {\n";
-        Out() << GenTab() << "            FlSetTableInt(" << tmp << ", " << idx_tmp << ", " << val_tmp << ");\n";
+        Out() << GenTab() << "            FlSetTableInt(" << tmp << ", " << idx_tmp << ", " << val_tmp << ", &fl_spec_hint);\n";
         Out() << GenTab() << "        }\n";
         Out() << GenTab() << "    }\n";
         Out() << GenTab() << "} else {\n";
         if (has_val) {
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.create\", 2, " << seq_tmp << ", " << val_tmp << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"table.create\", 2, " << seq_tmp << ", " << val_tmp << ");\n";
         } else {
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.create\", 1, " << seq_tmp << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"table.create\", 1, " << seq_tmp << ");\n";
         }
         Out() << GenTab() << "}\n";
         return tmp;
@@ -4654,13 +4618,13 @@ std::string CGen::TryCompileBuiltinTableCall(const std::shared_ptr<SyntaxTreeFun
             std::string val_arg = CompileExp(raw_args[1]);
             const auto len_tmp = std::format("flua_tbl_len_{}", tmp_var_counter_++);
             func_temp_decls_ << "    int64_t " << len_tmp << ";\n";
-            Out() << GenTab() << "FlLenInt(" << tbl_arg << ", " << len_tmp << ");\n";
-            Out() << GenTab() << "FlSetTableInt(" << tbl_arg << ", " << len_tmp << " + 1, " << val_arg << ");\n";
+            Out() << GenTab() << len_tmp << " = FlLenInt(" << tbl_arg << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "FlSetTableInt(" << tbl_arg << ", " << len_tmp << " + 1, " << val_arg << ", &fl_spec_hint);\n";
             Out() << GenTab() << tmp << " = kNil;\n";
             return tmp;
         } else if (raw_args.size() > 3) {
             // 热路径只有 2 参和 3 参。多出来的参数在编译期直接报错，不展开多返回值，也不进原生调用。
-            Out() << GenTab() << "FL_RAISE(_S, \"wrong number of arguments to 'insert'\");\n";
+            Out() << GenTab() << "FlRaise(_S, \"wrong number of arguments to 'insert'\", &fl_spec_hint);\n";
             Out() << GenTab() << tmp << " = kNil;\n";
             return tmp;
         } else if (raw_args.size() == 3) {
@@ -4687,21 +4651,21 @@ std::string CGen::TryCompileBuiltinTableCall(const std::shared_ptr<SyntaxTreeFun
             // 2.0 不是 INT：以前默认 pos=1，会插错位置。
             // pos 必须在 [1, len+1]：越界必须按 Lua 5.4 报错（不得静默、不得挖洞）；
             // mininteger 若走进 for (idx >= pos; idx--) 会在 idx 下溢后死循环。
-            Out() << GenTab() << "if (LIKELY(" << pos_c << ".type_ == VAR_INT)) {\n";
-            Out() << GenTab() << "    FlLenInt(" << tbl_tmp << ", " << len_tmp << ");\n";
+            Out() << GenTab() << "if (__builtin_expect(!!(" << pos_c << ".type_ == VAR_INT), 1)) {\n";
+            Out() << GenTab() << "    " << len_tmp << " = FlLenInt(" << tbl_tmp << ", &fl_spec_hint);\n";
             Out() << GenTab() << "    " << pos_tmp << " = " << pos_c << ".data_.i;\n";
             Out() << GenTab() << "    if (" << pos_tmp << " >= 1 && " << pos_tmp << " <= " << len_tmp << " + 1) {\n";
             Out() << GenTab() << "        for (" << idx_tmp << " = " << len_tmp << "; " << idx_tmp << " >= " << pos_tmp << "; " << idx_tmp << "--) {\n";
-            Out() << GenTab() << "            " << item_tmp << " = FlGetTableInt(" << tbl_tmp << ", " << idx_tmp << ");\n";
-            Out() << GenTab() << "            FlSetTableInt(" << tbl_tmp << ", " << idx_tmp << " + 1, " << item_tmp << ");\n";
+            Out() << GenTab() << "            " << item_tmp << " = FlGetTableInt(" << tbl_tmp << ", " << idx_tmp << ", &fl_spec_hint);\n";
+            Out() << GenTab() << "            FlSetTableInt(" << tbl_tmp << ", " << idx_tmp << " + 1, " << item_tmp << ", &fl_spec_hint);\n";
             Out() << GenTab() << "        }\n";
-            Out() << GenTab() << "        FlSetTableInt(" << tbl_tmp << ", " << pos_tmp << ", " << val_tmp << ");\n";
+            Out() << GenTab() << "        FlSetTableInt(" << tbl_tmp << ", " << pos_tmp << ", " << val_tmp << ", &fl_spec_hint);\n";
             Out() << GenTab() << "    } else {\n";
-            Out() << GenTab() << "        FL_RAISE(_S, \"bad argument #2 to 'insert' (position out of bounds)\");\n";
+            Out() << GenTab() << "        FlRaise(_S, \"bad argument #2 to 'insert' (position out of bounds)\", &fl_spec_hint);\n";
             Out() << GenTab() << "    }\n";
             Out() << GenTab() << "    " << tmp << " = kNil;\n";
             Out() << GenTab() << "} else {\n";
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.insert\", 3, " << tbl_tmp << ", " << pos_c << ", " << val_tmp << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"table.insert\", 3, " << tbl_tmp << ", " << pos_c << ", " << val_tmp << ");\n";
             Out() << GenTab() << "}\n";
             return tmp;
         }
@@ -4725,29 +4689,29 @@ std::string CGen::TryCompileBuiltinTableCall(const std::shared_ptr<SyntaxTreeFun
         Out() << GenTab() << tbl_tmp << " = " << tbl_arg << ";\n";
         Out() << GenTab() << pos_c << " = " << pos_arg << ";\n";
         // 省略 pos 或显式 INT 走内联；2.0 以前会当成 #t，删错元素。
-        Out() << GenTab() << "if (LIKELY(" << pos_c << ".type_ == VAR_NIL || " << pos_c << ".type_ == VAR_INT)) {\n";
-        Out() << GenTab() << "    FlLenInt(" << tbl_tmp << ", " << len_tmp << ");\n";
-        Out() << GenTab() << "    FL_CHECK_CONST_TABLE(" << tbl_tmp << ");\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << pos_c << ".type_ == VAR_NIL || " << pos_c << ".type_ == VAR_INT), 1)) {\n";
+        Out() << GenTab() << "    " << len_tmp << " = FlLenInt(" << tbl_tmp << ", &fl_spec_hint);\n";
+        Out() << GenTab() << "    FlCheckConstTable(" << tbl_tmp << ", &fl_spec_hint);\n";
         Out() << GenTab() << "    " << pos_tmp << " = (" << pos_c << ".type_ == VAR_INT) ? " << pos_c << ".data_.i : " << len_tmp << ";\n";
         // Lua：省略/nil 位置（即 #t，含空表）不做边界校验；只有显式 INT 才校验 [1, len+1]
         Out() << GenTab() << "    if (" << pos_c << ".type_ == VAR_INT && (" << pos_tmp << " < 1 || " << pos_tmp << " > " << len_tmp << " + 1)) {\n";
-        Out() << GenTab() << "        FL_RAISE(_S, \"bad argument #2 to 'remove' (position out of bounds)\");\n";
+        Out() << GenTab() << "        FlRaise(_S, \"bad argument #2 to 'remove' (position out of bounds)\", &fl_spec_hint);\n";
         Out() << GenTab() << "    }\n";
         Out() << GenTab() << "    if (" << pos_tmp << " >= 1 && " << pos_tmp << " <= " << len_tmp << ") {\n";
-        Out() << GenTab() << "        " << tmp << " = FlGetTableInt(" << tbl_tmp << ", " << pos_tmp << ");\n";
+        Out() << GenTab() << "        " << tmp << " = FlGetTableInt(" << tbl_tmp << ", " << pos_tmp << ", &fl_spec_hint);\n";
         Out() << GenTab() << "        for (" << idx_tmp << " = " << pos_tmp << "; " << idx_tmp << " < " << len_tmp << "; " << idx_tmp << "++) {\n";
-        Out() << GenTab() << "            " << item_tmp << " = FlGetTableInt(" << tbl_tmp << ", " << idx_tmp << " + 1);\n";
-        Out() << GenTab() << "            FlSetTableInt(" << tbl_tmp << ", " << idx_tmp << ", " << item_tmp << ");\n";
+        Out() << GenTab() << "            " << item_tmp << " = FlGetTableInt(" << tbl_tmp << ", " << idx_tmp << " + 1, &fl_spec_hint);\n";
+        Out() << GenTab() << "            FlSetTableInt(" << tbl_tmp << ", " << idx_tmp << ", " << item_tmp << ", &fl_spec_hint);\n";
         Out() << GenTab() << "        }\n";
-        Out() << GenTab() << "        FlSetTableInt(" << tbl_tmp << ", " << len_tmp << ", kNil);\n";
+        Out() << GenTab() << "        FlSetTableInt(" << tbl_tmp << ", " << len_tmp << ", kNil, &fl_spec_hint);\n";
         Out() << GenTab() << "    } else {\n";
         Out() << GenTab() << "        " << tmp << " = kNil;\n";
         Out() << GenTab() << "    }\n";
         Out() << GenTab() << "} else {\n";
         if (has_pos) {
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.remove\", 2, " << tbl_tmp << ", " << pos_c << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"table.remove\", 2, " << tbl_tmp << ", " << pos_c << ");\n";
         } else {
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.remove\", 1, " << tbl_tmp << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"table.remove\", 1, " << tbl_tmp << ");\n";
         }
         Out() << GenTab() << "}\n";
         return tmp;
@@ -4775,18 +4739,18 @@ std::string CGen::TryCompileBuiltinTableCall(const std::shared_ptr<SyntaxTreeFun
         Out() << GenTab() << i_c << " = " << i_arg << ";\n";
         Out() << GenTab() << j_c << " = " << j_arg << ";\n";
         // tbl 为 TABLE 且 i/j 缺省或 INT 时走 FlTableUnpack 内联快路径；其余走 native。
-        Out() << GenTab() << "if (LIKELY(" << tbl_tmp << ".type_ == VAR_TABLE && (" << i_c << ".type_ == VAR_NIL || " << i_c << ".type_ == VAR_INT) && (" << j_c << ".type_ == VAR_NIL || " << j_c
-              << ".type_ == VAR_INT))) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << tbl_tmp << ".type_ == VAR_TABLE && (" << i_c << ".type_ == VAR_NIL || " << i_c << ".type_ == VAR_INT) && (" << j_c << ".type_ == VAR_NIL || " << j_c
+              << ".type_ == VAR_INT)), 1)) {\n";
         Out() << GenTab() << "    " << start_tmp << " = (" << i_c << ".type_ == VAR_INT) ? " << i_c << ".data_.i : 1;\n";
-        Out() << GenTab() << "    if (" << j_c << ".type_ == VAR_INT) { " << end_tmp << " = " << j_c << ".data_.i; } else { FlLenInt(" << tbl_tmp << ", " << end_tmp << "); }\n";
-        Out() << GenTab() << "    " << tmp << " = FlTableUnpack(" << tbl_tmp << ", " << start_tmp << ", " << end_tmp << ");\n";
+        Out() << GenTab() << "    if (" << j_c << ".type_ == VAR_INT) { " << end_tmp << " = " << j_c << ".data_.i; } else { " << end_tmp << " = FlLenInt(" << tbl_tmp << ", &fl_spec_hint); }\n";
+        Out() << GenTab() << "    " << tmp << " = FlTableUnpack(" << tbl_tmp << ", " << start_tmp << ", " << end_tmp << ", &fl_spec_hint);\n";
         Out() << GenTab() << "} else {\n";
         if (has_j) {
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.unpack\", 3, " << tbl_tmp << ", " << i_c << ", " << j_c << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"table.unpack\", 3, " << tbl_tmp << ", " << i_c << ", " << j_c << ");\n";
         } else if (has_i) {
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.unpack\", 2, " << tbl_tmp << ", " << i_c << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"table.unpack\", 2, " << tbl_tmp << ", " << i_c << ");\n";
         } else {
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.unpack\", 1, " << tbl_tmp << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"table.unpack\", 1, " << tbl_tmp << ");\n";
         }
         Out() << GenTab() << "}\n";
         return tmp;
@@ -4926,10 +4890,10 @@ std::string CGen::TryCompileBuiltinStringCall(const std::shared_ptr<SyntaxTreeFu
         const auto arg_tmp = std::format("flua_schar_{}", tmp_var_counter_++);
         func_temp_decls_ << "    CVar " << arg_tmp << ";\n";
         Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
-        Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_INT)) {\n";
-        Out() << GenTab() << "    " << tmp << " = FlStringChar1(" << arg_tmp << ".data_.i);\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_INT), 1)) {\n";
+        Out() << GenTab() << "    " << tmp << " = FlStringChar1(" << arg_tmp << ".data_.i, &fl_spec_hint);\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"string.char\", 1, " << arg_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"string.char\", 1, " << arg_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -4940,10 +4904,10 @@ std::string CGen::TryCompileBuiltinStringCall(const std::shared_ptr<SyntaxTreeFu
         func_temp_decls_ << "    CVar " << arg_tmp << ";\n";
         Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
         const char *fl = (method_name == "lower") ? "FlStringLower" : "FlStringUpper";
-        Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_STRING || " << arg_tmp << ".type_ == VAR_STRINGID)) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_STRING || " << arg_tmp << ".type_ == VAR_STRINGID), 1)) {\n";
         Out() << GenTab() << "    " << tmp << " = " << fl << "(" << arg_tmp << ");\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"string." << method_name << "\", 1, " << arg_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"string." << method_name << "\", 1, " << arg_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -4954,20 +4918,20 @@ std::string CGen::TryCompileBuiltinStringCall(const std::shared_ptr<SyntaxTreeFu
         func_temp_decls_ << "    CVar " << s_tmp << ";\n";
         Out() << GenTab() << s_tmp << " = " << s_arg << ";\n";
         if (raw_args.size() == 1) {
-            Out() << GenTab() << "if (LIKELY(" << s_tmp << ".type_ == VAR_STRING || " << s_tmp << ".type_ == VAR_STRINGID)) {\n";
+            Out() << GenTab() << "if (__builtin_expect(!!(" << s_tmp << ".type_ == VAR_STRING || " << s_tmp << ".type_ == VAR_STRINGID), 1)) {\n";
             Out() << GenTab() << "    " << tmp << " = FlStringByte1(" << s_tmp << ", 1);\n";
             Out() << GenTab() << "} else {\n";
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"string.byte\", 1, " << s_tmp << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"string.byte\", 1, " << s_tmp << ");\n";
             Out() << GenTab() << "}\n";
         } else {
             const std::string i_arg = CompileExp(raw_args[1]);
             const auto i_tmp = std::format("flua_sbyte_i_{}", tmp_var_counter_++);
             func_temp_decls_ << "    CVar " << i_tmp << ";\n";
             Out() << GenTab() << i_tmp << " = " << i_arg << ";\n";
-            Out() << GenTab() << "if (LIKELY((" << s_tmp << ".type_ == VAR_STRING || " << s_tmp << ".type_ == VAR_STRINGID) && " << i_tmp << ".type_ == VAR_INT)) {\n";
+            Out() << GenTab() << "if (__builtin_expect(!!((" << s_tmp << ".type_ == VAR_STRING || " << s_tmp << ".type_ == VAR_STRINGID) && " << i_tmp << ".type_ == VAR_INT), 1)) {\n";
             Out() << GenTab() << "    " << tmp << " = FlStringByte1(" << s_tmp << ", " << i_tmp << ".data_.i);\n";
             Out() << GenTab() << "} else {\n";
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"string.byte\", 2, " << s_tmp << ", " << i_tmp << ");\n";
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"string.byte\", 2, " << s_tmp << ", " << i_tmp << ");\n";
             Out() << GenTab() << "}\n";
         }
         return tmp;
@@ -4980,10 +4944,10 @@ std::string CGen::TryCompileBuiltinStringCall(const std::shared_ptr<SyntaxTreeFu
             const auto arg_tmp = std::format("flua_sfmt_{}", tmp_var_counter_++);
             func_temp_decls_ << "    CVar " << arg_tmp << ";\n";
             Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
-            Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_INT)) {\n";
+            Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_INT), 1)) {\n";
             Out() << GenTab() << "    " << tmp << " = FlFormatInt(" << arg_tmp << ".data_.i);\n";
             Out() << GenTab() << "} else {\n";
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"string.format\", 2, " << "(CVar){.type_ = VAR_STRINGID, .data_.i = " << StringId("%d") << "}, "
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"string.format\", 2, " << "(CVar){.type_ = VAR_STRINGID, .data_.i = " << StringId("%d") << "}, "
                   << arg_tmp << ");\n";
             Out() << GenTab() << "}\n";
             return tmp;
@@ -4996,12 +4960,12 @@ std::string CGen::TryCompileBuiltinStringCall(const std::shared_ptr<SyntaxTreeFu
         const auto arg_tmp = std::format("flua_slen_{}", tmp_var_counter_++);
         func_temp_decls_ << "    CVar " << arg_tmp << ";\n";
         Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
-        Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_STRING)) {\n";
-        Out() << GenTab() << "    SET_INT(" << tmp << ", STR_SIZE(" << arg_tmp << ".data_.s));\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_STRING), 1)) {\n";
+        Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = (" << arg_tmp << ".data_.s)->size_};\n";
         Out() << GenTab() << "} else if (" << arg_tmp << ".type_ == VAR_STRINGID) {\n";
-        Out() << GenTab() << "    SET_INT(" << tmp << ", STR_SIZE((VarString *)" << arg_tmp << ".data_.i));\n";
+        Out() << GenTab() << "    " << tmp << " = (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = ((VarString *)" << arg_tmp << ".data_.i)->size_};\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"string.len\", 1, " << arg_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"string.len\", 1, " << arg_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -5017,10 +4981,10 @@ std::string CGen::TryCompileBuiltinStringCall(const std::shared_ptr<SyntaxTreeFu
         Out() << GenTab() << s_tmp << " = " << s_arg << ";\n";
         Out() << GenTab() << n_tmp << " = " << n_arg << ";\n";
         // 只在 count 已是 INT 时内联。Float（含 2^63 / NaN）不可 (int64_t) 强转，交给 native CheckIntegerArg。
-        Out() << GenTab() << "if (LIKELY((" << s_tmp << ".type_ == VAR_STRING || " << s_tmp << ".type_ == VAR_STRINGID) && " << n_tmp << ".type_ == VAR_INT)) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!((" << s_tmp << ".type_ == VAR_STRING || " << s_tmp << ".type_ == VAR_STRINGID) && " << n_tmp << ".type_ == VAR_INT), 1)) {\n";
         Out() << GenTab() << "    " << tmp << " = FlStringRep(" << s_tmp << ", " << n_tmp << ".data_.i);\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"string.rep\", 2, " << s_tmp << ", " << n_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"string.rep\", 2, " << s_tmp << ", " << n_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -5030,10 +4994,10 @@ std::string CGen::TryCompileBuiltinStringCall(const std::shared_ptr<SyntaxTreeFu
         const auto arg_tmp = std::format("flua_srev_{}", tmp_var_counter_++);
         func_temp_decls_ << "    CVar " << arg_tmp << ";\n";
         Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
-        Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_STRING || " << arg_tmp << ".type_ == VAR_STRINGID)) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_STRING || " << arg_tmp << ".type_ == VAR_STRINGID), 1)) {\n";
         Out() << GenTab() << "    " << tmp << " = FlStringReverse(" << arg_tmp << ");\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"string.reverse\", 1, " << arg_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"string.reverse\", 1, " << arg_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -5055,8 +5019,8 @@ std::string CGen::TryCompileBuiltinStringCall(const std::shared_ptr<SyntaxTreeFu
             Out() << GenTab() << p_tmp << " = " << pat_arg << ";\n";
             const auto pat_len_tmp = std::format("flua_findpl_{}", tmp_var_counter_++);
             func_temp_decls_ << "    int64_t " << pat_len_tmp << ";\n";
-            Out() << GenTab() << "if (LIKELY((" << s_tmp << ".type_ == VAR_STRING || " << s_tmp << ".type_ == VAR_STRINGID) && (" << p_tmp << ".type_ == VAR_STRING || " << p_tmp
-                  << ".type_ == VAR_STRINGID))) {\n";
+            Out() << GenTab() << "if (__builtin_expect(!!((" << s_tmp << ".type_ == VAR_STRING || " << s_tmp << ".type_ == VAR_STRINGID) && (" << p_tmp << ".type_ == VAR_STRING || " << p_tmp
+                  << ".type_ == VAR_STRINGID)), 1)) {\n";
             // FlStringFindPlain 返回单个 CVar：VAR_INT(pos) 或 VAR_NIL。需要构造 multi-value (start, end)。
             Out() << GenTab() << "    " << tmp << " = FlStringFindPlain(" << s_tmp << ", " << p_tmp << ");\n";
             Out() << GenTab() << "    if (" << tmp << ".type_ != VAR_NIL) {\n";
@@ -5069,7 +5033,7 @@ std::string CGen::TryCompileBuiltinStringCall(const std::shared_ptr<SyntaxTreeFu
             Out() << GenTab() << "        " << tmp << " = multi;\n";
             Out() << GenTab() << "    }\n";
             Out() << GenTab() << "} else {\n";
-            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"string.find\", 4, " << s_tmp << ", " << p_tmp
+            Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"string.find\", 4, " << s_tmp << ", " << p_tmp
                   << ", (CVar){.type_ = VAR_INT, .data_.i = 1}, (CVar){.type_ = VAR_BOOL, .data_.b = true});\n";
             Out() << GenTab() << "}\n";
             return tmp;
@@ -5081,7 +5045,7 @@ std::string CGen::TryCompileBuiltinStringCall(const std::shared_ptr<SyntaxTreeFu
 }
 
 // log.xxx(msg, ...) —— 直接生成 C 宏调用，避免不必要的参数求值
-// 生成: FAKELUA_LOG_DEBUG(msg, file, line, func)
+// 生成: FlLogDebug(msg, file, line, func)
 // 宏内部先检查级别，只有启用时才调用 C++ 函数
 // 这样 log.debug(expensive_func()) 在级别禁用时完全不会执行 expensive_func()
 std::string CGen::TryCompileBuiltinLogCall(const std::shared_ptr<SyntaxTreeFunctioncall> &fc, const std::shared_ptr<SyntaxTreeArgs> &args_ptr, const std::shared_ptr<SyntaxTreePrefixexp> &pe_pre_ptr) {
@@ -5140,31 +5104,31 @@ std::string CGen::TryCompileBuiltinLogCall(const std::shared_ptr<SyntaxTreeFunct
     // 编译第一个参数为 CVar（消息）
     std::string msg_cvar = CompileExp(raw_args[0]);
 
-    // 生成宏调用：FAKELUA_LOG_DEBUG(msg, file, line, fname)
+    // 生成宏调用：FlLogDebug(msg, file, line, fname)
     // 宏内部先检查级别，只有启用时才调用 C++ 函数
     // 这样 log.debug(expensive_func()) 在级别禁用时完全不会执行 expensive_func()
     const char *log_macro;
     switch (level) {
         case 0:
-            log_macro = "FAKELUA_LOG_TRACE";
+            log_macro = "FlLogTrace";
             break;
         case 1:
-            log_macro = "FAKELUA_LOG_DEBUG";
+            log_macro = "FlLogDebug";
             break;
         case 2:
-            log_macro = "FAKELUA_LOG_INFO";
+            log_macro = "FlLogInfo";
             break;
         case 3:
-            log_macro = "FAKELUA_LOG_WARN";
+            log_macro = "FlLogWarn";
             break;
         case 4:
-            log_macro = "FAKELUA_LOG_ERROR";
+            log_macro = "FlLogError";
             break;
         case 5:
-            log_macro = "FAKELUA_LOG_CRITICAL";
+            log_macro = "FlLogCritical";
             break;
         default:
-            log_macro = "FAKELUA_LOG_DEBUG";
+            log_macro = "FlLogDebug";
             break;
     }
 
@@ -5174,7 +5138,7 @@ std::string CGen::TryCompileBuiltinLogCall(const std::shared_ptr<SyntaxTreeFunct
     func_temp_decls_ << "    CVar " << msg_tmp << ";\n";
     func_temp_decls_ << "    CVar " << ret_tmp << ";\n";
     Out() << GenTab() << msg_tmp << " = " << msg_cvar << ";\n";
-    Out() << GenTab() << log_macro << "(" << msg_tmp << ", fl_lua_file, " << line_number << ", \"" << func_name << "\");\n";
+    Out() << GenTab() << log_macro << "(" << msg_tmp << ", fl_lua_file, " << line_number << ", \"" << func_name << "\", &fl_spec_hint);\n";
     Out() << GenTab() << ret_tmp << ".type_ = VAR_NIL;\n";
     return ret_tmp;
 }
@@ -5217,10 +5181,10 @@ std::string CGen::TryCompileBuiltinBasicCall(const std::shared_ptr<SyntaxTreeFun
         func_temp_decls_ << "    CVar " << va_tmp << ";\n";
         Out() << GenTab() << idx_tmp << " = " << idx_c << ";\n";
         Out() << GenTab() << va_tmp << " = " << vararg << ";\n";
-        Out() << GenTab() << "if (LIKELY(" << idx_tmp << ".type_ == VAR_INT)) {\n";
-        Out() << GenTab() << "    " << tmp << " = FlSelectIndex(" << idx_tmp << ".data_.i, " << va_tmp << ");\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << idx_tmp << ".type_ == VAR_INT), 1)) {\n";
+        Out() << GenTab() << "    " << tmp << " = FlSelectIndex(" << idx_tmp << ".data_.i, " << va_tmp << ", &fl_spec_hint);\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"select\", 2, " << idx_tmp << ", " << va_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"select\", 2, " << idx_tmp << ", " << va_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -5252,12 +5216,12 @@ std::string CGen::TryCompileBuiltinBasicCall(const std::shared_ptr<SyntaxTreeFun
         const auto arg_tmp = std::format("flua_tostr_{}", tmp_var_counter_++);
         func_temp_decls_ << "    CVar " << arg_tmp << ";\n";
         Out() << GenTab() << arg_tmp << " = " << arg << ";\n";
-        Out() << GenTab() << "if (LIKELY(" << arg_tmp << ".type_ == VAR_STRING || " << arg_tmp << ".type_ == VAR_STRINGID)) {\n";
+        Out() << GenTab() << "if (__builtin_expect(!!(" << arg_tmp << ".type_ == VAR_STRING || " << arg_tmp << ".type_ == VAR_STRINGID), 1)) {\n";
         Out() << GenTab() << "    " << tmp << " = " << arg_tmp << ";\n";
         Out() << GenTab() << "} else if (" << arg_tmp << ".type_ == VAR_INT) {\n";
         Out() << GenTab() << "    " << tmp << " = FlFormatInt(" << arg_tmp << ".data_.i);\n";
         Out() << GenTab() << "} else {\n";
-        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"tostring\", 1, " << arg_tmp << ");\n";
+        Out() << GenTab() << "    " << tmp << " = FakeluaCallByName(_S, kFlJitType, \"tostring\", 1, " << arg_tmp << ");\n";
         Out() << GenTab() << "}\n";
         return tmp;
     }
@@ -5302,7 +5266,7 @@ std::string CGen::TryCompileSetTableCall(const std::shared_ptr<SyntaxTreeFunctio
                     const auto tmp_val = std::format("flua_spec_val_{}", tmp_var_counter_++);
                     func_temp_decls_ << "    CVar " << tmp_val << ";\n";
                     Out() << GenTab() << tmp_val << " = " << val_str << ";\n";
-                    Out() << GenTab() << std::format("FL_SET_SPEC({}, {}, {}, {}, {});\n", spec_type, tbl_str, c_field_name, index, tmp_val);
+                    Out() << GenTab() << std::format("{{ CVar __flsv = ({4}); FlCheckConstTable(({1}), &fl_spec_hint); ((({0} *)({1}).data_.t->spec)->{2}) = __flsv; ({1}).data_.t->spec_vals[({3})] = __flsv; }}\n", spec_type, tbl_str, c_field_name, index, tmp_val);
                     switch (info.kind) {
                         case TableKeyKind::kString: {
                             const auto id = StringId(info.repr);
@@ -5324,48 +5288,48 @@ std::string CGen::TryCompileSetTableCall(const std::shared_ptr<SyntaxTreeFunctio
                         case TableKeyKind::kString: {
                             const auto val_str = CompileExp(raw_args[2]);
                             const auto id = StringId(info.repr);
-                            Out() << GenTab() << std::format("FlSetTableStrId({}, {}, {});\n", tbl_str, id, val_str);
+                            Out() << GenTab() << std::format("FlSetTableStrId({}, {}, {}, &fl_spec_hint);\n", tbl_str, id, val_str);
                             break;
                         }
                         case TableKeyKind::kInt: {
                             if (const auto val_type = GetType(raw_args[2]); val_type == T_INT) {
                                 if (const auto native_val = TryCompileNativeExpr(raw_args[2]); !native_val.empty()) {
-                                    Out() << GenTab() << std::format("FlSetTableInt_Int({}, {}, {});\n", tbl_str, int_key_c, native_val);
+                                    Out() << GenTab() << std::format("FlSetTableInt_Int({}, {}, {}, &fl_spec_hint);\n", tbl_str, int_key_c, native_val);
                                     break;
                                 }
                             } else if (val_type == T_FLOAT) {
                                 if (const auto native_val = TryCompileNativeExpr(raw_args[2]); !native_val.empty()) {
-                                    Out() << GenTab() << std::format("FlSetTableInt_Float({}, {}, {});\n", tbl_str, int_key_c, native_val);
+                                    Out() << GenTab() << std::format("FlSetTableInt_Float({}, {}, {}, &fl_spec_hint);\n", tbl_str, int_key_c, native_val);
                                     break;
                                 }
                             }
                             if (const auto val_exp = std::dynamic_pointer_cast<SyntaxTreeExp>(raw_args[2])) {
                                 if (val_exp->GetExpKind() == ExpKind::kTrue) {
-                                    Out() << GenTab() << std::format("FlSetTableInt_Bool({}, {}, true);\n", tbl_str, int_key_c);
+                                    Out() << GenTab() << std::format("FlSetTableInt_Bool({}, {}, true, &fl_spec_hint);\n", tbl_str, int_key_c);
                                     break;
                                 }
                                 if (val_exp->GetExpKind() == ExpKind::kFalse) {
-                                    Out() << GenTab() << std::format("FlSetTableInt_Bool({}, {}, false);\n", tbl_str, int_key_c);
+                                    Out() << GenTab() << std::format("FlSetTableInt_Bool({}, {}, false, &fl_spec_hint);\n", tbl_str, int_key_c);
                                     break;
                                 }
                             }
                             const auto val_str = CompileExp(raw_args[2]);
-                            Out() << GenTab() << std::format("FlSetTableInt({}, {}, {});\n", tbl_str, int_key_c, val_str);
+                            Out() << GenTab() << std::format("FlSetTableInt({}, {}, {}, &fl_spec_hint);\n", tbl_str, int_key_c, val_str);
                             break;
                         }
                         case TableKeyKind::kFloat: {
                             const auto val_str = CompileExp(raw_args[2]);
-                            Out() << GenTab() << std::format("FlSetTable({}, (CVar){{.type_ = VAR_FLOAT, .data_.f = {}}}, {});\n", tbl_str, float_key_c, val_str);
+                            Out() << GenTab() << std::format("FlSetTable({}, (CVar){{.type_ = VAR_FLOAT, .data_.f = {}}}, {}, &fl_spec_hint);\n", tbl_str, float_key_c, val_str);
                             break;
                         }
                         case TableKeyKind::kBool: {
                             const auto val_str = CompileExp(raw_args[2]);
-                            Out() << GenTab() << std::format("FlSetTable({}, (CVar){{.type_ = VAR_BOOL, .data_.b = {}}}, {});\n", tbl_str, info.repr == "true" ? "true" : "false", val_str);
+                            Out() << GenTab() << std::format("FlSetTable({}, (CVar){{.type_ = VAR_BOOL, .data_.b = {}}}, {}, &fl_spec_hint);\n", tbl_str, info.repr == "true" ? "true" : "false", val_str);
                             break;
                         }
                     }
                 }
-                Out() << GenTab() << std::format("SET_NIL({});\n", tmp);
+                Out() << GenTab() << std::format("{} = kNil;\n", tmp);
                 return tmp;
             }
             // Check if key is a known integer type → use FlSetTableInt.
@@ -5373,40 +5337,40 @@ std::string CGen::TryCompileSetTableCall(const std::shared_ptr<SyntaxTreeFunctio
                 if (const auto native_key = TryCompileNativeExpr(raw_args[1]); !native_key.empty()) {
                     if (const auto val_type = GetType(raw_args[2]); val_type == T_INT) {
                         if (const auto native_val = TryCompileNativeExpr(raw_args[2]); !native_val.empty()) {
-                            Out() << GenTab() << std::format("FlSetTableInt_Int({}, {}, {});\n", tbl_str, native_key, native_val);
-                            Out() << GenTab() << std::format("SET_NIL({});\n", tmp);
+                            Out() << GenTab() << std::format("FlSetTableInt_Int({}, {}, {}, &fl_spec_hint);\n", tbl_str, native_key, native_val);
+                            Out() << GenTab() << std::format("{} = kNil;\n", tmp);
                             return tmp;
                         }
                     } else if (val_type == T_FLOAT) {
                         if (const auto native_val = TryCompileNativeExpr(raw_args[2]); !native_val.empty()) {
-                            Out() << GenTab() << std::format("FlSetTableInt_Float({}, {}, {});\n", tbl_str, native_key, native_val);
-                            Out() << GenTab() << std::format("SET_NIL({});\n", tmp);
+                            Out() << GenTab() << std::format("FlSetTableInt_Float({}, {}, {}, &fl_spec_hint);\n", tbl_str, native_key, native_val);
+                            Out() << GenTab() << std::format("{} = kNil;\n", tmp);
                             return tmp;
                         }
                     }
                     if (const auto val_exp = std::dynamic_pointer_cast<SyntaxTreeExp>(raw_args[2])) {
                         if (val_exp->GetExpKind() == ExpKind::kTrue) {
-                            Out() << GenTab() << std::format("FlSetTableInt_Bool({}, {}, true);\n", tbl_str, native_key);
-                            Out() << GenTab() << std::format("SET_NIL({});\n", tmp);
+                            Out() << GenTab() << std::format("FlSetTableInt_Bool({}, {}, true, &fl_spec_hint);\n", tbl_str, native_key);
+                            Out() << GenTab() << std::format("{} = kNil;\n", tmp);
                             return tmp;
                         }
                         if (val_exp->GetExpKind() == ExpKind::kFalse) {
-                            Out() << GenTab() << std::format("FlSetTableInt_Bool({}, {}, false);\n", tbl_str, native_key);
-                            Out() << GenTab() << std::format("SET_NIL({});\n", tmp);
+                            Out() << GenTab() << std::format("FlSetTableInt_Bool({}, {}, false, &fl_spec_hint);\n", tbl_str, native_key);
+                            Out() << GenTab() << std::format("{} = kNil;\n", tmp);
                             return tmp;
                         }
                     }
                     const auto val_str = CompileExp(raw_args[2]);
-                    Out() << GenTab() << std::format("FlSetTableInt({}, {}, {});\n", tbl_str, native_key, val_str);
-                    Out() << GenTab() << std::format("SET_NIL({});\n", tmp);
+                    Out() << GenTab() << std::format("FlSetTableInt({}, {}, {}, &fl_spec_hint);\n", tbl_str, native_key, val_str);
+                    Out() << GenTab() << std::format("{} = kNil;\n", tmp);
                     return tmp;
                 }
             }
             // Fallback: compile remaining args as CVar and use generic FlSetTable.
             const auto key_str = CompileExp(raw_args[1]);
             const auto val_str = CompileExp(raw_args[2]);
-            Out() << GenTab() << std::format("FlSetTable({}, {}, {});\n", tbl_str, key_str, val_str);
-            Out() << GenTab() << std::format("SET_NIL({});\n", tmp);
+            Out() << GenTab() << std::format("FlSetTable({}, {}, {}, &fl_spec_hint);\n", tbl_str, key_str, val_str);
+            Out() << GenTab() << std::format("{} = kNil;\n", tmp);
             return tmp;
         }
     }
@@ -5515,11 +5479,12 @@ std::string CGen::BuildLocalFunctionCall(const std::string &func_name, const std
                 }
                 args.push_back("kNil");
             } else {
-                std::string pack = std::format("FlMakeMulti(_S, {}", num_varargs);
+                std::string pack = std::format("FlMakeMultiFromArray(_S, {0}, (const CVar[{0}]){{", num_varargs);
                 for (int i = fixed_param_count; i < static_cast<int>(args.size()); ++i) {
-                    pack += ", " + args[i];
+                    if (i > fixed_param_count) pack += ", ";
+                    pack += args[i];
                 }
-                pack += ")";
+                pack += "})";
                 args.resize(fixed_param_count);
                 args.push_back(pack);
             }
@@ -5532,7 +5497,7 @@ std::string CGen::BuildLocalFunctionCall(const std::string &func_name, const std
             }
         }
     }
-    std::string call_expr = (info.c_symbol_name.empty() ? func_name : info.c_symbol_name) + "(NULL";
+    std::string call_expr = (info.c_symbol_name.empty() ? func_name : info.c_symbol_name) + "(0";
     for (size_t i = 0; i < args.size(); ++i) {
         call_expr += ", " + args[i];
     }
@@ -5559,14 +5524,14 @@ std::string CGen::BuildMethodCall(const std::shared_ptr<SyntaxTreeFunctioncall> 
     const auto spec_type = GetSpecTypeForVar(pe_pre_ptr);
     if (!spec_type.empty() && IsSpecField(spec_type, method_name, TableKeyKind::kString)) {
         const auto c_name = GetSpecFieldCName(spec_type, method_name, TableKeyKind::kString);
-        callee_expr = std::format("FL_SPEC({}, {}, {})", spec_type, obj_tmp, c_name);
+        callee_expr = std::format("((({} *)({}).data_.t->spec)->{})", spec_type, obj_tmp, c_name);
     } else if (auto forwarded = CGen::TryBuildLibraryMethodCall(method_name, final_args); !forwarded.empty()) {
         // string 库方法（match/find/gsub/gmatch 等）：直接调用 string.<method>，
         // 避免 FlGetTableStrId 对非表值（如 string）触发 "attempt to index a non-table value"。
         return forwarded;
     } else {
         const auto id = StringId(method_name);
-        callee_expr = std::format("FlGetTableStrId({}, {})", obj_tmp, id);
+        callee_expr = std::format("FlGetTableStrId({}, {}, &fl_spec_hint)", obj_tmp, id);
     }
 
     std::string callee_tmp = std::format("flua_method_{}", tmp_var_counter_++);
@@ -5579,13 +5544,14 @@ std::string CGen::BuildMethodCall(const std::shared_ptr<SyntaxTreeFunctioncall> 
         for (const auto &arg: final_args) {
             call_expr += ", " + arg;
         }
-        call_expr += ")";
+        call_expr += ", &fl_spec_hint)";
     } else {
-        call_expr = std::format("FlCallClosure(_S, {}, {}", callee_tmp, final_args.size());
-        for (const auto &arg: final_args) {
-            call_expr += ", " + arg;
+        call_expr = std::format("FlCallClosureArr(_S, {0}, {1}, (const CVar[{1}]){{", callee_tmp, final_args.size());
+        for (size_t i = 0; i < final_args.size(); ++i) {
+            if (i > 0) call_expr += ", ";
+            call_expr += final_args[i];
         }
-        call_expr += ")";
+        call_expr += "}, &fl_spec_hint)";
     }
     return call_expr;
 }
@@ -5600,14 +5566,14 @@ std::string CGen::BuildDynamicCall(const std::string &func_name, SyntaxTreeInter
     if (!func_name.empty() && !is_local_callee) {
         if (args.size() <= 12) {
             const auto cc_name = std::format("flua_cc_{}", tmp_var_counter_++);
-            func_temp_decls_ << "    static FlCallCache " << cc_name << " = {0, NULL, 0, 0, 0};\n";
+            func_temp_decls_ << "    static FlCallCache " << cc_name << " = {0, 0, 0, 0, 0};\n";
             call_expr = std::format("FlCallNamed{}(_S, \"{}\", &{}", args.size(), EscapeCStringLiteral(func_name), cc_name);
             for (const auto &arg: args) {
                 call_expr += ", " + arg;
             }
             call_expr += ")";
         } else {
-            call_expr = std::format("FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"{}\", {}", EscapeCStringLiteral(func_name), args.size());
+            call_expr = std::format("FakeluaCallByName(_S, kFlJitType, \"{}\", {}", EscapeCStringLiteral(func_name), args.size());
             for (const auto &arg: args) {
                 call_expr += ", " + arg;
             }
@@ -5625,13 +5591,14 @@ std::string CGen::BuildDynamicCall(const std::string &func_name, SyntaxTreeInter
             for (const auto &arg: args) {
                 call_expr += ", " + arg;
             }
-            call_expr += ")";
+            call_expr += ", &fl_spec_hint)";
         } else {
-            call_expr = std::format("FlCallClosure(_S, {}, {}", callee_expr, args.size());
-            for (const auto &arg: args) {
-                call_expr += ", " + arg;
+            call_expr = std::format("FlCallClosureArr(_S, {0}, {1}, (const CVar[{1}]){{", callee_expr, args.size());
+            for (size_t i = 0; i < args.size(); ++i) {
+                if (i > 0) call_expr += ", ";
+                call_expr += args[i];
             }
-            call_expr += ")";
+            call_expr += "}, &fl_spec_hint)";
         }
     }
     return call_expr;
@@ -5932,7 +5899,7 @@ std::string CGen::CompileUpvaluePointer(VarDef *def) {
             }
         }
     }
-    return "NULL";
+    return "0";
 }
 
 bool CGen::BindsLocalValue(const SyntaxTreeVar *var) const {
@@ -5966,7 +5933,7 @@ bool CGen::IsSlotCapturedInStmt(const SyntaxTreeInterface *stmt_ptr, size_t slot
 }
 
 void CGen::EmitCapturedBoxDecl(const std::string &c_ident, const std::string &init_expr) {
-    Out() << GenTab() << "CVar *__box_" << c_ident << " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);\n";
+    Out() << GenTab() << "CVar *__box_" << c_ident << " = FlAllocUpvalueBox(_S, FlInConstInit());\n";
     if (!init_expr.empty()) {
         Out() << GenTab() << "FlStoreUpvalueBox(_S, __box_" << c_ident << ", " << init_expr << ");\n";
     }
@@ -5986,11 +5953,17 @@ void CGen::CompileStmtLocalFunction(const SyntaxTreeInterfacePtr &stmt) {
         closure_expr =
                 std::format("FlMakeClosure1(_S, (void*){}, {}, {}, {})", func->unique_c_name, func->params.size(), func->is_vararg ? "true" : "false", CompileUpvaluePointer(func->captured_vars[0]));
     } else {
-        closure_expr = std::format("FlMakeClosure(_S, (void*){}, {}, {}, {}", func->unique_c_name, func->captured_vars.size(), func->params.size(), func->is_vararg ? "true" : "false");
-        for (VarDef *up: func->captured_vars) {
-            closure_expr += ", " + CompileUpvaluePointer(up);
+        closure_expr = std::format("FlMakeClosureFromArray(_S, (void*){}, {}, {}, {}, ", func->unique_c_name, func->captured_vars.size(), func->params.size(), func->is_vararg ? "true" : "false");
+        if (func->captured_vars.empty()) {
+            closure_expr += "(CVar **)0)";
+        } else {
+            closure_expr += "(CVar *[" + std::to_string(func->captured_vars.size()) + "]){";
+            for (size_t i = 0; i < func->captured_vars.size(); ++i) {
+                if (i > 0) closure_expr += ", ";
+                closure_expr += CompileUpvaluePointer(func->captured_vars[i]);
+            }
+            closure_expr += "})";
         }
-        closure_expr += ")";
     }
 
     const auto lfcname = DefSlotCIdent(lf.get(), 0, name);

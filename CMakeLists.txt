@@ -65,6 +65,14 @@ find_program(FAKELUA_PYTHON NAMES python3 python REQUIRED)
 set(FAKELUA_RUNTIME_EMBED_INC "${CMAKE_BINARY_DIR}/generated/c_runtime_embed.inc")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/compile/c_runtime_cov.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/compile/runtime/std_hosted.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/compile/runtime/std_freestanding_lp64.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/compile/runtime/std_freestanding_llp64.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/compile/runtime/std_freestanding.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/compile/runtime/frame_track.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/compile/runtime/frame_eh.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/compile/runtime/str_tcc.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/compile/runtime/str_c.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/gen_c_runtime_embed.py")
 execute_process(
         COMMAND "${FAKELUA_PYTHON}"

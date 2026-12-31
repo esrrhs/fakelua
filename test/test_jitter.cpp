@@ -1,4 +1,5 @@
 #include "compile/compiler.h"
+#include "compile/c_runtime_header.h"
 #include "fakelua.h"
 #include "jit/gcc_cache.h"
 #include "state/const_string.h"
@@ -4768,4 +4769,52 @@ TEST(jitter, cross_backend_closure_call_rejected) {
     }
 
     FakeluaDeleteState(s);
+}
+
+
+TEST(jitter, freestanding_no_line_directives_has_zero_preprocessor_lines) {
+    FakeluaStateGuard guard;
+    State *s = guard.GetState();
+    CompileConfig cfg;
+    cfg.emit_line_directives = false;
+    cfg.aot_mode = true;
+    cfg.disable_jit[JIT_GCC] = true;
+    cfg.disable_jit[JIT_INTERP] = true;
+    Compiler compiler(s);
+    compiler.CompileFile("./jit/test_jit_freestanding_no_preprocessor.lua", cfg);
+
+    // Re-assemble with freestanding=true, emit_line_directives=false for TCC/FakeCC-style no-preprocessor compilers.
+    const std::string &gen = compiler.GetLastGeneratedCCode();
+    ASSERT_FALSE(gen.empty());
+    // Strip the default hosted preamble up to "// ===== Global Variables =====" to obtain c_body,
+    // or verify AssembleCTranslationUnit directly on the generated body.
+    const size_t body_pos = gen.find("// ===== Global Variables =====");
+    ASSERT_NE(body_pos, std::string::npos);
+    const std::string c_body = gen.substr(body_pos);
+
+    CRuntimeAssemblyOptions opts;
+    opts.jit_type = JIT_TCC;
+    opts.freestanding = true;
+    opts.emit_line_directives = false;
+    const std::string tu = AssembleCTranslationUnit(c_body, opts);
+    ASSERT_FALSE(tu.empty());
+
+    std::istringstream iss(tu);
+    std::string line;
+    int line_no = 0;
+    while (std::getline(iss, line)) {
+        ++line_no;
+        const size_t first = line.find_first_not_of(" \t\r");
+        if (first != std::string::npos) {
+            ASSERT_NE(line[first], '#') << "Unexpected preprocessor directive at line " << line_no << ": " << line;
+        }
+    }
+
+    // Functional execution with emit_line_directives = false across all JIT backends.
+    JitterRunHelper([](State *st, JITType type, bool debug_mode) {
+        CompileFile(st, "./jit/test_jit_freestanding_no_preprocessor.lua", {.debug_mode = debug_mode, .emit_line_directives = false});
+        std::string ret;
+        Call(st, type, "test", ret);
+        ASSERT_EQ(ret, "OK:25");
+    });
 }

@@ -15,9 +15,9 @@ end
 local function ti_c_double_literal(f)
     local d = f.float_value
     if d == nil then d = tonumber(f.key) end
-    if d ~= d then return "NAN" end
-    if d == math.huge then return "HUGE_VAL" end
-    if d == -math.huge then return "(-HUGE_VAL)" end
+    if d ~= d then return "((float)(0.0 / 0.0))" end
+    if d == math.huge then return "(1.0 / 0.0)" end
+    if d == -math.huge then return "(-(1.0 / 0.0))" end
     local t = string.format("%.17g", d)
     if string.find(t, ".", 1, true) == nil and string.find(t, "e", 1, true) == nil and string.find(t, "E", 1, true) == nil then
         t = t .. ".0"
@@ -30,7 +30,7 @@ end
 local function emit_spec_accessor(sn, meta, puts, intern, c_escape, is_get)
     puts("    " .. sn .. " *s = (" .. sn .. " *)tbl->spec;")
     if meta.has_string_keys then
-        puts("    if (LIKELY(k.type_ == VAR_STRINGID)) {")
+        puts("    if (__builtin_expect(!!(k.type_ == VAR_STRINGID), 1)) {")
         for i = 1, #meta.fields do
             local f = meta.fields[i]
             if f.key_kind == "string" then
@@ -83,9 +83,9 @@ end
             if f.key_kind == "int" then
                 local idx = i - 1
                 if is_get then
-                    puts("        if (FL_INT_FLOAT_EQUAL(" .. ti_c_int_literal(f.int_value) .. ", __fval)) { *__finish = true; return s->" .. f.c_field_name .. "; }")
+                    puts("        if (FlIntFloatEqual(" .. ti_c_int_literal(f.int_value) .. ", __fval)) { *__finish = true; return s->" .. f.c_field_name .. "; }")
                 else
-                    puts("        if (FL_INT_FLOAT_EQUAL(" .. ti_c_int_literal(f.int_value) .. ", __fval)) { s->" .. f.c_field_name .. " = v; tbl->spec_vals[" .. tostring(idx) .. "] = v; tbl->spec_keys[" .. tostring(idx) .. "] = k; *__finish = true; return; }")
+                    puts("        if (FlIntFloatEqual(" .. ti_c_int_literal(f.int_value) .. ", __fval)) { s->" .. f.c_field_name .. " = v; tbl->spec_vals[" .. tostring(idx) .. "] = v; tbl->spec_keys[" .. tostring(idx) .. "] = k; *__finish = true; return; }")
 end
             end
         end
@@ -112,9 +112,9 @@ end
             if f.key_kind == "float" then
                 local idx = i - 1
                 if is_get then
-                    puts("        if (FL_INT_FLOAT_EQUAL(__ival, " .. ti_c_double_literal(f) .. ")) { *__finish = true; return s->" .. f.c_field_name .. "; }")
+                    puts("        if (FlIntFloatEqual(__ival, " .. ti_c_double_literal(f) .. ")) { *__finish = true; return s->" .. f.c_field_name .. "; }")
                 else
-                    puts("        if (FL_INT_FLOAT_EQUAL(__ival, " .. ti_c_double_literal(f) .. ")) { s->" .. f.c_field_name .. " = v; tbl->spec_vals[" .. tostring(idx) .. "] = v; tbl->spec_keys[" .. tostring(idx) .. "] = k; *__finish = true; return; }")
+                    puts("        if (FlIntFloatEqual(__ival, " .. ti_c_double_literal(f) .. ")) { s->" .. f.c_field_name .. " = v; tbl->spec_vals[" .. tostring(idx) .. "] = v; tbl->spec_keys[" .. tostring(idx) .. "] = k; *__finish = true; return; }")
 end
             end
         end

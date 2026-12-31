@@ -539,7 +539,7 @@ function build_executable(prog_paths, glue_path, exe_path, deps_path, workdir, d
     for i = 1, #prog_paths do
         local obj = workdir .. "/u" .. tostring(i - 1) .. ".o"
         local opt = (drv.debug_mode == true) and "-O0" or "-O1"
-        if not run_cmd(cc .. " " .. opt .. " -DFAKELUA_JIT_TYPE=1 -c " .. shell_quote(prog_paths[i]) .. " -o " .. shell_quote(obj)) then
+        if not run_cmd(cc .. " " .. opt .. " -c " .. shell_quote(prog_paths[i]) .. " -o " .. shell_quote(obj)) then
             print("selfhost driver: C compile failed on " .. prog_paths[i] .. " (workdir kept: " .. workdir .. ")")
             return false
         end
@@ -642,6 +642,7 @@ function parse_cli()
     local once = false
     local debug_mode = false
     local jit_type = 0
+    local jit_type_explicit = false
     local log_level = 3
     local has_run_flag = false
     local has_compiler_flag = false
@@ -761,6 +762,7 @@ function parse_cli()
                     return nil
                 end
                 jit_type = jt
+                jit_type_explicit = true
                 has_run_flag = true
             elseif key == "--log_level" or key == "--log-level" then
                 local lv = tonumber(val)
@@ -823,6 +825,8 @@ function parse_cli()
         end
         return {
             action = "aot",
+            jit_type = jit_type,
+            jit_type_explicit = jit_type_explicit,
             inputs = inputs,
             outp = outp,
             hdrp = hdrp,
@@ -844,7 +848,21 @@ function parse_cli()
 
     -- 3. 判定传统自举编译器位置参数模式 vs flua 直接运行脚本模式
     local is_legacy_compiler = has_compiler_flag
-    if not is_legacy_compiler and not has_run_flag and npos >= 2 then
+    -- --jit_type 同时用于直接运行和指定自举编译输出的目标后端。
+    -- 传统位置参数编译模式（输入、.c 输出、...）优先按编译处理，
+    -- 除非同时给出 --run / --once / --noonce。
+    local forces_run = has_run_flag
+    if forces_run and jit_type_explicit then
+        forces_run = false
+        for j = 1, n do
+            local arg = os.argv(j)
+            if arg == nil then break end
+            if arg == "--run" or arg == "--once" or arg == "--noonce" then
+                forces_run = true
+            end
+        end
+    end
+    if not is_legacy_compiler and not forces_run and npos >= 2 then
         if has_suffix(positional[2], ".c") then
             is_legacy_compiler = true
         elseif npos >= 3 and has_suffix(positional[3], ".cpp") then
@@ -879,6 +897,8 @@ function parse_cli()
         if depsp == "" then depsp = nil end
         return {
             action = "aot",
+            jit_type = jit_type,
+            jit_type_explicit = jit_type_explicit,
             inputs = inputs,
             outp = outp,
             hdrp = hdrp,
@@ -911,6 +931,7 @@ function parse_cli()
         inputs = inputs,
         program_args = prog_args,
         jit_type = jit_type,
+        jit_type_explicit = jit_type_explicit,
         once = once,
         debug_mode = debug_mode,
         log_level = log_level,
