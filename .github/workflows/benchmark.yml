@@ -19,6 +19,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Print runner hardware & compiler diagnostics
+        run: |
+          echo "=== Runner hardware / compiler diagnostics ==="
+          uname -a || true
+          if [ -r /etc/os-release ]; then cat /etc/os-release; fi
+          echo "--- lscpu ---"
+          lscpu || true
+          echo "--- CPU / cache summary ---"
+          lscpu | grep -E '^(Model name|Vendor ID|CPU\(s\)|Core\(s\) per socket|Socket\(s\)|Thread\(s\) per core|L1d cache|L1i cache|L2 cache|L3 cache):' || true
+          echo "--- /proc/cpuinfo (first processor) ---"
+          sed -n '1,/^$/p' /proc/cpuinfo || true
+          echo "--- compilers ---"
+          g++ --version || true
+          gcc --version || true
+          python3 --version || true
+
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
@@ -83,10 +99,74 @@ jobs:
             -DFAKELUA_WITH_RANDOM=OFF
           cmake --build build-bench --target flua -j$(nproc)
 
-      - name: Run Benchmark Guardrails vs Native Lua
+      - name: Fetch PR base commit
+        if: github.event_name == 'pull_request'
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          echo "PR base commit: ${BASE_SHA}"
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "${BASE_SHA}"
+          fi
+          git cat-file -e "${BASE_SHA}^{commit}"
+          git log -1 --oneline "${BASE_SHA}"
+
+      - name: Build Release flua for PR base commit
+        if: github.event_name == 'pull_request'
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          git worktree add --detach build-bench-base-src "${BASE_SHA}"
+          mkdir -p ~/.cache/CPM
+          cmake -S build-bench-base-src -B build-bench-base -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCPM_SOURCE_CACHE="$HOME/.cache/CPM" \
+            -DFAKELUA_BUILD_TESTS=OFF \
+            -DFAKELUA_BUILD_BENCHMARKS=OFF \
+            -DFAKELUA_WITH_NET=OFF \
+            -DFAKELUA_WITH_HTTP=OFF \
+            -DFAKELUA_WITH_URL=OFF \
+            -DFAKELUA_WITH_TIMER=OFF \
+            -DFAKELUA_WITH_RUNTIME=OFF \
+            -DFAKELUA_WITH_EVENT=OFF \
+            -DFAKELUA_WITH_MYSQL=OFF \
+            -DFAKELUA_WITH_REDIS=OFF \
+            -DFAKELUA_WITH_CRYPTO=OFF \
+            -DFAKELUA_WITH_COMPRESS=OFF \
+            -DFAKELUA_WITH_JSON=OFF \
+            -DFAKELUA_WITH_SERIALIZE=OFF \
+            -DFAKELUA_WITH_PROTOBUF=OFF \
+            -DFAKELUA_WITH_CONTAINER=OFF \
+            -DFAKELUA_WITH_YAML=OFF \
+            -DFAKELUA_WITH_XML=OFF \
+            -DFAKELUA_WITH_TOML=OFF \
+            -DFAKELUA_WITH_INI=OFF \
+            -DFAKELUA_WITH_CSV=OFF \
+            -DFAKELUA_WITH_SQLITE=OFF \
+            -DFAKELUA_WITH_PROCESS=OFF \
+            -DFAKELUA_WITH_LOG=OFF \
+            -DFAKELUA_WITH_RANDOM=OFF
+          cmake --build build-bench-base --target flua -j$(nproc)
+
+      - name: Run Benchmark Guardrails vs Native Lua (push / dispatch)
+        if: github.event_name != 'pull_request'
         run: |
           python3 tools/benchmark_guardrail.py \
             --flua build-bench/bin/flua \
+            --lua /usr/local/bin/lua \
+            --suite benchmark/guardrail_suite.lua \
+            --config benchmark/guardrail_thresholds.json \
+            --warmup 1 \
+            --iters 5 \
+            --retries 1 \
+            --json-out reports/benchmark/results.json \
+            --summary-out reports/benchmark/summary.md
+
+      - name: Run Benchmark Guardrails vs Native Lua + same-runner A/B vs PR base
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 tools/benchmark_guardrail.py \
+            --flua build-bench/bin/flua \
+            --baseline-flua build-bench-base/bin/flua \
+            --baseline-label base \
             --lua /usr/local/bin/lua \
             --suite benchmark/guardrail_suite.lua \
             --config benchmark/guardrail_thresholds.json \
