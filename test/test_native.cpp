@@ -1389,8 +1389,8 @@ TEST(test_native, table_sort_and_xpcall_current_jit_and_cross_backend_closures) 
         EXPECT_EQ(ok, 1);
     }
 
-    // Cross-backend safety: a TCC closure passed into GCC table.sort / xpcall must still
-    // run inside a JIT error boundary so throwing inside the TCC closure is caught cleanly.
+    // Cross-backend isolation: a TCC closure passed into GCC table.sort / xpcall must be
+    // rejected cleanly with a Lua error instead of executing across backends.
     FakeluaStateGuard guard;
     State *s = guard.GetState();
     CompileConfig tcc_only{};

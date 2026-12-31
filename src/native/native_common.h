@@ -85,6 +85,31 @@ inline int64_t CheckIntegerArg(const CVar &a, int argno, const char *fname) {
     ThrowBadArgument(argno, fname, "number expected");
 }
 
+// luaL_checknumber：Int/Float 直接通过（保留 NaN/Inf）；数字串按全串匹配转换；
+// 非数字字符串、Bool/Table/Nil/Closure 等一律报 "number expected"。
+inline double CheckFloatArg(const CVar &a, int argno, const char *fname) {
+    if (a.type_ == static_cast<int>(VarType::Float)) {
+        return a.data_.f;
+    }
+    if (a.type_ == static_cast<int>(VarType::Int)) {
+        return static_cast<double>(a.data_.i);
+    }
+    if (a.type_ == static_cast<int>(VarType::String) || a.type_ == static_cast<int>(VarType::StringId)) {
+        std::string sv = inter::CVarToString(a, "");
+        if (!sv.empty()) {
+            try {
+                size_t pos = 0;
+                double dval = std::stod(sv, &pos);
+                if (pos == sv.size()) {
+                    return dval;
+                }
+            } catch (...) {
+            }
+        }
+    }
+    ThrowBadArgument(argno, fname, "number expected");
+}
+
 // Lua 5.4 u_posrelat: non-negative positions stay put; negative ones count from
 // the end (len + pos + 1). An offset past the start returns 0. The magnitude
 // check is what keeps pos == INT64_MIN from overflowing the signed addition.
@@ -135,7 +160,7 @@ inline CVar MakeIteratorClosure(State *state, void *func_ptr, void *iter_state) 
     // upvalue 1: iterator state (type-erased pointer)
     auto *uv1 = static_cast<CVar *>(alloc.Alloc(sizeof(CVar)));
     uv1->type_ = static_cast<int>(VarType::Int);
-    uv1->flag_ = 0;
+    uv1->flag_ = kNativeIteratorStateFlagBit;
     uv1->data_.i = reinterpret_cast<int64_t>(iter_state);
 
     // Allocate the closure: header + 2 upvalue slots

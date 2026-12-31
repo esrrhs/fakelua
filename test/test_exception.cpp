@@ -2229,8 +2229,8 @@ TEST(exception, deep_recursion_overflow_preserves_shallow_frames_and_marks_omitt
     }
 }
 
-// GCC 函数回调解释器闭包并在内层抛错时，解释器帧在前、外层 GCC 帧也保留在调用栈里。
-TEST(exception, cross_engine_closure_throw_merges_gcc_and_interp_frames) {
+// 禁止跨后端调用闭包：GCC 函数调用解释器闭包时直接报错，调用栈保留外层 GCC 帧且不进入解释器闭包。
+TEST(exception, cross_backend_closure_call_rejected_preserves_caller_frame) {
     StateConfig sc;
     sc.log_level = LogLevel::Off;
     FakeluaStateGuard sg(sc);
@@ -2242,15 +2242,13 @@ TEST(exception, cross_engine_closure_throw_merges_gcc_and_interp_frames) {
     cl = CallByNameArgs(s, JIT_INTERP, "make_interp_closure", 0, nullptr);
     try {
         (void) CallByNameArgs(s, JIT_GCC, "gcc_invoker", 1, &cl);
-        FAIL() << "expected cross_boom";
+        FAIL() << "expected cross-backend closure call to throw";
     } catch (const FakeluaException &e) {
+        EXPECT_NE(std::string(e.what()).find("cross-backend closure call is not allowed"), std::string::npos) << e.what();
         const std::string stack = e.LuaStack();
-        const auto leaf = stack.find("in function 'interp_leaf'");
-        const auto invoker = stack.find("in function 'gcc_invoker'");
-        EXPECT_NE(leaf, std::string::npos) << e.what();
-        EXPECT_NE(invoker, std::string::npos) << e.what();
-        EXPECT_LT(leaf, invoker) << e.what();
-        EXPECT_TRUE(e.Loc().ends_with(":2")) << e.Loc() << "\n" << e.what();
+        EXPECT_EQ(stack.find("in function 'interp_leaf'"), std::string::npos) << e.what();
+        EXPECT_NE(stack.find("in function 'gcc_invoker'"), std::string::npos) << e.what();
+        EXPECT_FALSE(e.Loc().empty()) << e.what();
     }
 }
 

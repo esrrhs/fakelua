@@ -205,8 +205,17 @@ TEST(closure, callbacks_preserve_arguments_across_backends) {
             for (bool vararg: {false, true}) {
                 SCOPED_TRACE(vararg);
                 CVar callback = CallByNameArgs(state.GetState(), producer, vararg ? "make_vararg_callback" : "make_fixed_callback", 0, nullptr);
-                CVar result = CallByNameArgs(state.GetState(), consumer, vararg ? "invoke_vararg_callback" : "invoke_fixed_callback", 1, &callback);
-                EXPECT_EQ(inter::CVarToInteger(result, -1), 5);
+                if (producer == consumer) {
+                    CVar result = CallByNameArgs(state.GetState(), consumer, vararg ? "invoke_vararg_callback" : "invoke_fixed_callback", 1, &callback);
+                    EXPECT_EQ(inter::CVarToInteger(result, -1), 5);
+                } else {
+                    try {
+                        CallByNameArgs(state.GetState(), consumer, vararg ? "invoke_vararg_callback" : "invoke_fixed_callback", 1, &callback);
+                        FAIL() << "expected cross-backend closure call to throw";
+                    } catch (const std::exception &e) {
+                        EXPECT_NE(std::string(e.what()).find("cross-backend closure call is not allowed"), std::string::npos) << e.what();
+                    }
+                }
             }
         }
     }
