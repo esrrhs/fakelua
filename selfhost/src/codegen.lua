@@ -1929,6 +1929,9 @@ end
     for i = 1, #sid_list do
         puts("static int64_t __fakelua_cache_sid_" .. tostring(i - 1) .. ";")
     end
+    -- Same section marker C++ CGen emits, so consumers can locate the generated body.
+    puts("// ===== Global Variables =====")
+    puts("")
     puts("static const CVar kNil = (CVar){.type_ = VAR_NIL};")
     puts("static const CVar kTrue = (CVar){.type_ = VAR_BOOL, .data_.b = true};")
     puts("static const CVar kFalse = (CVar){.type_ = VAR_BOOL, .data_.b = false};")

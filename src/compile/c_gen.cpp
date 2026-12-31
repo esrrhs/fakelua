@@ -288,6 +288,7 @@ bool CGen::ClassifyLiteralKey(const SyntaxTreeInterfacePtr &exp, LiteralKeyInfo 
 // TCC 把复合字面量初始化编译成 memset 调用。动态运算结果若写成 (CVar){...} 赋值，
 // 内层循环每次都会调用 memset。改成逐字段写入，语义保持：未写出的字段清零，flag 未指定时为 0。
 std::string RewriteCVarCompoundAssign(const std::string &src) {
+    size_t rewrite_counter_ = 0;
     std::string out;
     out.reserve(src.size() + 1024);
     const std::string needle = " = (CVar){";
@@ -396,7 +397,29 @@ std::string RewriteCVarCompoundAssign(const std::string &src) {
         if (out.size() >= lhs.size() && out.compare(out.size() - lhs.size(), lhs.size(), lhs) == 0) {
             out.resize(out.size() - lhs.size());
         }
+        // 复合字面量赋值先完整求值右侧，再写入左侧；右侧可能读取左侧自身
+        // （如 flua_for_ctrl = (CVar){.type_ = VAR_FLOAT, .data_.f = FlCVarToDouble(flua_for_ctrl)}），
+        // 因此先把右侧数据值存入临时量，再改写左侧的 type_/flag_。
+        // 复合字面量会把未写出的字段清零，这里先清零 data_ 以保持一致。
+        const std::string tmp = std::format("__fl_cvar_rw_{}", rewrite_counter_++);
         out += "{ ";
+        if (!data_field.empty()) {
+            const char *tmp_type = "int64_t";
+            if (data_field == ".data_.f") tmp_type = "double";
+            else if (data_field == ".data_.b") tmp_type = "bool";
+            else if (data_field == ".data_.s") tmp_type = "VarString *";
+            else if (data_field == ".data_.t") tmp_type = "VarTable *";
+            else if (data_field == ".data_.cl") tmp_type = "VarClosure *";
+            else if (data_field == ".data_.m") tmp_type = "VarMulti *";
+            out += tmp_type;
+            out += " ";
+            out += tmp;
+            out += " = (";
+            out += data_val;
+            out += "); ";
+        }
+        out += lhs;
+        out += ".data_.i = 0; ";
         out += lhs;
         out += ".type_ = ";
         out += ty;
@@ -407,7 +430,7 @@ std::string RewriteCVarCompoundAssign(const std::string &src) {
             out += lhs;
             out += data_field;
             out += " = ";
-            out += data_val;
+            out += tmp;
             out += "; ";
         }
         out += "}";

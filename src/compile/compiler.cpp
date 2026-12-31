@@ -108,6 +108,27 @@ ParseResult Compiler::CompileViaSelfhost(const std::string &compiler_path, const
             gr.c_body = gr.c_code.substr(pos + kGenMarker.size());
         }
     }
+    // selfhost worker 协议不传递 emit_line_directives，产物总是带 #line。
+    // 关闭该选项时在这里去掉所有 #line 行，与 C++ CGen 的行为保持一致。
+    if (!cfg.emit_line_directives) {
+        auto strip_line_directives = [](std::string &code) {
+            std::string out;
+            out.reserve(code.size());
+            size_t pos = 0;
+            while (pos < code.size()) {
+                size_t end = code.find('\n', pos);
+                if (end == std::string::npos) end = code.size();
+                else ++end;
+                size_t first = code.find_first_not_of(" \t", pos);
+                const bool is_line = first != std::string::npos && first < end && code.compare(first, 6, "#line ") == 0;
+                if (!is_line) out.append(code, pos, end - pos);
+                pos = end;
+            }
+            code.swap(out);
+        };
+        strip_line_directives(gr.c_code);
+        strip_line_directives(gr.c_body);
+    }
     gr.use_aot_manifest = true;
 
     if (need_c_jit && !cfg.disable_jit[JIT_TCC]) {

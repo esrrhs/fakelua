@@ -2016,6 +2016,20 @@ TEST(jitter, test_for_loop_dynamic_shadow_local) {
     });
 }
 
+// Dynamic numeric for-loop with an integer start and a float step: the CVar
+// loop path rewrites each control CVar to float from its own previous value.
+// a=1, b=3, c=0.5 => 1+1.5+2+2.5+3 = 10; a=3, b=1, c=-0.5 => 3+2.5+2+1.5+1 = 10
+TEST(jitter, test_for_loop_dynamic_int_start_float_step) {
+    JitterRunHelper([](State *s, JITType type, bool debug_mode) {
+        CompileFile(s, "./jit/test_for_loop_dynamic_int_start_float_step.lua", {.debug_mode = debug_mode});
+        double ret = 0.0;
+        Call(s, type, "test_int_start_float_step", ret);
+        ASSERT_DOUBLE_EQ(ret, 10.0);
+        Call(s, type, "test_int_start_negative_float_step", ret);
+        ASSERT_DOUBLE_EQ(ret, 10.0);
+    });
+}
+
 // For-in loop: loop variable k shadowed by local k inside the body.
 // t={10,20,30}; k=1,2,3; inner_k=2,4,6  => sum=12
 TEST(jitter, test_for_in_shadow_local) {
