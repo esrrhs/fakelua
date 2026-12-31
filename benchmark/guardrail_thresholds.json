@@ -1,11 +1,11 @@
 {
-  "description": "CI performance red-line ratios: speedup = lua_median_ms / flua_median_ms (higher is better). Each threshold leaves ~30-40% headroom below Release baseline to tolerate shared GitHub Actions runner and compiler-version variance while catching real regressions.",
+  "description": "CI performance red-line ratios: speedup = lua_median_ms / flua_median_ms (higher is better). vs-Native-Lua floors are calibrated for cross-cloud GitHub-hosted runner variance (e.g. AWS us-east-1 vs Azure westus microarchitectures changed INTERP ratios by up to ~2.8x with zero code change); pull requests additionally enforce the same-runner base-vs-head A/B guardrails below, which catch real regressions directly.",
   "metric": "speedup_vs_lua",
   "backends": {
     "interp": {
       "jit_type": 2,
       "label": "INTERP",
-      "min_geomean": 0.42
+      "min_geomean": 0.36
     },
     "tcc": {
       "jit_type": 0,
@@ -27,7 +27,7 @@
     "fib": {
       "description": "Recursive Fibonacci fib(28) x8",
       "min_speedup": {
-        "interp": 0.22,
+        "interp": 0.16,
         "tcc": 0.85,
         "gcc": 15,
         "llvm": 30
@@ -36,8 +36,8 @@
     "int_loop": {
       "description": "Non-foldable integer LCG + modulo loop (4e6)",
       "min_speedup": {
-        "interp": 0.38,
-        "tcc": 1.1,
+        "interp": 0.22,
+        "tcc": 0.85,
         "gcc": 3.8,
         "llvm": 2.6
       }
@@ -45,7 +45,7 @@
     "float_poly": {
       "description": "IEEE-754 floating-point Horner polynomial (2e6)",
       "min_speedup": {
-        "interp": 0.48,
+        "interp": 0.35,
         "tcc": 1.05,
         "gcc": 12,
         "llvm": 12
@@ -63,7 +63,7 @@
     "bubble_sort": {
       "description": "Bubble sort n=300 x40 (array indexing & swaps)",
       "min_speedup": {
-        "interp": 0.28,
+        "interp": 0.18,
         "tcc": 0.48,
         "gcc": 3.8,
         "llvm": 3
@@ -72,7 +72,7 @@
     "matmul": {
       "description": "Dense integer matrix multiply 70x70 x8",
       "min_speedup": {
-        "interp": 0.48,
+        "interp": 0.32,
         "tcc": 0.6,
         "gcc": 7.5,
         "llvm": 5
@@ -105,5 +105,11 @@
         "llvm": 0.8
       }
     }
+  },
+  "ab_guardrails": {
+    "description": "Same-runner PR A/B regression guardrails: ab_ratio = base_median_ms / head_median_ms (1.00x = identical, < 1.00x = head slower than base). min_case_ratio 0.75 = no single (case, backend) slower than ~1.33x of base; min_geomean_ratio 0.88 = no backend overall slower than ~1.14x of base.",
+    "metric": "ab_ratio_base_over_head",
+    "min_case_ratio": 0.75,
+    "min_geomean_ratio": 0.88
   }
 }
