@@ -203,6 +203,11 @@ void fl_register_lib_compress(FakeluaState *s);
 void fl_register_lib_crypto(FakeluaState *s);
 void fl_register_lib_serialize(FakeluaState *s);
 void fl_register_lib_protobuf(FakeluaState *s);
+void fl_register_lib_sqlite(FakeluaState *s);
+void fl_register_lib_net(FakeluaState *s);
+void fl_register_lib_http(FakeluaState *s);
+void fl_register_lib_redis(FakeluaState *s);
+void fl_register_lib_mysql(FakeluaState *s);
 
 void fl_register_all_libs(FakeluaState *s) {
     fl_register_lib_json(s);
@@ -223,4 +228,9 @@ void fl_register_all_libs(FakeluaState *s) {
     fl_register_lib_crypto(s);
     fl_register_lib_serialize(s);
     fl_register_lib_protobuf(s);
+    fl_register_lib_sqlite(s);
+    fl_register_lib_net(s);
+    fl_register_lib_http(s);
+    fl_register_lib_redis(s);
+    fl_register_lib_mysql(s);
 }

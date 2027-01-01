@@ -1,10 +1,16 @@
-// runtime module: runtime.tick
+// runtime module: runtime.tick (timer -> net -> http)
 package main;
+
+void fl_timer_tick_all(FakeluaState *s);
+void fl_net_tick_all(FakeluaState *s);
+void fl_http_tick_all(FakeluaState *s);
 
 static CVar fl_runtime_tick(VarClosure *cl, CVar args) {
     (void) cl; (void) args;
     FakeluaState *s = g_active_state;
     fl_timer_tick_all(s);
+    fl_net_tick_all(s);
+    fl_http_tick_all(s);
     return flcc_nil();
 }
 
