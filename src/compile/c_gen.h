@@ -434,6 +434,7 @@ private:
     const SyntaxTreeInterface *cur_stmt_node_ = nullptr;// 当前正在编译的语句节点，用于在调用返回后重新锚定 Lua 源码位置
     std::string cur_package_name_;                      // Current package name declared in chunk
     bool aot_mode_ = false;
+    bool emit_line_directives_ = true;
     std::string aot_symbol_prefix_;
 
     // 文件级非数值 CVar 全局名：供 CompileVar 识别已声明绑定

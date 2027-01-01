@@ -653,13 +653,12 @@ int RunAot(State *s, const std::string &out_path, const std::vector<std::string>
     const std::string cxx = env_cxx && *env_cxx ? env_cxx : "g++";
 #endif
     const std::string opt = cfg_base.debug_mode ? "-O0" : "-O3";
-    const std::string jit_def = std::string("-DFAKELUA_JIT_TYPE=") + std::to_string(static_cast<int>(JIT_GCC));
     const auto fail_keep = [&]() {
         std::fprintf(stderr, "flua --aot: work dir kept at %s\n", work.string().c_str());
         return 1;
     };
     for (const auto &u : units) {
-        if (!AotRunCmd(cc + " " + opt + " " + jit_def + " -c " + AotQuote(u.c_path.string()) + " -o " + AotQuote(u.o_path.string()))) {
+        if (!AotRunCmd(cc + " " + opt + " " + + " -c " + AotQuote(u.c_path.string()) + " -o " + AotQuote(u.o_path.string()))) {
             return fail_keep();
         }
     }

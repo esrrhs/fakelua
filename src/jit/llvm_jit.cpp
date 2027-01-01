@@ -1,4 +1,5 @@
 #include "jit/llvm_jit.h"
+#include "compile/c_runtime_header.h"
 #include "jit/code_binding.h"
 #include "jit/llvm_handle.h"
 #include "state/state.h"
@@ -45,7 +46,6 @@ llvm::orc::ThreadSafeModule CompileCTextToModule(const std::string &c_code, cons
 
     const std::string triple = llvm::sys::getProcessTriple();
     const std::string host_cpu = llvm::sys::getHostCPUName().str();
-    const std::string jit_type_def = "-DFAKELUA_JIT_TYPE=" + std::to_string(static_cast<int>(JIT_LLVM));
     const char *opt_flag = cfg.debug_mode ? "-O0" : "-O3";
 
     std::vector<const char *> args = {
@@ -56,8 +56,6 @@ llvm::orc::ThreadSafeModule CompileCTextToModule(const std::string &c_code, cons
             "-std=gnu11",
             "-nostdsysteminc",
             "-nobuiltininc",
-            "-DFAKELUA_FREESTANDING=1",
-            jit_type_def.c_str(),
             opt_flag,
             "-w",
             "-funwind-tables=2",
@@ -110,7 +108,12 @@ void LlvmJitter::Compile(const ParseResult &pr, const GenResult &gr, const Compi
     const auto handle = std::make_shared<LlvmHandle>(s_, cfg);
 
     LOG_DEBUG(s_, "engine", "LLVM: compiling {} bytes of C code in-process", gr.c_code.size());
-    auto tsm = CompileCTextToModule(gr.c_code, pr.file_name, cfg);
+    CRuntimeAssemblyOptions rt_opts;
+    rt_opts.jit_type = JIT_LLVM;
+    rt_opts.freestanding = true;
+    rt_opts.emit_line_directives = cfg.emit_line_directives;
+    const std::string assembled = gr.c_body.empty() ? gr.c_code : AssembleCTranslationUnit(gr.c_body, rt_opts);
+    auto tsm = CompileCTextToModule(assembled, pr.file_name, cfg);
 
     if (auto err = handle->GetJIT()->addIRModule(std::move(tsm))) {
         std::string msg = llvm::toString(std::move(err));

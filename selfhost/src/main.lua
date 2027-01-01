@@ -79,6 +79,7 @@ local function compile_one_unit(in_path, out_c, hdr, base_opts, sym_prefix)
         symbols = base_opts.symbols,
         out_path = out_c,
         symbol_prefix = sym_prefix,
+        jit_type = base_opts.jit_type,
     }
     local ok, result = pcall(compile_parts, source, hdr, in_path, opts)
     if not ok then
@@ -119,11 +120,13 @@ local function load_base_opts(cli, hdr_for_version)
             return nil
         end
     end
-    return {
-        mode = cli.mode,
-        version = ver,
-        symbols = syms,
-    }
+    local jt = 1
+    if cli.toolchain == "tcc" then
+        jt = 0
+    elseif cli.jit_type_explicit then
+        jt = cli.jit_type
+    end
+    return { mode = cli.mode, version = ver, symbols = syms, jit_type = jt }
 end
 
 local function run_bc_export(cli)
@@ -214,6 +217,7 @@ local function run_scripts(cli)
                 version = base_opts.version,
                 symbols = base_opts.symbols,
                 symbol_prefix = "",
+                jit_type = cli.jit_type,
             }
             local ok, c_code = pcall(compile_source, source, hdr, fpath, opts)
             if not ok then

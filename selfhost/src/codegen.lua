@@ -79,7 +79,7 @@ for i = 1, #all_funcs do
         for j = 1, #f.info.params do dyn_args[#dyn_args + 1] = f.info.params[j].cname end
         if f.vararg then dyn_args[#dyn_args + 1] = "__fakelua_vararg_0" end
         for bitmask = 0, nspecs - 1 do
-            local plist, call_args, widened_decls = {}, { "NULL" }, {}
+            local plist, call_args, widened_decls = {}, { "0" }, {}
             local spec_mask, float_mask = 0, 0
             local btypes = mi.binding_types and mi.binding_types[bitmask] or nil
             for j = 1, #mi.param_names do
@@ -120,11 +120,7 @@ end
             for j = 1, #sbody.temps do puts(sbody.temps[j]) end
             puts_all(sbody.lines)
             local def_ret = (rtc == "int64_t") and "0" or ((rtc == "double") and "0.0" or "kNil")
-            puts("#if FL_SPEC_TRACK_FRAME")
-            puts("{ " .. rtc .. " __fl_frame_ret = " .. def_ret .. "; FL_LUA_POP(&__fl_saved_frame); return __fl_frame_ret; }")
-            puts("#else")
-            puts("return " .. def_ret .. ";")
-            puts("#endif")
+            puts("{ " .. rtc .. " __fl_frame_ret = " .. def_ret .. "; FlLuaPop(&__fl_saved_frame); return __fl_frame_ret; }")
             puts_all(spec_exit_lines())
             puts("}")
         end
@@ -132,11 +128,7 @@ end
         puts_all(spec_entry_lines(display_of(f), f.line or 1))
         for j = 1, #body.temps do puts(body.temps[j]) end
         puts_all(body.lines)
-        puts("#if FL_SPEC_TRACK_FRAME")
-        puts("{ CVar __fl_frame_ret = kNil; FL_LUA_POP(&__fl_saved_frame); return __fl_frame_ret; }")
-        puts("#else")
-        puts("return kNil;")
-        puts("#endif")
+        puts("{ CVar __fl_frame_ret = kNil; FlLuaPop(&__fl_saved_frame); return __fl_frame_ret; }")
         puts_all(spec_exit_lines())
         puts("}")
         puts(fn_storage .. "CVar " .. f.cname .. "(" .. table.concat(params, ", ") .. ") {")
@@ -145,7 +137,7 @@ end
             local pname = f.info.params[mi.indices[k] + 1].cname
             checks[#checks + 1] = "(" .. pname .. ".type_ != VAR_INT && " .. pname .. ".type_ != VAR_FLOAT)"
         end
-        puts("    if (UNLIKELY(" .. table.concat(checks, " || ") .. ")) { return " .. f.cname .. "__dyn(" .. table.concat(dyn_args, ", ") .. "); }")
+        puts("    if (__builtin_expect(!!(" .. table.concat(checks, " || ") .. "), 0)) { return " .. f.cname .. "__dyn(" .. table.concat(dyn_args, ", ") .. "); }")
         puts("    int flua_spec_idx = 0;")
         for k = 1, #mi.indices do
             local pname = f.info.params[mi.indices[k] + 1].cname
@@ -182,11 +174,7 @@ end
         puts_all(spec_entry_lines(display_of(f), f.line or 1))
         for j = 1, #body.temps do puts(body.temps[j]) end
         puts_all(body.lines)
-        puts("#if FL_SPEC_TRACK_FRAME")
-        puts("{ CVar __fl_frame_ret = kNil; FL_LUA_POP(&__fl_saved_frame); return __fl_frame_ret; }")
-        puts("#else")
-        puts("return kNil;")
-        puts("#endif")
+        puts("{ CVar __fl_frame_ret = kNil; FlLuaPop(&__fl_saved_frame); return __fl_frame_ret; }")
         puts_all(spec_exit_lines())
         puts("}")
     end
@@ -195,7 +183,6 @@ end
 
 local function emit_fn_map(all_funcs, ir, puts, c_escape, display_of)
 -- fn map
-puts("#if !FL_SPEC_TRACK_FRAME")
 puts("static const FlLuaFnMap fl_lua_fn_map[] = {")
 local fn_map_n = 0
 for i = 1, #all_funcs do
@@ -220,7 +207,6 @@ puts("    { (const void *)__fakelua_init, \"(main chunk)\", 1, 0 },")
 fn_map_n = fn_map_n + 1
 puts("};")
 puts("static const int fl_lua_fn_map_n = " .. tostring(fn_map_n) .. ";")
-puts("#endif")
 
 end
 
@@ -362,7 +348,7 @@ end
         if chain == "math.pi" then
             return "(CVar){.type_ = VAR_FLOAT, .data_.f = 3.14159265358979323846}"
         elseif chain == "math.huge" then
-            return "(CVar){.type_ = VAR_FLOAT, .data_.f = HUGE_VAL}"
+            return "(CVar){.type_ = VAR_FLOAT, .data_.f = (1.0 / 0.0)}"
         elseif chain == "math.maxinteger" then
             return "(CVar){.type_ = VAR_INT, .data_.i = 9223372036854775807LL}"
         elseif chain == "math.mininteger" then
@@ -375,7 +361,7 @@ end
             return "(CVar){.type_ = VAR_STRINGID, .data_.i = __fakelua_cache_sid_" .. tostring(sid) .. "}"
         elseif chain == "io.stdin" or chain == "io.stdout" or chain == "io.stderr" then
             -- io 标准流文件对象（Lua 5.4 语义）：运行期调用内部取值函数 io.__std_*
-            return "FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"io.__std_" .. string.sub(chain, 4) .. "\", 0)"
+            return "FakeluaCallByName(_S, kFlJitType, \"io.__std_" .. string.sub(chain, 4) .. "\", 0)"
         end
         return nil
     end
@@ -456,10 +442,10 @@ end
         end
 
         local function loc_set(line_no)
-            emit("#line " .. tostring(line_no) .. " " .. c_escape(source_name))
-            emit("#if FL_LUA_RECORD_STMT_LINE")
-            emit("FL_LOC_SET(fl_lua_file, " .. tostring(line_no) .. ");")
-            emit("#endif")
+            if opts == nil or opts.emit_line_directives ~= false then
+                emit("#line " .. tostring(line_no) .. " " .. c_escape(source_name))
+            end
+            emit("FlLocSet(fl_lua_file, " .. tostring(line_no) .. ");")
         end
 
         local function new_typed_temp(prefix, ctype)
@@ -476,7 +462,7 @@ end
         local function new_cache()
             cache_counter = cache_counter + 1
             local name = "flua_cc_" .. tostring(cache_counter)
-            temps[#temps + 1] = "static FlCallCache " .. name .. " = {0, NULL, 0, 0, 0};"
+            temps[#temps + 1] = "static FlCallCache " .. name .. " = {0, 0, 0, 0, 0};"
             return name
         end
 
@@ -516,7 +502,7 @@ end
                 return ref.binding.cname
             elseif ref.kind == "filefunc" then
                 local f = ref.func
-                return "FlMakeClosure(_S, (void *)" .. f.cname .. ", 0, " .. tostring(func_params_count_of(f)) .. ", " .. (f.vararg and "1" or "0") .. ")"
+                return "FlMakeClosureFromArray(_S, (void *)" .. f.cname .. ", 0, " .. tostring(func_params_count_of(f)) .. ", " .. (f.vararg and "1" or "0") .. ", (CVar **)0)"
             elseif ref.kind == "version" then
                 local ver = nil
                 if opts ~= nil then
@@ -562,16 +548,20 @@ end
 
         local function make_closure_fragment(fnode)
             local info = fnode.info
-            local parts = { "FlMakeClosure(_S, (void *)" .. fnode.cname .. ", " .. tostring(#info.ctx.upvalues) .. ", " .. tostring(func_params_count_of(fnode)) .. ", " .. (fnode.vararg and "1" or "0") }
+            local prefix = "FlMakeClosureFromArray(_S, (void *)" .. fnode.cname .. ", " .. tostring(#info.ctx.upvalues) .. ", " .. tostring(func_params_count_of(fnode)) .. ", " .. (fnode.vararg and "1" or "0") .. ", "
+            if #info.ctx.upvalues == 0 then
+                return prefix .. "(CVar **)0)"
+            end
+            local ups = {}
             for i = 1, #info.ctx.upvalues do
                 local up = info.ctx.upvalues[i]
                 if up.from_kind == "local" then
-                    parts[#parts + 1] = up.binding.boxname
+                    ups[#ups + 1] = up.binding.boxname
                 else
-                    parts[#parts + 1] = "_CL->upvalues[" .. tostring(up.from_index) .. "]"
-end
+                    ups[#ups + 1] = "_CL->upvalues[" .. tostring(up.from_index) .. "]"
+                end
             end
-            return table.concat(parts, ", ") .. ")"
+            return prefix .. "(CVar *[" .. tostring(#ups) .. "]){" .. table.concat(ups, ", ") .. "})"
         end
 
         local function eval_args(argnodes)
@@ -602,7 +592,7 @@ end
                 local tv = gen_single(node.args[1])
                 local kv = gen_single(node.args[2])
                 local vv = gen_single(node.args[3])
-                emit("FlSetTable(" .. tv .. ", " .. kv .. ", " .. vv .. ");")
+                emit("FlSetTable(" .. tv .. ", " .. kv .. ", " .. vv .. ", &fl_spec_hint);")
                 emit(result .. " = kNil;")
                 return result
             end
@@ -627,7 +617,7 @@ end
                     string_method = true
                 else
                     local ft = new_temp("flua_call")
-                    emit(ft .. " = FlGetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(intern(node.method)) .. ");")
+                    emit(ft .. " = FlGetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(intern(node.method)) .. ", &fl_spec_hint);")
                     callee_frag = ft
 end
             elseif node.func.tag == "ident" and node.func.ref ~= nil and node.func.ref.kind == "filefunc" then
@@ -666,7 +656,7 @@ end
                     if #margs > 0 then
                         parts[#parts + 1] = table.concat(margs, ", ")
                     end
-                    emit(iresult .. " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, " .. c_escape(iname) .. ", " .. tostring(#margs) .. (parts[2] ~= nil and (", " .. parts[2]) or "") .. ");")
+                    emit(iresult .. " = FakeluaCallByName(_S, kFlJitType, " .. c_escape(iname) .. ", " .. tostring(#margs) .. (parts[2] ~= nil and (", " .. parts[2]) or "") .. ");")
 end
                 local function isnum(x)
                     return "(" .. x .. ".type_ == VAR_INT || " .. x .. ".type_ == VAR_FLOAT)"
@@ -676,10 +666,10 @@ end
 end
                 local function guarded_unary(cfunc, lua_name)
                     local a = mat(iargs[1])
-                    emit("if (LIKELY(" .. isnum(a) .. ")) {")
+                    emit("if (__builtin_expect(!!(" .. isnum(a) .. "), 1)) {")
                     emit("    " .. iresult .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = " .. cfunc .. "(" .. numof(a) .. ")};")
                     emit("} else {")
-                    emit("    " .. iresult .. " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, " .. c_escape(lua_name) .. ", 1, " .. a .. ");")
+                    emit("    " .. iresult .. " = FakeluaCallByName(_S, kFlJitType, " .. c_escape(lua_name) .. ", 1, " .. a .. ");")
                     emit("}")
                     return true
 end
@@ -697,27 +687,27 @@ end
                     return true
                 elseif iname == "math.floor" and #iargs == 1 then
                     local a = mat(iargs[1])
-                    emit(iresult .. " = ((" .. isnum(a) .. ") ? FlMathFloor(" .. a .. ") : FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.floor\", 1, " .. a .. "));")
+                    emit(iresult .. " = ((" .. isnum(a) .. ") ? FlMathFloor(" .. a .. ") : FakeluaCallByName(_S, kFlJitType, \"math.floor\", 1, " .. a .. "));")
                     return true
                 elseif iname == "math.ceil" and #iargs == 1 then
                     local a = mat(iargs[1])
-                    emit(iresult .. " = ((" .. isnum(a) .. ") ? FlMathCeil(" .. a .. ") : FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.ceil\", 1, " .. a .. "));")
+                    emit(iresult .. " = ((" .. isnum(a) .. ") ? FlMathCeil(" .. a .. ") : FakeluaCallByName(_S, kFlJitType, \"math.ceil\", 1, " .. a .. "));")
                     return true
                 elseif (iname == "math.max" or iname == "math.min") and #iargs == 2 then
                     local a1 = mat(iargs[1])
                     local a2 = mat(iargs[2])
                     local ct = new_temp("flua_cmp")
                     if iname == "math.max" then
-                        emit("OpGe((" .. a1 .. "), (" .. a2 .. "), " .. ct .. ");")
+                        emit(ct .. " = FlOpGe((" .. a1 .. "), (" .. a2 .. "), &fl_spec_hint);")
                     else
-                        emit("OpLe((" .. a1 .. "), (" .. a2 .. "), " .. ct .. ");")
+                        emit(ct .. " = FlOpLe((" .. a1 .. "), (" .. a2 .. "), &fl_spec_hint);")
                     end
                     emit(iresult .. " = (" .. ct .. ".data_.b ? (" .. a1 .. ") : (" .. a2 .. "));")
                     return true
                 elseif iname == "math.pow" and #iargs == 2 then
                     local a1 = mat(iargs[1])
                     local a2 = mat(iargs[2])
-                    emit("if (LIKELY(" .. isnum(a1) .. " && " .. isnum(a2) .. ")) {")
+                    emit("if (__builtin_expect(!!(" .. isnum(a1) .. " && " .. isnum(a2) .. "), 1)) {")
                     emit("    " .. iresult .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = pow(" .. numof(a1) .. ", " .. numof(a2) .. ")};")
                     emit("} else {")
                     callbyname({ a1, a2 })
@@ -726,8 +716,8 @@ end
                 elseif iname == "math.fmod" and #iargs == 2 then
                     local a1 = mat(iargs[1])
                     local a2 = mat(iargs[2])
-                    emit("if (LIKELY(" .. isnum(a1) .. " && " .. isnum(a2) .. ")) {")
-                    emit("    " .. iresult .. " = FlMathFmod(" .. a1 .. ", " .. a2 .. ");")
+                    emit("if (__builtin_expect(!!(" .. isnum(a1) .. " && " .. isnum(a2) .. "), 1)) {")
+                    emit("    " .. iresult .. " = FlMathFmod(" .. a1 .. ", " .. a2 .. ", &fl_spec_hint);")
                     emit("} else {")
                     callbyname({ a1, a2 })
                     emit("}")
@@ -738,8 +728,8 @@ end
                     temp_counter = temp_counter + 1
                     local et = "flua_ldx_" .. tostring(temp_counter)
                     temps[#temps + 1] = "int64_t " .. et .. ";"
-                    emit("if (LIKELY(" .. isnum(a1) .. " && " .. isnum(a2) .. ")) {")
-                    emit("    if (" .. a2 .. ".type_ == VAR_INT) { " .. et .. " = (" .. a2 .. ").data_.i; } else { FlToIntChecked((" .. a2 .. ").data_.f, " .. et .. "); }")
+                    emit("if (__builtin_expect(!!(" .. isnum(a1) .. " && " .. isnum(a2) .. "), 1)) {")
+                    emit("    if (" .. a2 .. ".type_ == VAR_INT) { " .. et .. " = (" .. a2 .. ").data_.i; } else { " .. et .. " = FlToIntChecked((" .. a2 .. ").data_.f, &fl_spec_hint); }")
                     emit("    " .. iresult .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = FlMathLdexp(" .. numof(a1) .. ", " .. et .. ")};")
                     emit("} else {")
                     callbyname({ a1, a2 })
@@ -748,7 +738,7 @@ end
                 elseif iname == "math.ult" and #iargs == 2 then
                     local a1 = mat(iargs[1])
                     local a2 = mat(iargs[2])
-                    emit("if (LIKELY(" .. a1 .. ".type_ == VAR_INT && " .. a2 .. ".type_ == VAR_INT)) {")
+                    emit("if (__builtin_expect(!!(" .. a1 .. ".type_ == VAR_INT && " .. a2 .. ".type_ == VAR_INT), 1)) {")
                     emit("    " .. iresult .. " = (CVar){.type_ = VAR_BOOL, .data_.b = ((uint64_t)(" .. a1 .. ").data_.i < (uint64_t)(" .. a2 .. ").data_.i)};")
                     emit("} else {")
                     callbyname({ a1, a2 })
@@ -779,7 +769,7 @@ end
                     return true
                 elseif iname == "math.deg" and #iargs == 1 then
                     local a = mat(iargs[1])
-                    emit("if (LIKELY(" .. isnum(a) .. ")) {")
+                    emit("if (__builtin_expect(!!(" .. isnum(a) .. "), 1)) {")
                     emit("    " .. iresult .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = " .. numof(a) .. " * (180.0 / 3.14159265358979323846)};")
                     emit("} else {")
                     callbyname({ a })
@@ -787,7 +777,7 @@ end
                     return true
                 elseif iname == "math.rad" and #iargs == 1 then
                     local a = mat(iargs[1])
-                    emit("if (LIKELY(" .. isnum(a) .. ")) {")
+                    emit("if (__builtin_expect(!!(" .. isnum(a) .. "), 1)) {")
                     emit("    " .. iresult .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = " .. numof(a) .. " * (3.14159265358979323846 / 180.0)};")
                     emit("} else {")
                     callbyname({ a })
@@ -805,8 +795,8 @@ end
                     return false
                 elseif iname == "string.char" and #iargs == 1 then
                     local a = mat(iargs[1])
-                    emit("if (LIKELY(" .. a .. ".type_ == VAR_INT)) {")
-                    emit("    " .. iresult .. " = FlStringChar1((" .. a .. ").data_.i);")
+                    emit("if (__builtin_expect(!!(" .. a .. ".type_ == VAR_INT), 1)) {")
+                    emit("    " .. iresult .. " = FlStringChar1((" .. a .. ").data_.i, &fl_spec_hint);")
                     emit("} else {")
                     callbyname({ a })
                     emit("}")
@@ -817,7 +807,7 @@ end
                     if iname == "string.upper" then
                         helper = "FlStringUpper"
                     end
-                    emit("if (LIKELY(" .. a .. ".type_ == VAR_STRING || " .. a .. ".type_ == VAR_STRINGID)) {")
+                    emit("if (__builtin_expect(!!(" .. a .. ".type_ == VAR_STRING || " .. a .. ".type_ == VAR_STRINGID), 1)) {")
                     emit("    " .. iresult .. " = " .. helper .. "(" .. a .. ");")
                     emit("} else {")
                     callbyname({ a })
@@ -826,14 +816,14 @@ end
                 elseif iname == "string.byte" and (#iargs == 1 or #iargs == 2) then
                     local s = mat(iargs[1])
                     if #iargs == 1 then
-                        emit("if (LIKELY(" .. s .. ".type_ == VAR_STRING || " .. s .. ".type_ == VAR_STRINGID)) {")
+                        emit("if (__builtin_expect(!!(" .. s .. ".type_ == VAR_STRING || " .. s .. ".type_ == VAR_STRINGID), 1)) {")
                         emit("    " .. iresult .. " = FlStringByte1(" .. s .. ", 1);")
                         emit("} else {")
                         callbyname({ s })
                         emit("}")
                     else
                         local ix = mat(iargs[2])
-                        emit("if (LIKELY((" .. s .. ".type_ == VAR_STRING || " .. s .. ".type_ == VAR_STRINGID) && " .. ix .. ".type_ == VAR_INT)) {")
+                        emit("if (__builtin_expect(!!((" .. s .. ".type_ == VAR_STRING || " .. s .. ".type_ == VAR_STRINGID) && " .. ix .. ".type_ == VAR_INT), 1)) {")
                         emit("    " .. iresult .. " = FlStringByte1(" .. s .. ", (" .. ix .. ").data_.i);")
                         emit("} else {")
                         callbyname({ s, ix })
@@ -843,7 +833,7 @@ end
                 elseif iname == "string.rep" and #iargs == 2 then
                     local s = mat(iargs[1])
                     local n = mat(iargs[2])
-                    emit("if (LIKELY((" .. s .. ".type_ == VAR_STRING || " .. s .. ".type_ == VAR_STRINGID) && " .. n .. ".type_ == VAR_INT)) {")
+                    emit("if (__builtin_expect(!!((" .. s .. ".type_ == VAR_STRING || " .. s .. ".type_ == VAR_STRINGID) && " .. n .. ".type_ == VAR_INT), 1)) {")
                     emit("    " .. iresult .. " = FlStringRep(" .. s .. ", (" .. n .. ").data_.i);")
                     emit("} else {")
                     callbyname({ s, n })
@@ -851,7 +841,7 @@ end
                     return true
                 elseif iname == "string.reverse" and #iargs == 1 then
                     local a = mat(iargs[1])
-                    emit("if (LIKELY(" .. a .. ".type_ == VAR_STRING || " .. a .. ".type_ == VAR_STRINGID)) {")
+                    emit("if (__builtin_expect(!!(" .. a .. ".type_ == VAR_STRING || " .. a .. ".type_ == VAR_STRINGID), 1)) {")
                     emit("    " .. iresult .. " = FlStringReverse(" .. a .. ");")
                     emit("} else {")
                     callbyname({ a })
@@ -859,10 +849,10 @@ end
                     return true
                 elseif iname == "string.format" and #iargs == 2 and node.args[1] ~= nil and node.args[1].tag == "string" and parser.decode_string_raw(node.args[1].raw) == "%d" then
                     local a = mat(iargs[2])
-                    emit("if (LIKELY(" .. a .. ".type_ == VAR_INT)) {")
+                    emit("if (__builtin_expect(!!(" .. a .. ".type_ == VAR_INT), 1)) {")
                     emit("    " .. iresult .. " = FlFormatInt((" .. a .. ").data_.i);")
                     emit("} else {")
-                    emit("    " .. iresult .. " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"string.format\", 2, (CVar){.type_ = VAR_STRINGID, .data_.i = __fakelua_cache_sid_" .. tostring(intern("%d")) .. "}, " .. a .. ");")
+                    emit("    " .. iresult .. " = FakeluaCallByName(_S, kFlJitType, \"string.format\", 2, (CVar){.type_ = VAR_STRINGID, .data_.i = __fakelua_cache_sid_" .. tostring(intern("%d")) .. "}, " .. a .. ");")
                     emit("}")
                     return true
 end
@@ -887,16 +877,16 @@ end
                     elseif extras == 1 then
                         call_args[#call_args + 1] = frags[fixed + 1]
                     else
-                        local mp = { "FlMakeMulti(_S, " .. tostring(extras) }
+                        local mp = {}
                         for i = fixed + 1, #frags do
                             mp[#mp + 1] = frags[i]
                         end
-                        call_args[#call_args + 1] = table.concat(mp, ", ") .. ")"
+                        call_args[#call_args + 1] = "FlMakeMultiFromArray(_S, " .. tostring(extras) .. ", (const CVar[" .. tostring(extras) .. "]){" .. table.concat(mp, ", ") .. "})"
                     end
 end
-                local argstr = "NULL"
+                local argstr = "0"
                 if #call_args > 0 then
-                    argstr = "NULL, " .. table.concat(call_args, ", ")
+                    argstr = "0, " .. table.concat(call_args, ", ")
 end
                 emit(result .. " = " .. f.cname .. "(" .. argstr .. ");")
             elseif named == "table.remove" and node.method == nil and #node.args >= 1 and #node.args <= 2 and not is_expandable(node.args[#node.args]) then
@@ -914,28 +904,28 @@ end
                 temps[#temps + 1] = "CVar " .. it .. ";"
                 emit(tt .. " = " .. frags[1] .. ";")
                 emit(pc .. " = " .. (has_pos and frags[2] or "kNil") .. ";")
-                emit("if (LIKELY(" .. pc .. ".type_ == VAR_NIL || " .. pc .. ".type_ == VAR_INT)) {")
-                emit("    FlLenInt(" .. tt .. ", " .. ln .. ");")
-                emit("    FL_CHECK_CONST_TABLE(" .. tt .. ");")
+                emit("if (__builtin_expect(!!(" .. pc .. ".type_ == VAR_NIL || " .. pc .. ".type_ == VAR_INT), 1)) {")
+                emit("    " .. ln .. " = FlLenInt(" .. tt .. ", &fl_spec_hint);")
+                emit("    FlCheckConstTable(" .. tt .. ", &fl_spec_hint);")
                 emit("    " .. ps .. " = (" .. pc .. ".type_ == VAR_INT) ? " .. pc .. ".data_.i : " .. ln .. ";")
                 emit("    if (" .. pc .. ".type_ == VAR_INT && (" .. ps .. " < 1 || " .. ps .. " > " .. ln .. " + 1)) {")
-                emit("        FL_RAISE(_S, \"bad argument #2 to 'remove' (position out of bounds)\");")
+                emit("        FlRaise(_S, \"bad argument #2 to 'remove' (position out of bounds)\", &fl_spec_hint);")
                 emit("    }")
                 emit("    if (" .. ps .. " >= 1 && " .. ps .. " <= " .. ln .. ") {")
-                emit("        " .. result .. " = FlGetTableInt(" .. tt .. ", " .. ps .. ");")
+                emit("        " .. result .. " = FlGetTableInt(" .. tt .. ", " .. ps .. ", &fl_spec_hint);")
                 emit("        for (" .. ix .. " = " .. ps .. "; " .. ix .. " < " .. ln .. "; " .. ix .. "++) {")
-                emit("            " .. it .. " = FlGetTableInt(" .. tt .. ", " .. ix .. " + 1);")
-                emit("            FlSetTableInt(" .. tt .. ", " .. ix .. ", " .. it .. ");")
+                emit("            " .. it .. " = FlGetTableInt(" .. tt .. ", " .. ix .. " + 1, &fl_spec_hint);")
+                emit("            FlSetTableInt(" .. tt .. ", " .. ix .. ", " .. it .. ", &fl_spec_hint);")
                 emit("        }")
-                emit("        FlSetTableInt(" .. tt .. ", " .. ln .. ", kNil);")
+                emit("        FlSetTableInt(" .. tt .. ", " .. ln .. ", kNil, &fl_spec_hint);")
                 emit("    } else {")
                 emit("        " .. result .. " = kNil;")
                 emit("    }")
                 emit("} else {")
                 if has_pos then
-                    emit("    " .. result .. " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.remove\", 2, " .. tt .. ", " .. pc .. ");")
+                    emit("    " .. result .. " = FakeluaCallByName(_S, kFlJitType, \"table.remove\", 2, " .. tt .. ", " .. pc .. ");")
                 else
-                    emit("    " .. result .. " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"table.remove\", 1, " .. tt .. ");")
+                    emit("    " .. result .. " = FakeluaCallByName(_S, kFlJitType, \"table.remove\", 1, " .. tt .. ");")
                 end
                 emit("}")
             elseif named == "math.random" and node.method == nil and #node.args <= 2 and (#node.args == 0 or not is_expandable(node.args[#node.args])) then
@@ -943,7 +933,7 @@ end
                 temp_counter = temp_counter + 1
                 local u = tostring(temp_counter)
                 if #node.args == 0 then
-                    emit(result .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = (double)rand() / ((double)RAND_MAX + 1.0)};")
+                    emit(result .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = (double)rand() / ((double)FL_RAND_MAX + 1.0)};")
                 elseif #node.args == 1 then
                     local a, v, rv = "flua_rnd_a_" .. u, "flua_val_" .. u, "flua_rv_" .. u
                     temps[#temps + 1] = "CVar " .. a .. ";"
@@ -951,11 +941,11 @@ end
                     temps[#temps + 1] = "uint64_t " .. rv .. ";"
                     emit(a .. " = " .. frags[1] .. ";")
                     emit("if (" .. a .. ".type_ == VAR_INT || " .. a .. ".type_ == VAR_FLOAT) {")
-                    emit("if (" .. a .. ".type_ == VAR_INT) { " .. v .. " = " .. a .. ".data_.i; } else if (" .. a .. ".type_ == VAR_FLOAT) { FlToIntChecked(" .. a .. ".data_.f, " .. v .. "); }")
+                    emit("if (" .. a .. ".type_ == VAR_INT) { " .. v .. " = " .. a .. ".data_.i; } else if (" .. a .. ".type_ == VAR_FLOAT) { " .. v .. " = FlToIntChecked(" .. a .. ".data_.f, &fl_spec_hint); }")
                     emit("if (" .. v .. " == 0) { " .. rv .. " = (uint64_t)FlRandomInt64(); " .. result .. " = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)" .. rv .. "}; }")
-                    emit("else if (" .. v .. " < 0) { FL_RAISE(_S, \"bad argument #1 to 'math.random' (interval is empty)\"); }")
+                    emit("else if (" .. v .. " < 0) { FlRaise(_S, \"bad argument #1 to 'math.random' (interval is empty)\", &fl_spec_hint); }")
                     emit("else { " .. result .. " = (CVar){.type_ = VAR_INT, .data_.i = 1 + (rand() % " .. v .. ")}; }")
-                    emit("} else { " .. result .. " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.random\", 1, " .. a .. "); }")
+                    emit("} else { " .. result .. " = FakeluaCallByName(_S, kFlJitType, \"math.random\", 1, " .. a .. "); }")
                 else
                     local a1, a2, v1, v2 = "flua_rnd_a_" .. u, "flua_rnd_b_" .. u, "flua_val_a_" .. u, "flua_val_b_" .. u
                     local rg, rv = "flua_range_" .. u, "flua_rv_" .. u
@@ -968,12 +958,12 @@ end
                     emit(a1 .. " = " .. frags[1] .. ";")
                     emit(a2 .. " = " .. frags[2] .. ";")
                     emit("if ((" .. a1 .. ".type_ == VAR_INT || " .. a1 .. ".type_ == VAR_FLOAT) && (" .. a2 .. ".type_ == VAR_INT || " .. a2 .. ".type_ == VAR_FLOAT)) {")
-                    emit("if (" .. a1 .. ".type_ == VAR_INT) { " .. v1 .. " = " .. a1 .. ".data_.i; } else if (" .. a1 .. ".type_ == VAR_FLOAT) { FlToIntChecked(" .. a1 .. ".data_.f, " .. v1 .. "); }")
-                    emit("if (" .. a2 .. ".type_ == VAR_INT) { " .. v2 .. " = " .. a2 .. ".data_.i; } else if (" .. a2 .. ".type_ == VAR_FLOAT) { FlToIntChecked(" .. a2 .. ".data_.f, " .. v2 .. "); }")
-                    emit("if (" .. v1 .. " > " .. v2 .. ") { FL_RAISE(_S, \"bad argument #1 to 'math.random' (interval is empty)\"); }")
+                    emit("if (" .. a1 .. ".type_ == VAR_INT) { " .. v1 .. " = " .. a1 .. ".data_.i; } else if (" .. a1 .. ".type_ == VAR_FLOAT) { " .. v1 .. " = FlToIntChecked(" .. a1 .. ".data_.f, &fl_spec_hint); }")
+                    emit("if (" .. a2 .. ".type_ == VAR_INT) { " .. v2 .. " = " .. a2 .. ".data_.i; } else if (" .. a2 .. ".type_ == VAR_FLOAT) { " .. v2 .. " = FlToIntChecked(" .. a2 .. ".data_.f, &fl_spec_hint); }")
+                    emit("if (" .. v1 .. " > " .. v2 .. ") { FlRaise(_S, \"bad argument #1 to 'math.random' (interval is empty)\", &fl_spec_hint); }")
                     emit("else if (" .. v1 .. " == " .. v2 .. ") { " .. result .. " = (CVar){.type_ = VAR_INT, .data_.i = " .. v1 .. "}; }")
                     emit("else { " .. rg .. " = (uint64_t)" .. v2 .. " - (uint64_t)" .. v1 .. " + 1; if (" .. rg .. " == 0) { " .. result .. " = (CVar){.type_ = VAR_INT, .data_.i = FlRandomInt64()}; } else { " .. rv .. " = ((uint64_t)rand() << 32) | (uint64_t)rand(); " .. result .. " = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)((uint64_t)" .. v1 .. " + (" .. rv .. " % " .. rg .. "))}; } }")
-                    emit("} else { " .. result .. " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"math.random\", 2, " .. a1 .. ", " .. a2 .. "); }")
+                    emit("} else { " .. result .. " = FakeluaCallByName(_S, kFlJitType, \"math.random\", 2, " .. a1 .. ", " .. a2 .. "); }")
                 end
             elseif named == "select" and node.method == nil and #node.args == 2 and node.args[2].tag == "vararg" then
                 -- 仅当第二个实参是字面 ...：空 ... 在变参槽编码为 VAR_NIL，须走 FlSelectHash/FlSelectIndex（种子同）。
@@ -985,10 +975,10 @@ end
                     local vt = new_temp("flua_sel_v")
                     emit(it .. " = " .. frags[1] .. ";")
                     emit(vt .. " = " .. frags[2] .. ";")
-                    emit("if (LIKELY(" .. it .. ".type_ == VAR_INT)) {")
-                    emit("    " .. result .. " = FlSelectIndex(" .. it .. ".data_.i, " .. vt .. ");")
+                    emit("if (__builtin_expect(!!(" .. it .. ".type_ == VAR_INT), 1)) {")
+                    emit("    " .. result .. " = FlSelectIndex(" .. it .. ".data_.i, " .. vt .. ", &fl_spec_hint);")
                     emit("} else {")
-                    emit("    " .. result .. " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, \"select\", 2, " .. it .. ", " .. vt .. ");")
+                    emit("    " .. result .. " = FakeluaCallByName(_S, kFlJitType, \"select\", 2, " .. it .. ", " .. vt .. ");")
                     emit("}")
 end
             elseif named ~= nil and emit_native_inline(named, frags, result) then
@@ -997,7 +987,7 @@ end
                 local k = #frags
                 local parts = { "\"string." .. node.method .. "\"", tostring(k) }
                 for i = 1, k do parts[#parts + 1] = frags[i] end
-                emit(result .. " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, " .. table.concat(parts, ", ") .. ");")
+                emit(result .. " = FakeluaCallByName(_S, kFlJitType, " .. table.concat(parts, ", ") .. ");")
             elseif named ~= nil then
                 local k = #frags
                 if k <= 7 then
@@ -1008,14 +998,15 @@ end
                     end
                     emit(result .. " = FlCallNamed" .. tostring(k) .. "(_S, " .. c_escape(named) .. ", &" .. cache .. argstr .. ");")
                 else
-                    emit(result .. " = FakeluaCallByName(_S, FAKELUA_JIT_TYPE, " .. c_escape(named) .. ", " .. tostring(k) .. ", " .. table.concat(frags, ", ") .. ");")
+                    emit(result .. " = FakeluaCallByName(_S, kFlJitType, " .. c_escape(named) .. ", " .. tostring(k) .. ", " .. table.concat(frags, ", ") .. ");")
 end
             else
-                local argstr = ""
-                if #frags > 0 then
-                    argstr = ", " .. table.concat(frags, ", ")
-end
-                emit(result .. " = FlCallClosure(_S, " .. callee_frag .. ", " .. tostring(#frags) .. argstr .. ");")
+                if #frags <= 3 then
+                    local argstr = (#frags > 0) and (", " .. table.concat(frags, ", ")) or ""
+                    emit(result .. " = FlCallClosure" .. tostring(#frags) .. "(_S, " .. callee_frag .. argstr .. ", &fl_spec_hint);")
+                else
+                    emit(result .. " = FlCallClosureArr(_S, " .. callee_frag .. ", " .. tostring(#frags) .. ", (const CVar[" .. tostring(#frags) .. "]){" .. table.concat(frags, ", ") .. "}, &fl_spec_hint);")
+                end
             end
             return result
         end
@@ -1033,10 +1024,10 @@ end
             if is_last and is_expandable(value) then
                 -- 末尾多值展开（种子 FlTableExpandMulti）
                 local v = gen_exp(value)
-                emit("FlTableExpandMulti(" .. t .. ", " .. tostring(posi) .. ", " .. v .. ");")
+                emit("FlTableExpandMulti(" .. t .. ", " .. tostring(posi) .. ", " .. v .. ", &fl_spec_hint);")
             else
                 local v = gen_single(value)
-                emit("FlSetTableInt(" .. t .. ", " .. tostring(posi) .. ", " .. v .. ");")
+                emit("FlSetTableInt(" .. t .. ", " .. tostring(posi) .. ", " .. v .. ", &fl_spec_hint);")
             end
         end
 
@@ -1046,29 +1037,29 @@ end
             local spec_info = ir.table_spec_infos[node]
             if spec_info ~= nil and spec_info.can_specialize and #spec_info.fields > 0 then
                 local sn = spec_info.spec_name
-                emit("SET_TABLE_SPEC(" .. t .. ", " .. sn .. ", FlGetTableStrId_" .. sn .. ", FlSetTableStrId_" .. sn .. ", " .. tostring(#spec_info.fields) .. ");")
+                emit(t .. " = FlNewTableSpec(FlFastAlloc(_S, sizeof(" .. sn .. "), FlInConstInit()), FlGetTableStrId_" .. sn .. ", FlSetTableStrId_" .. sn .. ", " .. tostring(#spec_info.fields) .. ");")
             else
-                emit("SET_TABLE(" .. t .. ");")
+                emit(t .. " = FlNewTable();")
 end
             local posi = 0
             for i = 1, #node.fields do
                 local f = node.fields[i]
                 if f.fieldname ~= nil then
                     local v = gen_single(f.value)
-                    emit("FlSetTableStrId(" .. t .. ", __fakelua_cache_sid_" .. tostring(intern(f.fieldname)) .. ", " .. v .. ");")
+                    emit("FlSetTableStrId(" .. t .. ", __fakelua_cache_sid_" .. tostring(intern(f.fieldname)) .. ", " .. v .. ", &fl_spec_hint);")
                 elseif f.key ~= nil then
                     local lk = table_spec.classify_literal_key(f.key)
                     if lk ~= nil and lk.kind == "string" then
                         local sid = intern(lk.key)
                         local v = gen_single(f.value)
-                        emit("FlSetTableStrId(" .. t .. ", __fakelua_cache_sid_" .. tostring(sid) .. ", " .. v .. ");")
+                        emit("FlSetTableStrId(" .. t .. ", __fakelua_cache_sid_" .. tostring(sid) .. ", " .. v .. ", &fl_spec_hint);")
                     elseif lk ~= nil and lk.kind == "int" then
                         local v = gen_single(f.value)
-                        emit("FlSetTableInt(" .. t .. ", " .. native_emit.format_c_int64(lk.int_value) .. ", " .. v .. ");")
+                        emit("FlSetTableInt(" .. t .. ", " .. native_emit.format_c_int64(lk.int_value) .. ", " .. v .. ", &fl_spec_hint);")
                     else
                         local k = gen_single(f.key)
                         local v = gen_single(f.value)
-                        emit("FlSetTable(" .. t .. ", " .. k .. ", " .. v .. ");")
+                        emit("FlSetTable(" .. t .. ", " .. k .. ", " .. v .. ", &fl_spec_hint);")
                     end
                 else
                     posi = posi + 1
@@ -1113,7 +1104,7 @@ end
                 local sfr = native_emit.try_spec_field_read(cg, node.obj, obj, node.name)
                 if sfr ~= nil then return sfr end
                 local t = new_temp("flua_op")
-                emit(t .. " = FlGetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(intern(node.name)) .. ");")
+                emit(t .. " = FlGetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(intern(node.name)) .. ", &fl_spec_hint);")
                 return t
             elseif tag == "index" then
                 local obj = gen_single(node.obj)
@@ -1122,16 +1113,16 @@ end
                 local t = new_temp("flua_op")
                 if lk ~= nil then
                     if lk.kind == "int" then
-                        emit(t .. " = FlGetTableInt(" .. obj .. ", " .. native_emit.format_c_int64(lk.int_value) .. ");")
+                        emit(t .. " = FlGetTableInt(" .. obj .. ", " .. native_emit.format_c_int64(lk.int_value) .. ", &fl_spec_hint);")
                         return t
                     elseif lk.kind == "string" then
                         local sid = intern(lk.key)
-                        emit(t .. " = FlGetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(sid) .. ");")
+                        emit(t .. " = FlGetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(sid) .. ", &fl_spec_hint);")
                         return t
                     end
                 end
                 local key = gen_single(node.key)
-                emit(t .. " = FlGetTable(" .. obj .. ", " .. key .. ");")
+                emit(t .. " = FlGetTable(" .. obj .. ", " .. key .. ", &fl_spec_hint);")
                 return t
             elseif tag == "func" then
                 return make_closure_fragment(node)
@@ -1167,12 +1158,12 @@ end
                 local r = gen_single(node.r)
                 local t = new_temp("flua_op")
                 local opmap = {
-                    ["+"] = "OpAdd", ["-"] = "OpSub", ["*"] = "OpMul", ["/"] = "OpDiv",
-                    ["//"] = "OpFloorDiv", ["%"] = "OpMod", ["^"] = "OpPow",
-                    [".."] = "OpConcat", ["=="] = "OpEq", ["~="] = "OpNe",
-                    ["<"] = "OpLt", [">"] = "OpGt", ["<="] = "OpLe", [">="] = "OpGe",
-                    ["&"] = "OpBitAnd", ["|"] = "OpBitOr", ["~"] = "OpBitXor",
-                    ["<<"] = "OpLeftShift", [">>"] = "OpRightShift",
+                    ["+"] = "FlOpAdd", ["-"] = "FlOpSub", ["*"] = "FlOpMul", ["/"] = "FlOpDiv",
+                    ["//"] = "FlOpFloorDiv", ["%"] = "FlOpMod", ["^"] = "FlOpPow",
+                    [".."] = "FlOpConcat", ["=="] = "FlOpEq", ["~="] = "FlOpNe",
+                    ["<"] = "FlOpLt", [">"] = "FlOpGt", ["<="] = "FlOpLe", [">="] = "FlOpGe",
+                    ["&"] = "FlOpBitAnd", ["|"] = "FlOpBitOr", ["~"] = "FlOpBitXor",
+                    ["<<"] = "FlOpLeftShift", [">>"] = "FlOpRightShift",
                 }
                 -- 数值特化快路径（种子 CompileNumericExp/TryCompileNativeExpr 同级）：
                 -- 双整走 int64 无符号回绕运算、双数值走 double，未命中回退运行时 Op*（含错误语义）。
@@ -1196,71 +1187,71 @@ end
                 if op == "+" or op == "-" or op == "*" then
                     local lm = materialize(l)
                     local rm = materialize(r)
-                    emit("if (LIKELY(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT)) {")
+                    emit("if (__builtin_expect(!!(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT), 1)) {")
                     emit("    " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)((uint64_t)(" .. lm .. ").data_.i " .. op .. " (uint64_t)(" .. rm .. ").data_.i)};")
-                    emit("} else if (LIKELY(" .. both_numeric(lm, rm) .. ")) {")
+                    emit("} else if (__builtin_expect(!!(" .. both_numeric(lm, rm) .. "), 1)) {")
                     emit("    " .. t .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = " .. num_of(lm) .. " " .. op .. " " .. num_of(rm) .. "};")
                     emit("} else {")
-                    emit("    " .. opmap[op] .. "((" .. lm .. "), (" .. rm .. "), " .. t .. ");")
+                    emit("    " .. t .. " = " .. opmap[op] .. "((" .. lm .. "), (" .. rm .. "), &fl_spec_hint);")
                     emit("}")
                 elseif op == "/" then
                     local lm = materialize(l)
                     local rm = materialize(r)
-                    emit("if (LIKELY(" .. both_numeric(lm, rm) .. ")) {")
+                    emit("if (__builtin_expect(!!(" .. both_numeric(lm, rm) .. "), 1)) {")
                     emit("    " .. t .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = " .. num_of(lm) .. " / " .. num_of(rm) .. "};")
                     emit("} else {")
-                    emit("    OpDiv((" .. lm .. "), (" .. rm .. "), " .. t .. ");")
+                    emit("    " .. t .. " = FlOpDiv((" .. lm .. "), (" .. rm .. "), &fl_spec_hint);")
                     emit("}")
                 elseif op == "//" then
                     local lm = materialize(l)
                     local rm = materialize(r)
-                    emit("if (LIKELY(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT && " .. rm .. ".data_.i != 0)) {")
-                    emit("    if (" .. lm .. ".data_.i == INT64_MIN && " .. rm .. ".data_.i == -1) { " .. t .. " = " .. lm .. "; } else {")
+                    emit("if (__builtin_expect(!!(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT && " .. rm .. ".data_.i != 0), 1)) {")
+                    emit("    if (" .. lm .. ".data_.i == FL_INT64_MIN && " .. rm .. ".data_.i == -1) { " .. t .. " = " .. lm .. "; } else {")
                     emit("        int64_t __fl_q = (" .. lm .. ").data_.i / (" .. rm .. ").data_.i;")
                     emit("        int64_t __fl_rem = (" .. lm .. ").data_.i % (" .. rm .. ").data_.i;")
                     emit("        if (__fl_rem != 0 && ((__fl_rem < 0) != ((" .. rm .. ").data_.i < 0))) __fl_q -= 1;")
                     emit("        " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = __fl_q};")
                     emit("    }")
                     emit("} else {")
-                    emit("    OpFloorDiv((" .. lm .. "), (" .. rm .. "), " .. t .. ");")
+                    emit("    " .. t .. " = FlOpFloorDiv((" .. lm .. "), (" .. rm .. "), &fl_spec_hint);")
                     emit("}")
                 elseif op == "%" then
                     local lm = materialize(l)
                     local rm = materialize(r)
-                    emit("if (LIKELY(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT && " .. rm .. ".data_.i != 0)) {")
-                    emit("    if (" .. lm .. ".data_.i == INT64_MIN && " .. rm .. ".data_.i == -1) {")
+                    emit("if (__builtin_expect(!!(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT && " .. rm .. ".data_.i != 0), 1)) {")
+                    emit("    if (" .. lm .. ".data_.i == FL_INT64_MIN && " .. rm .. ".data_.i == -1) {")
                     emit("        " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = 0};")
                     emit("    } else {")
                     emit("        int64_t __fl_m = (" .. lm .. ").data_.i % (" .. rm .. ").data_.i;")
                     emit("        if (__fl_m != 0 && ((__fl_m < 0) != ((" .. rm .. ").data_.i < 0))) __fl_m += (" .. rm .. ").data_.i;")
                     emit("        " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = __fl_m};")
                     emit("    }")
-                    emit("} else if (LIKELY(" .. both_numeric(lm, rm) .. ")) {")
+                    emit("} else if (__builtin_expect(!!(" .. both_numeric(lm, rm) .. "), 1)) {")
                     emit("    double __fl_a = " .. num_of(lm) .. ";")
                     emit("    double __fl_b = " .. num_of(rm) .. ";")
                     emit("    double __fl_m = fmod(__fl_a, __fl_b);")
                     emit("    if (__fl_m != 0 && ((__fl_m < 0) != (__fl_b < 0))) __fl_m += __fl_b;")
                     emit("    " .. t .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = __fl_m};")
                     emit("} else {")
-                    emit("    OpMod((" .. lm .. "), (" .. rm .. "), " .. t .. ");")
+                    emit("    " .. t .. " = FlOpMod((" .. lm .. "), (" .. rm .. "), &fl_spec_hint);")
                     emit("}")
                 elseif op == "^" then
                     local lm = materialize(l)
                     local rm = materialize(r)
-                    emit("if (LIKELY(" .. both_numeric(lm, rm) .. ")) {")
+                    emit("if (__builtin_expect(!!(" .. both_numeric(lm, rm) .. "), 1)) {")
                     emit("    " .. t .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = pow(" .. num_of(lm) .. ", " .. num_of(rm) .. ")};")
                     emit("} else {")
-                    emit("    OpPow((" .. lm .. "), (" .. rm .. "), " .. t .. ");")
+                    emit("    " .. t .. " = FlOpPow((" .. lm .. "), (" .. rm .. "), &fl_spec_hint);")
                     emit("}")
                 elseif op == "<" or op == "<=" or op == ">" or op == ">=" then
                     local lm = materialize(l)
                     local rm = materialize(r)
-                    emit("if (LIKELY(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT)) {")
+                    emit("if (__builtin_expect(!!(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT), 1)) {")
                     emit("    " .. t .. " = (CVar){.type_ = VAR_BOOL, .data_.b = (" .. lm .. ").data_.i " .. op .. " (" .. rm .. ").data_.i};")
-                    emit("} else if (LIKELY(" .. lm .. ".type_ == VAR_FLOAT && " .. rm .. ".type_ == VAR_FLOAT)) {")
+                    emit("} else if (__builtin_expect(!!(" .. lm .. ".type_ == VAR_FLOAT && " .. rm .. ".type_ == VAR_FLOAT), 1)) {")
                     emit("    " .. t .. " = (CVar){.type_ = VAR_BOOL, .data_.b = (" .. lm .. ").data_.f " .. op .. " (" .. rm .. ").data_.f};")
                     emit("} else {")
-                    emit("    " .. opmap[op] .. "((" .. lm .. "), (" .. rm .. "), " .. t .. ");")
+                    emit("    " .. t .. " = " .. opmap[op] .. "((" .. lm .. "), (" .. rm .. "), &fl_spec_hint);")
                     emit("}")
                 elseif op == "&" or op == "|" or op == "~" then
                     local lm = materialize(l)
@@ -1269,29 +1260,29 @@ end
                     if cop == "~" then
                         cop = "^"
                     end
-                    emit("if (LIKELY(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT)) {")
+                    emit("if (__builtin_expect(!!(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT), 1)) {")
                     emit("    " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = (" .. lm .. ").data_.i " .. cop .. " (" .. rm .. ").data_.i};")
                     emit("} else {")
-                    emit("    " .. opmap[op] .. "((" .. lm .. "), (" .. rm .. "), " .. t .. ");")
+                    emit("    " .. t .. " = " .. opmap[op] .. "((" .. lm .. "), (" .. rm .. "), &fl_spec_hint);")
                     emit("}")
                 elseif op == "<<" or op == ">>" then
                     local lm = materialize(l)
                     local rm = materialize(r)
-                    emit("if (LIKELY(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT && (" .. rm .. ").data_.i >= 0 && (" .. rm .. ").data_.i < 64)) {")
+                    emit("if (__builtin_expect(!!(" .. lm .. ".type_ == VAR_INT && " .. rm .. ".type_ == VAR_INT && (" .. rm .. ").data_.i >= 0 && (" .. rm .. ").data_.i < 64), 1)) {")
                     if op == "<<" then
                         emit("    " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)((uint64_t)(" .. lm .. ").data_.i << (uint64_t)(" .. rm .. ").data_.i)};")
                     else
                         emit("    " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)((uint64_t)(" .. lm .. ").data_.i >> (uint64_t)(" .. rm .. ").data_.i)};")
                     end
                     emit("} else {")
-                    emit("    " .. opmap[op] .. "((" .. lm .. "), (" .. rm .. "), " .. t .. ");")
+                    emit("    " .. t .. " = " .. opmap[op] .. "((" .. lm .. "), (" .. rm .. "), &fl_spec_hint);")
                     emit("}")
                 else
                     handled = false
 end
                 if not handled then
                     -- 操作数必须加括号：字面量 (CVar){...} 里的逗号会拆固定参数宏的实参表
-                    emit(opmap[node.op] .. "((" .. l .. "), (" .. r .. "), " .. t .. ");")
+                    if node.op == "==" or node.op == "~=" then emit(t .. " = " .. opmap[node.op] .. "((" .. l .. "), (" .. r .. "));") else emit(t .. " = " .. opmap[node.op] .. "((" .. l .. "), (" .. r .. "), &fl_spec_hint);") end
 end
                 return t
             elseif tag == "unop" then
@@ -1308,24 +1299,24 @@ end
                     return mt
 end
                 if node.op == "not" then
-                    emit("OpNot((" .. e .. "), " .. t .. ");")
+                    emit(t .. " = FlOpNot((" .. e .. "));")
                 elseif node.op == "-" then
                     local em = materialize1(e)
-                    emit("if (LIKELY(" .. em .. ".type_ == VAR_INT)) {")
+                    emit("if (__builtin_expect(!!(" .. em .. ".type_ == VAR_INT), 1)) {")
                     emit("    " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = (int64_t)(0ull - (uint64_t)(" .. em .. ").data_.i)};")
-                    emit("} else if (LIKELY(" .. em .. ".type_ == VAR_FLOAT)) {")
+                    emit("} else if (__builtin_expect(!!(" .. em .. ".type_ == VAR_FLOAT), 1)) {")
                     emit("    " .. t .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = -(" .. em .. ").data_.f};")
                     emit("} else {")
-                    emit("    OpUnaryMinus((" .. em .. "), " .. t .. ");")
+                    emit("    " .. t .. " = FlOpUnaryMinus((" .. em .. "), &fl_spec_hint);")
                     emit("}")
                 elseif node.op == "#" then
-                    emit("OpLen((" .. e .. "), " .. t .. ");")
+                    emit(t .. " = FlOpLen((" .. e .. "), &fl_spec_hint);")
                 elseif node.op == "~" then
                     local em = materialize1(e)
-                    emit("if (LIKELY(" .. em .. ".type_ == VAR_INT)) {")
+                    emit("if (__builtin_expect(!!(" .. em .. ".type_ == VAR_INT), 1)) {")
                     emit("    " .. t .. " = (CVar){.type_ = VAR_INT, .data_.i = ~(" .. em .. ").data_.i};")
                     emit("} else {")
-                    emit("    OpBitNot((" .. em .. "), " .. t .. ");")
+                    emit("    " .. t .. " = FlOpBitNot((" .. em .. "), &fl_spec_hint);")
                     emit("}")
 end
                 return t
@@ -1388,7 +1379,7 @@ end
                 if sp ~= nil and native_emit.emit_table_spec_write(cg, sp, obj, "S_" .. target.name, { kind = "string", key = target.name }, value_frag) then
                     return
                 end
-                emit("FlSetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(intern(target.name)) .. ", " .. value_frag .. ");")
+                emit("FlSetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(intern(target.name)) .. ", " .. value_frag .. ", &fl_spec_hint);")
             elseif target.tag == "index" then
                 local obj = gen_single(target.obj)
                 local sp = native_emit.lookup_var_spec(cg, target.obj)
@@ -1398,16 +1389,16 @@ end
                 end
                 if lk ~= nil then
                     if lk.kind == "int" then
-                        emit("FlSetTableInt(" .. obj .. ", " .. native_emit.format_c_int64(lk.int_value) .. ", " .. value_frag .. ");")
+                        emit("FlSetTableInt(" .. obj .. ", " .. native_emit.format_c_int64(lk.int_value) .. ", " .. value_frag .. ", &fl_spec_hint);")
                         return
                     elseif lk.kind == "string" then
                         local sid = intern(lk.key)
-                        emit("FlSetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(sid) .. ", " .. value_frag .. ");")
+                        emit("FlSetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(sid) .. ", " .. value_frag .. ", &fl_spec_hint);")
                         return
                     end
                 end
                 local key = gen_single(target.key)
-                emit("FlSetTable(" .. obj .. ", " .. key .. ", " .. value_frag .. ");")
+                emit("FlSetTable(" .. obj .. ", " .. key .. ", " .. value_frag .. ", &fl_spec_hint);")
             else
                 error("internal: bad assignment target " .. tostring(target.tag))
             end
@@ -1415,11 +1406,7 @@ end
 
         local function emit_return(value_frag, ctype)
             local ct = ctype or "CVar"
-            emit("#if FL_SPEC_TRACK_FRAME")
-            emit("{ " .. ct .. " __fl_frame_ret = " .. value_frag .. "; FL_LUA_POP(&__fl_saved_frame); return __fl_frame_ret; }")
-            emit("#else")
-            emit("return " .. value_frag .. ";")
-            emit("#endif")
+            emit("{ " .. ct .. " __fl_frame_ret = " .. value_frag .. "; FlLuaPop(&__fl_saved_frame); return __fl_frame_ret; }")
         end
 
         gen_multi_assign = function(stmt)
@@ -1452,9 +1439,9 @@ for i = 1, #stmt.targets do
                     if tg.tag == "ident" then
                         store_ident(tg, tmps[i])
                     elseif tg.tag == "field" then
-                        emit("FlSetTableStrId(" .. info.obj .. ", __fakelua_cache_sid_" .. tostring(intern(tg.name)) .. ", " .. tmps[i] .. ");")
+                        emit("FlSetTableStrId(" .. info.obj .. ", __fakelua_cache_sid_" .. tostring(intern(tg.name)) .. ", " .. tmps[i] .. ", &fl_spec_hint);")
                     elseif tg.tag == "index" then
-                        emit("FlSetTable(" .. info.obj .. ", " .. info.key .. ", " .. tmps[i] .. ");")
+                        emit("FlSetTable(" .. info.obj .. ", " .. info.key .. ", " .. tmps[i] .. ", &fl_spec_hint);")
                     else
                         error("internal: bad assignment target " .. tostring(tg.tag))
                     end
@@ -1476,7 +1463,7 @@ end
             else
                 emit(stepv .. " = (CVar){.type_ = VAR_INT, .data_.i = 1};")
 end
-            emit("if (LIKELY(" .. stepv .. ".type_ == VAR_INT)) { if (UNLIKELY(" .. stepv .. ".data_.i == 0)) { FL_RAISE(_S, \"'for' step is zero\"); } } else if (" .. stepv .. ".type_ == VAR_FLOAT) { if (UNLIKELY(" .. stepv .. ".data_.f == 0.0)) { FL_RAISE(_S, \"'for' step is zero\"); } } else { FL_RAISE(_S, \"'for' step must be a number\"); }")
+            emit("if (__builtin_expect(!!(" .. stepv .. ".type_ == VAR_INT), 1)) { if (__builtin_expect(!!(" .. stepv .. ".data_.i == 0), 0)) { FlRaise(_S, \"'for' step is zero\", &fl_spec_hint); } } else if (" .. stepv .. ".type_ == VAR_FLOAT) { if (__builtin_expect(!!(" .. stepv .. ".data_.f == 0.0), 0)) { FlRaise(_S, \"'for' step is zero\", &fl_spec_hint); } } else { FlRaise(_S, \"'for' step must be a number\", &fl_spec_hint); }")
             local b = stmt.binding
             temp_counter = temp_counter + 1
             local uniq = tostring(temp_counter)
@@ -1491,13 +1478,13 @@ end
             emit("    flua_for_ilim_" .. uniq .. " = " .. endv .. ".data_.i;")
             emit("} else if (" .. endv .. ".type_ == VAR_FLOAT) {")
             emit("    flua_for_skip_" .. uniq .. " = FlForLimitToInt(" .. endv .. ".data_.f, " .. stepv .. ".data_.i, &flua_for_ilim_" .. uniq .. ");")
-            emit("} else { FL_RAISE(_S, \"'for' limit must be a number\"); }")
+            emit("} else { FlRaise(_S, \"'for' limit must be a number\", &fl_spec_hint); }")
             emit("if (!flua_for_skip_" .. uniq .. ") {")
             emit("flua_for_skip_" .. uniq .. " = (" .. stepv .. ".data_.i > 0) ? (flua_for_icttrl_" .. uniq .. " > flua_for_ilim_" .. uniq .. ") : (flua_for_icttrl_" .. uniq .. " < flua_for_ilim_" .. uniq .. ");")
             emit("}")
             emit("while (!flua_for_skip_" .. uniq .. ") {")
             if b.boxed then
-                emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
+                emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FlInConstInit());")
                 emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", (CVar){.type_ = VAR_INT, .data_.i = flua_for_icttrl_" .. uniq .. "});")
             else
                 emit("CVar " .. b.cname .. " = (CVar){.type_ = VAR_INT, .data_.i = flua_for_icttrl_" .. uniq .. "};")
@@ -1510,11 +1497,11 @@ end
             emit("if ((" .. stepv .. ".data_.i > 0 && flua_for_icttrl_" .. uniq .. " > flua_for_ilim_" .. uniq .. ") || (" .. stepv .. ".data_.i < 0 && flua_for_icttrl_" .. uniq .. " < flua_for_ilim_" .. uniq .. ")) break;")
             emit("}")
             emit("} else {")
-            emit("if (" .. ctrl .. ".type_ != VAR_INT && " .. ctrl .. ".type_ != VAR_FLOAT) { FL_RAISE(_S, \"'for' initial value must be a number\"); }")
-            emit("if (" .. endv .. ".type_ != VAR_INT && " .. endv .. ".type_ != VAR_FLOAT) { FL_RAISE(_S, \"'for' limit must be a number\"); }")
-            emit("double flua_for_fctrl_" .. uniq .. " = CVAR_TO_DOUBLE(" .. ctrl .. ");")
-            emit("double flua_for_fend_" .. uniq .. " = CVAR_TO_DOUBLE(" .. endv .. ");")
-            emit("double flua_for_fstep_" .. uniq .. " = CVAR_TO_DOUBLE(" .. stepv .. ");")
+            emit("if (" .. ctrl .. ".type_ != VAR_INT && " .. ctrl .. ".type_ != VAR_FLOAT) { FlRaise(_S, \"'for' initial value must be a number\", &fl_spec_hint); }")
+            emit("if (" .. endv .. ".type_ != VAR_INT && " .. endv .. ".type_ != VAR_FLOAT) { FlRaise(_S, \"'for' limit must be a number\", &fl_spec_hint); }")
+            emit("double flua_for_fctrl_" .. uniq .. " = FlCVarToDouble(" .. ctrl .. ");")
+            emit("double flua_for_fend_" .. uniq .. " = FlCVarToDouble(" .. endv .. ");")
+            emit("double flua_for_fstep_" .. uniq .. " = FlCVarToDouble(" .. stepv .. ");")
             -- 浮点 FORPREP 用严格 <（NaN limit 不跳过，循环体执行一次），FORLOOP 步进后用 <=。
             emit("int flua_for_started_" .. uniq .. " = 0;")
             emit("while (1) {")
@@ -1526,7 +1513,7 @@ end
             emit("    if ((flua_for_fstep_" .. uniq .. " > 0 && !(flua_for_fctrl_" .. uniq .. " <= flua_for_fend_" .. uniq .. ")) || (flua_for_fstep_" .. uniq .. " < 0 && !(flua_for_fend_" .. uniq .. " <= flua_for_fctrl_" .. uniq .. "))) break;")
             emit("}")
             if b.boxed then
-                emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
+                emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FlInConstInit());")
                 emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", (CVar){.type_ = VAR_FLOAT, .data_.f = flua_for_fctrl_" .. uniq .. "});")
             else
                 emit("CVar " .. b.cname .. " = (CVar){.type_ = VAR_FLOAT, .data_.f = flua_for_fctrl_" .. uniq .. "};")
@@ -1551,7 +1538,7 @@ end
                 if is_chunk then
                     emit(b.cname .. " = " .. cfrag .. ";")
                 elseif b.boxed then
-                    emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
+                    emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FlInConstInit());")
                     emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", " .. cfrag .. ");")
                 else
                     emit("CVar " .. b.cname .. " = " .. cfrag .. ";")
@@ -1563,7 +1550,7 @@ end
                         store_ident(stmt.target_ref, cfrag)
                     else
                         local obj = gen_single(stmt.target_obj)
-                        emit("FlSetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(intern(stmt.target_last.name)) .. ", " .. cfrag .. ");")
+                        emit("FlSetTableStrId(" .. obj .. ", __fakelua_cache_sid_" .. tostring(intern(stmt.target_last.name)) .. ", " .. cfrag .. ", &fl_spec_hint);")
                     end
 end
             elseif tag == "assign" then
@@ -1670,11 +1657,11 @@ end
                     temps[#temps + 1] = "uint32_t " .. sz .. ";"
                     temps[#temps + 1] = "uint32_t " .. idx .. ";"
                     emit(tbl .. " = " .. gen_single(pairs_obj) .. ";")
-                    emit("if (UNLIKELY(" .. tbl .. ".type_ != VAR_TABLE)) { FL_RAISE(_S, \"for in: not a table\"); }")
+                    emit("if (__builtin_expect(!!(" .. tbl .. ".type_ != VAR_TABLE), 0)) { FlRaise(_S, \"for in: not a table\", &fl_spec_hint); }")
                     emit("FlEnsureNativeSpecSnapshotInline(" .. tbl .. ".data_.t);")
                     emit(sz .. " = " .. tbl .. ".data_.t->count_ + " .. tbl .. ".data_.t->spec_count + " .. tbl .. ".data_.t->arr_size_;")
                     emit("for (" .. idx .. " = 0; " .. idx .. " < " .. sz .. "; " .. idx .. "++) {")
-                    emit("GET_TABLE_ENTRY(" .. tbl .. ", " .. idx .. ", " .. kv .. ", " .. vv .. ");")
+                    emit("FlGetTableEntry(" .. tbl .. ", " .. idx .. ", &" .. kv .. ", &" .. vv .. ");")
                     emit("if (" .. vv .. ".type_ == VAR_NIL) { continue; }")
                     for vi = 1, #stmt.names do
                         local b = stmt.bindings[vi]
@@ -1685,7 +1672,7 @@ end
                             srcv = "kNil"
                         end
                         if b.boxed then
-                            emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
+                            emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FlInConstInit());")
                             emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", " .. srcv .. ");")
                         else
                             emit("CVar " .. b.cname .. " = " .. srcv .. ";")
@@ -1712,7 +1699,7 @@ end
                     emit(state_t .. " = " .. vals[2] .. ";")
                     emit(ctrl_t .. " = " .. vals[3] .. ";")
                     emit("while (1) {")
-                    emit(res_t .. " = FlCallClosure(_S, " .. iter_t .. ", 2, " .. state_t .. ", " .. ctrl_t .. ");")
+                    emit(res_t .. " = FlCallClosure2(_S, " .. iter_t .. ", " .. state_t .. ", " .. ctrl_t .. ", &fl_spec_hint);")
                     emit(ctrl_t .. " = FlUnboxMulti(" .. res_t .. ", 0);")
                     emit("if (" .. ctrl_t .. ".type_ == VAR_NIL) break;")
                     for vi = 1, #stmt.names do
@@ -1720,7 +1707,7 @@ end
                         -- 与种子一致：第 vi 个循环变量取迭代结果的第 vi-1 个返回值（第 0 个同时是控制变量）
                         local srcv = "FlUnboxMulti(" .. res_t .. ", " .. tostring(vi - 1) .. ")"
                         if b.boxed then
-                            emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
+                            emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FlInConstInit());")
                             emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", " .. srcv .. ");")
                         else
                             emit("CVar " .. b.cname .. " = " .. srcv .. ";")
@@ -1762,7 +1749,7 @@ end
                         for i = 1, #stmt.exps do
                             vals[#vals + 1] = gen_single(stmt.exps[i])
                         end
-                        emit_return("FlMakeMulti(_S, " .. tostring(#vals) .. ", " .. table.concat(vals, ", ") .. ")", "CVar")
+                        emit_return("FlMakeMultiFromArray(_S, " .. tostring(#vals) .. ", (const CVar[" .. tostring(#vals) .. "]){" .. table.concat(vals, ", ") .. "})", "CVar")
                     end
 end
             elseif tag == "goto" then
@@ -1836,12 +1823,12 @@ end
             for i = 1, #funcnode.info.params do
                 local b = funcnode.info.params[i]
                 if b.boxed then
-                    emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
+                    emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FlInConstInit());")
                     emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", " .. b.cname .. ");")
 end
             end
             if funcnode.vararg and ctx.vararg_binding ~= nil and ctx.vararg_binding.boxed then
-                emit("CVar * " .. ctx.vararg_binding.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
+                emit("CVar * " .. ctx.vararg_binding.boxname .. " = FlAllocUpvalueBox(_S, FlInConstInit());")
                 emit("FlStoreUpvalueBox(_S, " .. ctx.vararg_binding.boxname .. ", __fakelua_vararg_0);")
             end
             gen_block(funcnode.block)
@@ -1889,28 +1876,15 @@ end
 
     local function spec_entry_lines(display, decl_line)
         local ls = {}
-        ls[#ls + 1] = "#undef FL_SPEC_NAME"
-        ls[#ls + 1] = "#undef FL_SPEC_FILE"
-        ls[#ls + 1] = "#undef FL_SPEC_LINE"
-        ls[#ls + 1] = "#define FL_SPEC_NAME " .. c_escape(display)
-        ls[#ls + 1] = "#define FL_SPEC_FILE fl_lua_file"
-        ls[#ls + 1] = "#define FL_SPEC_LINE " .. tostring(decl_line)
-        ls[#ls + 1] = "#if FL_SPEC_TRACK_FRAME"
+        ls[#ls + 1] = "static const FlSpecHint fl_spec_hint = { " .. c_escape(display) .. ", " .. tostring(decl_line) .. " };"
+        ls[#ls + 1] = "(void)fl_spec_hint;"
         ls[#ls + 1] = "FlLuaFrame __fl_saved_frame;"
-        ls[#ls + 1] = "FL_LUA_PUSH(" .. c_escape(display) .. ", " .. tostring(decl_line) .. ", &__fl_saved_frame);"
-        ls[#ls + 1] = "#endif"
+        ls[#ls + 1] = "FlLuaPush(" .. c_escape(display) .. ", " .. tostring(decl_line) .. ", &__fl_saved_frame);"
         return ls
     end
 
     local function spec_exit_lines()
-        return {
-            "#undef FL_SPEC_NAME",
-            "#undef FL_SPEC_FILE",
-            "#undef FL_SPEC_LINE",
-            "#define FL_SPEC_NAME ((const char *)0)",
-            "#define FL_SPEC_FILE ((const char *)0)",
-            "#define FL_SPEC_LINE 0",
-        }
+        return {}
     end
 
     -- Stream to file when opts.out_path is set to avoid >1MB Lua heap blocks on huge TUs.
@@ -1947,168 +1921,17 @@ end
 
     puts("// Generated by FakeLua selfhost compiler")
     -- TCC JIT uses -nostdinc/-nostdlib; emit the same freestanding preamble as seed c_gen.
-    puts("#if defined(__TINYC__) || defined(FAKELUA_FREESTANDING)")
-    local freestanding = [=[
-/* ---- stddef ---- */
-typedef __SIZE_TYPE__ size_t;
-typedef __PTRDIFF_TYPE__ ptrdiff_t;
-#ifndef NULL
-#define NULL ((void *)0)
-#endif
-
-/* ---- stdbool ---- */
-#ifndef __bool_true_false_are_defined
-#define __bool_true_false_are_defined 1
-typedef _Bool bool;
-#define true 1
-#define false 0
-#endif
-
-/* ---- stdint ---- */
-typedef signed char int8_t;
-typedef short int16_t;
-typedef int int32_t;
-typedef long long int64_t;
-typedef unsigned char uint8_t;
-typedef unsigned short uint16_t;
-typedef unsigned int uint32_t;
-typedef unsigned long long uint64_t;
-#ifdef __INTPTR_TYPE__
-typedef __INTPTR_TYPE__ intptr_t;
-typedef __UINTPTR_TYPE__ uintptr_t;
-#else
-typedef long long intptr_t;
-typedef unsigned long long uintptr_t;
-#endif
-#ifndef INT64_MAX
-#define INT8_MAX 127
-#define INT8_MIN (-128)
-#define UINT8_MAX 255
-#define INT16_MAX 32767
-#define INT16_MIN (-32768)
-#define UINT16_MAX 65535
-#define INT32_MAX 2147483647
-#define INT32_MIN (-2147483647-1)
-#define UINT32_MAX 4294967295U
-#define INT64_MAX 9223372036854775807LL
-#define INT64_MIN (-INT64_MAX-1)
-#define UINT64_MAX 18446744073709551615ULL
-#endif
-
-/* ---- stdarg (TinyCC builtins from tccdefs; __va_arg provided by host) ---- */
-typedef __builtin_va_list va_list;
-#define va_start __builtin_va_start
-#define va_arg __builtin_va_arg
-#define va_copy __builtin_va_copy
-#define va_end __builtin_va_end
-
-/* ---- assert ---- */
-#define assert(cond) ((void)((cond) ? 0 : (abort(), 0)))
-
-/* ---- math (decls only; symbols bound via tcc_add_symbol) ---- */
-#ifndef HUGE_VAL
-#define HUGE_VAL (1.0 / 0.0)
-#endif
-#ifndef INFINITY
-#define INFINITY ((float)(1.0 / 0.0))
-#endif
-#ifndef NAN
-#define NAN ((float)(0.0 / 0.0))
-#endif
-double floor(double);
-double ceil(double);
-double fabs(double);
-double fmod(double, double);
-double pow(double, double);
-double sqrt(double);
-double sin(double);
-double cos(double);
-double tan(double);
-double sinh(double);
-double cosh(double);
-double tanh(double);
-double asin(double);
-double acos(double);
-double atan(double);
-double atan2(double, double);
-double exp(double);
-double log(double);
-double log2(double);
-double log10(double);
-double modf(double, double *);
-double ldexp(double, int);
-double frexp(double, int *);
-double trunc(double);
-double round(double);
-/* TCC does not implement these as real builtins in -nostdlib mode. */
-#ifndef isnan
-#define isnan(x) ((x) != (x))
-#endif
-#ifndef isinf
-#define isinf(x) (!isnan(x) && isnan((x) - (x)))
-#endif
-#ifndef isfinite
-#define isfinite(x) (((x) - (x)) == 0)
-#endif
-
-/* ---- string / memory ---- */
-void *memcpy(void *, const void *, size_t);
-void *memmove(void *, const void *, size_t);
-void *memset(void *, int, size_t);
-int memcmp(const void *, const void *, size_t);
-void *memchr(const void *, int, size_t);
-size_t strlen(const char *);
-int strcmp(const char *, const char *);
-int strncmp(const char *, const char *, size_t);
-
-/* ---- stdio ---- */
-int snprintf(char *, size_t, const char *, ...);
-int sprintf(char *, const char *, ...);
-
-/* ---- stdlib ---- */
-void abort(void);
-void *malloc(size_t);
-void *calloc(size_t, size_t);
-void *realloc(void *, size_t);
-void free(void *);
-int abs(int);
-long labs(long);
-long long llabs(long long);
-int rand(void);
-void srand(unsigned);
-#ifndef RAND_MAX
-#define RAND_MAX 2147483647
-#endif
-
-/* ---- time ---- */
-typedef long time_t;
-typedef long clock_t;
-time_t time(time_t *);
-clock_t clock(void);
-]=]
-    puts(freestanding)
-    puts("#else")
-    puts("#include <assert.h>")
-    puts("#include <math.h>")
-    puts("#include <stdarg.h>")
-    puts("#include <stdbool.h>")
-    puts("#include <stdint.h>")
-    puts("#include <stdio.h>")
-    puts("#include <stdlib.h>")
-    puts("#include <string.h>")
-    puts("#include <time.h>")
-    puts("#endif")
+    puts(embedded_runtime.assemble_preamble(opts))
+    puts(runtime_header)
+    if opts == nil or opts.emit_line_directives ~= false then
+        puts("#line 1 \"<fakelua-generated>\"")
+    end
     for i = 1, #sid_list do
         puts("static int64_t __fakelua_cache_sid_" .. tostring(i - 1) .. ";")
     end
-    puts("static void * _S;")
-    puts("static bool __fakelua_init_flag__ = false;")
-    puts("static void * fl_temp_heap;")
-    puts("static void * fl_const_heap;")
-    puts("static const char *fl_lua_file;")
-    puts("#line 1 \"src/compile/c_runtime_cov.h\"")
-    puts(runtime_header)
-    puts("#line 1 \"<fakelua-generated>\"")
+    -- Same section marker C++ CGen emits, so consumers can locate the generated body.
+    puts("// ===== Global Variables =====")
+    puts("")
     puts("static const CVar kNil = (CVar){.type_ = VAR_NIL};")
     puts("static const CVar kTrue = (CVar){.type_ = VAR_BOOL, .data_.b = true};")
     puts("static const CVar kFalse = (CVar){.type_ = VAR_BOOL, .data_.b = false};")
@@ -2124,7 +1947,7 @@ clock_t clock(void);
     puts(fn_storage .. "CVar __fakelua_init(VarClosure *_CL) {")
     puts("    if (fl_const_alloc != &fl_const_alloc_false) __fakelua_init_flag__ = true;")
     puts("    fl_lua_loc.file = fl_lua_file;")
-    puts("    FakeluaRegisterLuaLoc(_S, FAKELUA_JIT_TYPE, &fl_lua_loc);")
+    puts("    FakeluaRegisterLuaLoc(_S, kFlJitType, &fl_lua_loc);")
     puts_all(spec_entry_lines("(main chunk)", 1))
     for i = 1, #chunk_body.temps do
         puts(chunk_body.temps[i])
@@ -2136,9 +1959,7 @@ clock_t clock(void);
     end
     puts_all(chunk_body.lines)
     puts("__fakelua_init_flag__ = true;")
-    puts("#if FL_SPEC_TRACK_FRAME")
-    puts("    FL_LUA_POP(&__fl_saved_frame);")
-    puts("#endif")
+    puts("    FlLuaPop(&__fl_saved_frame);")
     puts("return kNil;")
     puts_all(spec_exit_lines())
     puts("}")
@@ -2173,9 +1994,7 @@ clock_t clock(void);
     puts("    if (lua_frames) fl_lua_frames = (FlLuaFrame *) lua_frames;")
     puts("    if (lua_depth) fl_lua_depth = lua_depth;")
     puts("    if (const_alloc) fl_const_alloc = (const bool *) const_alloc;")
-    puts("#if !FL_SPEC_TRACK_FRAME")
-    puts("    if (fl_lua_fn_map_n > 0) FakeluaRegisterFnMap((State *) s, &fl_lua_loc, fl_lua_fn_map, fl_lua_fn_map_n, file);")
-    puts("#endif")
+    puts("    FlRegisterFnMapIfNeeded((State *) s, fl_lua_fn_map, fl_lua_fn_map_n, file);")
     for i = 1, #sid_list do
         puts("    __fakelua_cache_sid_" .. tostring(i - 1) .. " = intern(s, " .. c_escape(sid_list[i]) .. ", " .. tostring(#sid_list[i]) .. ");")
     end

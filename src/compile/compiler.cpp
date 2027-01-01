@@ -98,6 +98,37 @@ ParseResult Compiler::CompileViaSelfhost(const std::string &compiler_path, const
 
     GenResult gr;
     gr.c_code = std::move(out.c_code);
+    {
+        constexpr std::string_view kGenMarker = "#line 1 \"<fakelua-generated>\"\n";
+        const size_t pos = gr.c_code.find(kGenMarker);
+        // 只有标记之前已经带上运行时（定义了 CVar）的 selfhost 产物才拆出函数体，
+        // 交给各 JIT 按后端重新拼装运行时。测试用的 worker 桩代码也会带这个标记，
+        // 但它自己定义了 CVar 且前面没有运行时；若再拼一次运行时会重复定义 CVar。
+        if (pos != std::string::npos && gr.c_code.find("typedef struct CVar") < pos) {
+            gr.c_body = gr.c_code.substr(pos + kGenMarker.size());
+        }
+    }
+    // selfhost worker 协议不传递 emit_line_directives，产物总是带 #line。
+    // 关闭该选项时在这里去掉所有 #line 行，与 C++ CGen 的行为保持一致。
+    if (!cfg.emit_line_directives) {
+        auto strip_line_directives = [](std::string &code) {
+            std::string out;
+            out.reserve(code.size());
+            size_t pos = 0;
+            while (pos < code.size()) {
+                size_t end = code.find('\n', pos);
+                if (end == std::string::npos) end = code.size();
+                else ++end;
+                size_t first = code.find_first_not_of(" \t", pos);
+                const bool is_line = first != std::string::npos && first < end && code.compare(first, 6, "#line ") == 0;
+                if (!is_line) out.append(code, pos, end - pos);
+                pos = end;
+            }
+            code.swap(out);
+        };
+        strip_line_directives(gr.c_code);
+        strip_line_directives(gr.c_body);
+    }
     gr.use_aot_manifest = true;
 
     if (need_c_jit && !cfg.disable_jit[JIT_TCC]) {

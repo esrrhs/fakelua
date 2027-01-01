@@ -1,4 +1,5 @@
 #include "jit/tcc_jit.h"
+#include "compile/c_runtime_header.h"
 #include "jit/code_binding.h"
 #include "jit/tcc_handle.h"
 #include "state/state.h"
@@ -14,8 +15,13 @@ void TccJitter::Compile(const ParseResult &pr, const GenResult &gr, const Compil
     const auto handle = std::make_shared<TCCHandle>(s_, cfg);
     ::TCCState *s = handle->GetTCCState();
 
-    LOG_DEBUG(s_, "engine", "TCC: compiling {} bytes of C code", gr.c_code.size());
-    if (tcc_compile_string(s, gr.c_code.c_str()) == -1) {
+    CRuntimeAssemblyOptions rt_opts;
+    rt_opts.jit_type = JIT_TCC;
+    rt_opts.freestanding = true;
+    rt_opts.emit_line_directives = cfg.emit_line_directives;
+    const std::string assembled = gr.c_body.empty() ? gr.c_code : AssembleCTranslationUnit(gr.c_body, rt_opts);
+    LOG_DEBUG(s_, "engine", "TCC: compiling {} bytes of C code", assembled.size());
+    if (tcc_compile_string(s, assembled.c_str()) == -1) {
         ThrowFakeluaException(std::format("TCC compile failed, tcc_compile_string failed for {}", pr.file_name));
     }
 

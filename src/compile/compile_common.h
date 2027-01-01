@@ -378,10 +378,10 @@ inline std::string FormatCInt64Literal(int64_t v) {
 
 inline std::string FormatCDoubleLiteral(double d) {
     if (std::isnan(d)) {
-        return "NAN";
+        return "(0.0 / 0.0)";
     }
     if (!std::isfinite(d)) {
-        return d < 0.0 ? "(-HUGE_VAL)" : "HUGE_VAL";
+        return d < 0.0 ? "(-(1.0 / 0.0))" : "(1.0 / 0.0)";
     }
     std::string s = std::format("{:.17g}", d);
     if (s.find('.') == std::string::npos && s.find('e') == std::string::npos && s.find('E') == std::string::npos) {
@@ -739,6 +739,8 @@ struct JitFunctionInfo {
 struct GenResult {
     // 生成的C代码字符串
     std::string c_code;
+    // 与后端无关的纯 C99 主体（不含标准库与运行时头），供各 JIT 后端按目标配置无宏拼装
+    std::string c_body;
     // 记录的C代码（全局变量、函数声明、函数实现，不含公共头部）。
     // 仅当 CompileConfig::record_c_code 为 true 时由 CGen 填充。
     std::string recorded_c_code;

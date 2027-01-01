@@ -1,4 +1,5 @@
 #include "jit/gcc_jit.h"
+#include "compile/c_runtime_header.h"
 #include "jit/code_binding.h"
 #include "jit/gcc_cache.h"
 #include "jit/gcc_handle.h"
@@ -154,13 +155,19 @@ void GccJitter::Compile(const ParseResult &pr, const GenResult &gr, const Compil
         if (!log_file.empty()) std::filesystem::remove(log_file, ec);
     };
 
+    CRuntimeAssemblyOptions rt_opts;
+    rt_opts.jit_type = JIT_GCC;
+    rt_opts.freestanding = false;
+    rt_opts.emit_line_directives = cfg.emit_line_directives;
+    const std::string assembled = gr.c_body.empty() ? gr.c_code : AssembleCTranslationUnit(gr.c_body, rt_opts);
+
     auto ensure_c_and_log = [&]() {
         ensure_workspace();
         if (!c_written) {
             if (std::ofstream ofs(c_file); !ofs.is_open()) {
                 ThrowFakeluaException(std::format("GCC compile failed, cannot open c file {}", c_file));
             } else {
-                ofs << gr.c_code;
+                ofs << assembled;
                 ofs.close();
             }
             c_written = true;
@@ -185,7 +192,7 @@ void GccJitter::Compile(const ParseResult &pr, const GenResult &gr, const Compil
     // keep the filesystem cache itself instrumented and directly testable.
     cache_config.enable_cache = false;
 #endif
-    GccCache cache(cache_config, compiler, gr.c_code, cfg.debug_mode);
+    GccCache cache(cache_config, compiler, assembled, cfg.debug_mode);
     std::string load_path;
     bool direct_cache_image = false;
     bool cache_hit = cache.RestoreForLoad(so_file, load_path, direct_cache_image, [&]() {
@@ -205,7 +212,6 @@ void GccJitter::Compile(const ParseResult &pr, const GenResult &gr, const Compil
     } dependency_cleanup{dep_file};
 
     const auto opt_flag = cfg.debug_mode ? "-O0" : "-O3";
-    const std::string jit_type_def = "-DFAKELUA_JIT_TYPE=" + std::to_string(static_cast<int>(JIT_GCC));
 
     auto append_includes_and_libs = [&](std::vector<std::string> &a, bool for_link) {
         for (const auto &path: s_->GetStateConfig().gcc_config.include_paths) {
@@ -322,7 +328,6 @@ void GccJitter::Compile(const ParseResult &pr, const GenResult &gr, const Compil
             compile_args.emplace_back("-fprofile-arcs");
             compile_args.emplace_back("-ftest-coverage");
             compile_args.emplace_back("-fprofile-update=atomic");
-            compile_args.emplace_back(jit_type_def);
             append_includes_and_libs(compile_args, false);
             compile_args.emplace_back("-o");
             compile_args.emplace_back(obj_file);
@@ -370,7 +375,6 @@ void GccJitter::Compile(const ParseResult &pr, const GenResult &gr, const Compil
             args.emplace_back("-MT");
             args.emplace_back("flua");
             args.emplace_back(opt_flag);
-            args.emplace_back(jit_type_def);
             append_includes_and_libs(args, true);
             args.emplace_back("-o");
             args.emplace_back(so_file);

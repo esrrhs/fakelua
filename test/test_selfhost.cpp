@@ -541,7 +541,7 @@ bool BuildExe(const std::filesystem::path &cfile_or_dir, const std::filesystem::
     objs.reserve(cfiles.size());
     for (size_t i = 0; i < cfiles.size(); ++i) {
         const auto obj = work / ("unit_" + std::to_string(i) + ".o");
-        if (RunShell(cc + " -O1 -DFAKELUA_JIT_TYPE=1 -c " + Q(cfiles[i].string()) + " -o " + Q(obj.string())) != 0) return false;
+        if (RunShell(cc + " -O1 -c " + Q(cfiles[i].string()) + " -o " + Q(obj.string())) != 0) return false;
         objs.push_back(obj);
     }
     const auto glue_o = work / "glue.o";
@@ -976,7 +976,6 @@ TCCState *CorpusTccCompile(const std::string &cfile, std::string &err) {
     tcc_set_options(t, "-nostdinc");
     tcc_set_options(t, "-nostdlib");
     tcc_set_output_type(t, TCC_OUTPUT_MEMORY);
-    tcc_define_symbol(t, "FAKELUA_JIT_TYPE", "0");
     if (tcc_add_file(t, cfile.c_str()) < 0) {
         err = "tcc_add_file failed";
         tcc_delete(t);
@@ -1242,7 +1241,7 @@ TEST(selfhost_spec, table_struct_spec_emit_and_run) {
 
     const std::string seed_c = SeedGenerateC(src);
     ASSERT_NE(seed_c.find("typedef struct flua_spec_"), std::string::npos);
-    ASSERT_NE(seed_c.find("SET_TABLE_SPEC"), std::string::npos);
+    ASSERT_NE(seed_c.find("FlNewTableSpec"), std::string::npos);
     ASSERT_NE(seed_c.find("flua_spec_09bc59f385567a6c"), std::string::npos) << "seed FNV name mismatch";
 
     FakeluaStateGuard guard;
@@ -1268,7 +1267,7 @@ TEST(selfhost_spec, table_struct_spec_emit_and_run) {
               0);
     const std::string self_text = ReadFile(self_c);
     ASSERT_NE(self_text.find("typedef struct flua_spec_"), std::string::npos);
-    ASSERT_NE(self_text.find("SET_TABLE_SPEC"), std::string::npos);
+    ASSERT_NE(self_text.find("FlNewTableSpec"), std::string::npos);
     ASSERT_NE(self_text.find("flua_spec_09bc59f385567a6c"), std::string::npos) << "selfhost FNV name mismatch vs seed";
 
     const auto seed_exe = work / "tbl_seed_exe";
@@ -1337,7 +1336,7 @@ TEST(selfhost_parity, corpus_runtime_seed_vs_selfhost) {
             const auto c = work / "x.c";
             const auto g = work / "x_glue.cpp";
             std::filesystem::remove(c);
-            const int rc = RunShell(Q(compiler_exe.string()) + " " + Q(path.string()) + " " + Q(c.string()) + " " + Q(g.string()) + " " +
+            const int rc = RunShell(Q(compiler_exe.string()) + " --jit_type=0 " + Q(path.string()) + " " + Q(c.string()) + " " + Q(g.string()) + " " +
                                     Q(runtime_hdr.string()) + " > " + Q((work / "cc.txt").string()) + " 2>&1");
             const bool self_compiled = rc == 0 && std::filesystem::exists(c);
             if (!seed_compiled && !self_compiled) {

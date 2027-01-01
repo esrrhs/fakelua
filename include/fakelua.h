@@ -416,6 +416,8 @@ struct CompileConfig {
     bool aot_mode = false;
     // 多文件 AOT 时的导出符号前缀（如 "u0_"）；单文件留空即保持无前缀。
     std::string aot_symbol_prefix;
+    // 生成的 C 代码是否输出 `#line` 预处理指令（默认 true；关闭后配合 freestanding 组装可产出零 `#` 指令的纯 C99）。
+    bool emit_line_directives = true;
     // flua 的 `--mode=kernel` 对应 CompileMode::Kernel。默认值不要改成 Kernel。
     CompileMode mode = CompileMode::Default;
 };

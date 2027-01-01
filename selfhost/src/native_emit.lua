@@ -12,9 +12,9 @@ function format_c_int64(v)
 end
 
 function format_c_double(d)
-    if d ~= d then return "NAN" end
-    if d == math.huge then return "HUGE_VAL" end
-    if d == -math.huge then return "(-HUGE_VAL)" end
+    if d ~= d then return "((float)(0.0 / 0.0))" end
+    if d == math.huge then return "(1.0 / 0.0)" end
+    if d == -math.huge then return "(-(1.0 / 0.0))" end
     local s = string.format("%.17g", d)
     if string.find(s, ".", 1, true) == nil and string.find(s, "e", 1, true) == nil and string.find(s, "E", 1, true) == nil then
         s = s .. ".0"
@@ -92,7 +92,7 @@ function format_native_cmp(left, right, lt, rt, op)
     local integer = left_is_int and left or right
     local floating = left_is_int and right or left
     if op == "==" or op == "~=" then
-        local eq = "FL_INT_FLOAT_EQUAL((" .. integer .. "), (" .. floating .. "))"
+        local eq = "FlIntFloatEqual((" .. integer .. "), (" .. floating .. "))"
         return (op == "==") and eq or ("!(" .. eq .. ")")
     end
     local rel
@@ -234,7 +234,7 @@ local function to_int_operand(cg, node, native_op)
     if t == TI_INT then return "(int64_t)(" .. native_op .. ")" end
     if t == TI_FLOAT then
         local itmp = cg.new_typed_temp("flua_native", "int64_t")
-        cg.emit("FlToIntChecked((" .. native_op .. "), " .. itmp .. ");")
+        cg.emit(itmp .. " = FlToIntChecked((" .. native_op .. "), &fl_spec_hint);")
         return itmp
     end
     return nil
@@ -247,13 +247,13 @@ local function compile_raw_native_arith(cg, left, right, op, result_type)
     if rn == nil then return nil end
 
     if op == "+" then
-        if result_type == TI_INT then return "FL_INT_ADD((" .. ln .. "), (" .. rn .. "))" end
+        if result_type == TI_INT then return "(int64_t)((uint64_t)(" .. ln .. ") + (uint64_t)(" .. rn .. "))" end
         return "((" .. ln .. ") + (" .. rn .. "))"
     elseif op == "-" then
-        if result_type == TI_INT then return "FL_INT_SUB((" .. ln .. "), (" .. rn .. "))" end
+        if result_type == TI_INT then return "(int64_t)((uint64_t)(" .. ln .. ") - (uint64_t)(" .. rn .. "))" end
         return "((" .. ln .. ") - (" .. rn .. "))"
     elseif op == "*" then
-        if result_type == TI_INT then return "FL_INT_MUL((" .. ln .. "), (" .. rn .. "))" end
+        if result_type == TI_INT then return "(int64_t)((uint64_t)(" .. ln .. ") * (uint64_t)(" .. rn .. "))" end
         return "((" .. ln .. ") * (" .. rn .. "))"
     elseif op == "/" then
         return "((double)(" .. ln .. ") / (double)(" .. rn .. "))"
@@ -262,18 +262,18 @@ local function compile_raw_native_arith(cg, left, right, op, result_type)
     elseif op == "//" then
         if result_type == TI_INT then
             local ntmp = cg.new_typed_temp("flua_native", "int64_t")
-            cg.emit("FlFloorDivInt((" .. ln .. "), (" .. rn .. "), " .. ntmp .. ");")
+            cg.emit(ntmp .. " = FlFloorDivInt((" .. ln .. "), (" .. rn .. "), &fl_spec_hint);")
             return ntmp
         end
         return "floor((double)(" .. ln .. ") / (double)(" .. rn .. "))"
     elseif op == "%" then
         if result_type == TI_INT then
             local ntmp = cg.new_typed_temp("flua_native", "int64_t")
-            cg.emit("FlModInt((" .. ln .. "), (" .. rn .. "), " .. ntmp .. ");")
+            cg.emit(ntmp .. " = FlModInt((" .. ln .. "), (" .. rn .. "), &fl_spec_hint);")
             return ntmp
         end
         local ntmp = cg.new_typed_temp("flua_native", "double")
-        cg.emit("FlModFloat((double)(" .. ln .. "), (double)(" .. rn .. "), " .. ntmp .. ");")
+        cg.emit(ntmp .. " = FlModFloat((double)(" .. ln .. "), (double)(" .. rn .. "));")
         return ntmp
     elseif op == "&" or op == "|" or op == "~" or op == "<<" or op == ">>" then
         local li = to_int_operand(cg, left, ln)
@@ -285,12 +285,12 @@ local function compile_raw_native_arith(cg, left, right, op, result_type)
         if op == "~" then return "((" .. li .. ") ^ (" .. ri .. "))" end
         if op == "<<" then
             local ntmp = cg.new_typed_temp("flua_native", "int64_t")
-            cg.emit("FlLShiftInt((" .. li .. "), (" .. ri .. "), " .. ntmp .. ");")
+            cg.emit(ntmp .. " = FlLShiftInt((" .. li .. "), (" .. ri .. "));")
             return ntmp
         end
         if op == ">>" then
             local ntmp = cg.new_typed_temp("flua_native", "int64_t")
-            cg.emit("FlRShiftInt((" .. li .. "), (" .. ri .. "), " .. ntmp .. ");")
+            cg.emit(ntmp .. " = FlRShiftInt((" .. li .. "), (" .. ri .. "));")
             return ntmp
         end
     end
@@ -302,13 +302,13 @@ local function compile_raw_native_unop(cg, right, op, operand_type)
         local rn = compile_numeric_exp(cg, right)
         if rn == nil then return nil end
         if op == "-" then
-            if operand_type == TI_INT then return "FL_INT_SUB(0, (" .. rn .. "))" end
+            if operand_type == TI_INT then return "(int64_t)(0ULL - (uint64_t)(" .. rn .. "))" end
             return "(-(" .. rn .. "))"
         end
         if op == "~" then
             if operand_type == TI_FLOAT then
                 local itmp = cg.new_typed_temp("flua_native", "int64_t")
-                cg.emit("FlToIntChecked((" .. rn .. "), " .. itmp .. ");")
+                cg.emit(itmp .. " = FlToIntChecked((" .. rn .. "), &fl_spec_hint);")
                 return "(~(" .. itmp .. "))"
             end
             return "(~((int64_t)(" .. rn .. ")))"
@@ -390,7 +390,7 @@ function compile_numeric_exp(cg, node)
         if node.op == "#" then
             local oc = cg.gen_single(node.e)
             local ntmp = cg.new_typed_temp("flua_native", "int64_t")
-            cg.emit("FlLenInt((" .. oc .. "), " .. ntmp .. ");")
+            cg.emit(ntmp .. " = FlLenInt((" .. oc .. "), &fl_spec_hint);")
             return ntmp
         end
         return compile_raw_native_unop(cg, node.e, node.op, get_type(cg, node.e))
@@ -437,7 +437,7 @@ function compile_native_cmp_cvar(cg, node)
     if rn == nil then while #cg.lines > saved[1] do cg.lines[#cg.lines] = nil end; while #cg.temps > saved[2] do cg.temps[#cg.temps] = nil end; return nil end
     local nb = format_native_cmp(ln, rn, lt, rt, op)
     local tmp = cg.new_typed_temp("flua_op")
-    cg.emit("SET_BOOL(" .. tmp .. ", " .. nb .. ");")
+    cg.emit(tmp .. " = (CVar){.type_ = VAR_BOOL, .flag_ = 0, .data_.b = (" .. nb .. ")};")
     return tmp
 end
 
@@ -513,7 +513,7 @@ function compile_cond_bool(cg, node)
     if cur ~= nil and cur.tag == "binop" and cmp_fn_c[cur.op] ~= nil then
         local l = cg.gen_single(cur.l)
         local r = cg.gen_single(cur.r)
-        return cmp_fn_c[cur.op] .. "(" .. l .. ", " .. r .. ")"
+        if cur.op == "==" or cur.op == "~=" then return cmp_fn_c[cur.op] .. "(" .. l .. ", " .. r .. ")" else return cmp_fn_c[cur.op] .. "(" .. l .. ", " .. r .. ", &fl_spec_hint)" end
     end
     return "FlIsTrue(" .. cg.gen_single(node) .. ")"
 end
@@ -538,20 +538,20 @@ function emit_typed_assign(cg, b, var_type, rhs_node, rhs_cvar_opt)
     local tmp = cg.new_typed_temp("flua_assign_tmp")
     cg.emit(tmp .. " = " .. rhs .. ";")
     if var_type == TI_FLOAT then
-        cg.emit("if (LIKELY(" .. tmp .. ".type_ == VAR_FLOAT)) {")
+        cg.emit("if (__builtin_expect(!!(" .. tmp .. ".type_ == VAR_FLOAT), 1)) {")
         cg.emit("    " .. cname .. " = " .. tmp .. ".data_.f;")
         cg.emit("} else if (" .. tmp .. ".type_ == VAR_INT) {")
         cg.emit("    " .. cname .. " = (double)" .. tmp .. ".data_.i;")
         cg.emit("} else {")
-        cg.emit('    FL_RAISE(_S, "attempt to assign non-numeric value to typed float variable");')
+        cg.emit('    FlRaise(_S, "attempt to assign non-numeric value to typed float variable", &fl_spec_hint);')
         cg.emit("}")
     else
-        cg.emit("if (LIKELY(" .. tmp .. ".type_ == VAR_INT)) {")
+        cg.emit("if (__builtin_expect(!!(" .. tmp .. ".type_ == VAR_INT), 1)) {")
         cg.emit("    " .. cname .. " = " .. tmp .. ".data_.i;")
         cg.emit("} else if (" .. tmp .. ".type_ == VAR_FLOAT) {")
         cg.emit("    " .. cname .. " = (int64_t)" .. tmp .. ".data_.f;")
         cg.emit("} else {")
-        cg.emit('    FL_RAISE(_S, "attempt to assign non-numeric value to typed int variable");')
+        cg.emit('    FlRaise(_S, "attempt to assign non-numeric value to typed int variable", &fl_spec_hint);')
         cg.emit("}")
     end
 end
@@ -616,7 +616,7 @@ function try_emit_typed_fornum(cg, stmt)
         if not is_const_step then
             ns = compile_numeric_exp(cg, stmt.step)
             cg.emit(stepv .. " = " .. ns .. ";")
-            cg.emit("if (UNLIKELY(" .. stepv .. " == 0)) { FL_RAISE(_S, \"'for' step is zero\"); }")
+            cg.emit("if (__builtin_expect(!!(" .. stepv .. " == 0), 0)) { FlRaise(_S, \"'for' step is zero\", &fl_spec_hint); }")
         end
         cg.emit(skipv .. " = FlForLimitToInt(" .. ne .. ", " .. step_expr .. ", &" .. endv .. ");")
         cg.emit("if (!" .. skipv .. ") {")
@@ -633,7 +633,7 @@ function try_emit_typed_fornum(cg, stmt)
         if loop_type == TI_INT then
             cg.emit(stopv .. " = 0;")
             if step_ival > 0 then
-                cg.emit("for (; " .. ctrl .. " <= " .. endv .. " && !" .. stopv .. "; " .. ctrl .. " >= INT64_MAX - " .. format_c_int64(step_ival - 1) .. " ? (" .. stopv .. " = 1) : (" .. ctrl .. " += " .. format_c_int64(step_ival) .. ")) {")
+                cg.emit("for (; " .. ctrl .. " <= " .. endv .. " && !" .. stopv .. "; " .. ctrl .. " >= FL_INT64_MAX - " .. format_c_int64(step_ival - 1) .. " ? (" .. stopv .. " = 1) : (" .. ctrl .. " += " .. format_c_int64(step_ival) .. ")) {")
             else
                 cg.emit("for (; " .. ctrl .. " >= " .. endv .. " && !" .. stopv .. "; " .. ctrl .. " <= (-9223372036854775807LL - 1LL) - (" .. format_c_int64(step_ival + 1) .. ") ? (" .. stopv .. " = 1) : (" .. ctrl .. " += " .. format_c_int64(step_ival) .. ")) {")
             end
@@ -647,7 +647,7 @@ function try_emit_typed_fornum(cg, stmt)
     elseif not float_end_to_int then
         ns = compile_numeric_exp(cg, stmt.step)
         cg.emit(stepv .. " = " .. cast_prefix .. "(" .. ns .. ");")
-        cg.emit("if (UNLIKELY(" .. stepv .. " == " .. zero_str .. ")) { FL_RAISE(_S, \"'for' step is zero\"); }")
+        cg.emit("if (__builtin_expect(!!(" .. stepv .. " == " .. zero_str .. "), 0)) { FlRaise(_S, \"'for' step is zero\", &fl_spec_hint); }")
         if loop_type == TI_INT then
             cg.emit(stopv .. " = 0;")
             cg.emit("for (; ((" .. stepv .. " > 0) ? (" .. ctrl .. " <= " .. endv .. ") : (" .. ctrl .. " >= " .. endv .. ")) && !" .. stopv .. "; " .. stopv .. " = !FlForIntAdvance(&" .. ctrl .. ", " .. stepv .. ")) {")
@@ -662,7 +662,7 @@ function try_emit_typed_fornum(cg, stmt)
 
     local b = stmt.binding
     if b.boxed then
-        cg.emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
+        cg.emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FlInConstInit());")
         cg.emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", " .. type_infer.box_native(ctrl, loop_type) .. ");")
     else
         local inferred = cg.snap[stmt] or TI_DYNAMIC
@@ -701,7 +701,7 @@ function emit_table_spec_write(cg, spec_name, obj_frag, desc, key_info, val_frag
     local idx = meta.idx_by_desc[desc]
     local tv = cg.new_typed_temp("flua_spec_val")
     cg.emit(tv .. " = " .. val_frag .. ";")
-    cg.emit("FL_SET_SPEC(" .. spec_name .. ", " .. obj_frag .. ", " .. f.c_field_name .. ", " .. tostring(idx) .. ", " .. tv .. ");")
+    cg.emit("{ CVar __flsv = (" .. tv .. "); FlCheckConstTable((" .. obj_frag .. "), &fl_spec_hint); (((" .. spec_name .. " *)(" .. obj_frag .. ").data_.t->spec)->" .. f.c_field_name .. ") = __flsv; (" .. obj_frag .. ").data_.t->spec_vals[" .. tostring(idx) .. "] = __flsv; }")
     if key_info.kind == "string" then
         local sid = cg.intern(key_info.key)
         cg.emit(obj_frag .. ".data_.t->spec_keys[" .. tostring(idx) .. "] = (CVar){.type_ = VAR_STRINGID, .data_.i = __fakelua_cache_sid_" .. tostring(sid) .. "};")
@@ -722,7 +722,7 @@ function emit_table_optional_fields(cg, t, spec_info)
         local sf = spec_info.fields[i]
         if sf.optional then
             local idx = i - 1
-            cg.emit("FL_SET_SPEC(" .. sn .. ", " .. t .. ", " .. sf.c_field_name .. ", " .. tostring(idx) .. ", kNil);")
+            cg.emit("{ CVar __flsv = kNil; FlCheckConstTable((" .. t .. "), &fl_spec_hint); (((" .. sn .. " *)(" .. t .. ").data_.t->spec)->" .. sf.c_field_name .. ") = __flsv; (" .. t .. ").data_.t->spec_vals[" .. tostring(idx) .. "] = __flsv; }")
             if sf.key_kind == "string" then
                 local sid = cg.intern(sf.key)
                 cg.emit(t .. ".data_.t->spec_keys[" .. tostring(idx) .. "] = (CVar){.type_ = VAR_STRINGID, .data_.i = __fakelua_cache_sid_" .. tostring(sid) .. "};")
@@ -765,7 +765,7 @@ function emit_local_stmt(cg, stmt, is_chunk)
             else
                 init_v = has_e and cg.gen_single(stmt.exps[i]) or "kNil"
             end
-            cg.emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FL_IN_CONST_INIT);")
+            cg.emit("CVar * " .. b.boxname .. " = FlAllocUpvalueBox(_S, FlInConstInit());")
             cg.emit("FlStoreUpvalueBox(_S, " .. b.boxname .. ", " .. init_v .. ");")
         else
             local bt = get_binding_type(cg, b)
@@ -797,7 +797,7 @@ function try_spec_field_read(cg, obj_node, obj_frag, field_name)
     local meta = cg.ir.spec_type_metadata[sp]
     local sf = meta ~= nil and meta.field_by_desc["S_" .. field_name] or nil
     if sf == nil then return nil end
-    return "FL_SPEC(" .. sp .. ", " .. obj_frag .. ", " .. sf.c_field_name .. ")"
+    return "(((" .. sp .. " *)(" .. obj_frag .. ").data_.t->spec)->" .. sf.c_field_name .. ")"
 end
 
 function try_spec_index_read(cg, obj_node, obj_frag, key_node)
@@ -807,7 +807,7 @@ function try_spec_index_read(cg, obj_node, obj_frag, key_node)
         local meta = cg.ir.spec_type_metadata[sp]
         local sf = meta ~= nil and meta.field_by_desc[lk.desc] or nil
         if sf ~= nil then
-            return "FL_SPEC(" .. sp .. ", " .. obj_frag .. ", " .. sf.c_field_name .. ")", lk
+            return "(((" .. sp .. " *)(" .. obj_frag .. ").data_.t->spec)->" .. sf.c_field_name .. ")", lk
         end
     end
     return nil, lk
