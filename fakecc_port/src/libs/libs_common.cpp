@@ -191,6 +191,12 @@ void fl_register_lib_ini(FakeluaState *s);
 void fl_register_lib_toml(FakeluaState *s);
 void fl_register_lib_url(FakeluaState *s);
 void fl_register_lib_xml(FakeluaState *s);
+void fl_register_lib_yaml(FakeluaState *s);
+void fl_register_lib_log(FakeluaState *s);
+void fl_register_lib_random(FakeluaState *s);
+void fl_register_lib_event(FakeluaState *s);
+void fl_register_lib_timer(FakeluaState *s);
+void fl_register_lib_runtime(FakeluaState *s);
 
 void fl_register_all_libs(FakeluaState *s) {
     fl_register_lib_json(s);
@@ -199,4 +205,10 @@ void fl_register_all_libs(FakeluaState *s) {
     fl_register_lib_toml(s);
     fl_register_lib_url(s);
     fl_register_lib_xml(s);
+    fl_register_lib_yaml(s);
+    fl_register_lib_log(s);
+    fl_register_lib_random(s);
+    fl_register_lib_event(s);
+    fl_register_lib_timer(s);
+    fl_register_lib_runtime(s);
 }
