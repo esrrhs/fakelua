@@ -104,6 +104,9 @@ static CVar fl_str_rep(VarClosure *cl, CVar args) {
         sep_len = sv->size_;
     }
     if (n <= 0) return flcc_string(s, "", 0);
+    if ((vs->size_ > 0 || sep_len > 0) && (n > 67108864LL || (int64_t) vs->size_ * n + (int64_t) sep_len * (n - 1) > 67108864LL)) {
+        FakeluaThrowError((State *) s, "resulting string too large");
+    }
     StrBuf sb;
     sb.init();
     for (int64_t i = 0; i < n; ++i) {
@@ -671,6 +674,9 @@ static void fl_format_quoted(StrBuf *sb, const CVar *vp) {
         sb->append((vp->raw_ & 1) ? "true" : "false");
     } else if (ty == VAR_NIL) {
         sb->append("nil");
+    } else {
+        sb->destroy();
+        FakeluaThrowError((State *) g_active_state, "value has no literal form");
     }
 }
 
@@ -718,12 +724,15 @@ static void fl_format_one(FakeluaState *s, StrBuf *out, char *spec, int si, char
     if (conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G' || conv == 'a' || conv == 'A') { spec[si++] = conv; spec[si] = 0; fl_fmt_append_f(s, out, spec, v); return; }
     if (conv == 'q') { fl_format_quoted(out, &v); return; }
     if (conv == 'p') {
-        if (v.type_ == VAR_TABLE || v.type_ == VAR_CLOSURE) {
+        if (v.type_ == VAR_INT || v.type_ == VAR_CLOSURE) {
             char tmp[64];
             int n = snprintf(tmp, sizeof(tmp), "%p", (void *) (uintptr_t) v.raw_);
             if (n > 0) out->append_n(tmp, (size_t) n);
-        } else {
+        } else if (v.type_ == VAR_NIL) {
             out->append("(null)");
+        } else {
+            out->destroy();
+            FakeluaThrowError((State *) s, "bad argument to 'format' (invalid %p value)");
         }
         return;
     }
@@ -778,12 +787,13 @@ static CVar fl_str_format(VarClosure *cl, CVar args) {
 
 static int fl_pack_get_num(const char **fmt, int def_val) {
     if (!fl_ch_digit((unsigned char) **fmt)) return def_val;
-    int a = 0;
+    int64_t a = 0;
     while (fl_ch_digit((unsigned char) **fmt)) {
         a = a * 10 + (**fmt - '0');
+        if (a > 67108864LL) FakeluaThrowError((State *) g_active_state, "format result too large");
         (*fmt)++;
     }
-    return a;
+    return (int) a;
 }
 
 static void fl_pack_int(StrBuf *sb, uint64_t val, int sz, bool little, bool is_signed) {
@@ -812,7 +822,7 @@ static int fl_pack_item_size(char opt, const char **p) {
     if (opt == 'h' || opt == 'H') return 2;
     if (opt == 'l' || opt == 'L' || opt == 'j' || opt == 'J' || opt == 'T' || opt == 'd' || opt == 'n') return 8;
     if (opt == 'f') return 4;
-    if (opt == 'i' || opt == 'I') return fl_pack_get_num(p, 4);
+    if (opt == 'i' || opt == 'I') { int sz = fl_pack_get_num(p, 4); if (sz < 1 || sz > 8) FakeluaThrowError((State *) g_active_state, "integral size out of limits"); return sz; }
     if (opt == 'c') return fl_pack_get_num(p, 0);
     return 0;
 }

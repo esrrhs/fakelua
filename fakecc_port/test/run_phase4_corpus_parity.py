@@ -143,6 +143,8 @@ def test_one(item):
     c_rc, c_out, c_err = run_bin(CPP_FLUA, wrapped_path, run_cwd, timeout)
 
     if mode == "syntax":
+        if c_rc != 0 and "SemanticAnalysis" in c_err:
+            return (rel_path, top_dir, "skip_cpp_only", "parser-only syntax fixture (fails C++ SemanticAnalysis)", "")
         p_rc, p_out, p_err = run_bin(PORT_FLUA, wrapped_path, run_cwd, timeout)
         if (c_rc != 0) == (p_rc != 0):
             return (rel_path, top_dir, "pass", "syntax_parity", "")

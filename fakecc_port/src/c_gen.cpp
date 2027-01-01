@@ -26,6 +26,10 @@ typedef struct CgFuncCtx {
     int upval_count;
     int upval_cap;
     int scope_depth;
+    char lbl_names[64][64];
+    int lbl_ids[64];
+    int lbl_depths[64];
+    int lbl_count;
     bool is_vararg;
     StrBuf body;
 } CgFuncCtx;
@@ -633,13 +637,37 @@ public:
             return;
         }
         if (st->kind == STMT_ASSIGN) {
+            char lhs_tbl[32][32];
+            char lhs_key[32][32];
+            int n_lhs = st->lhs_count;
+            if (n_lhs > 1 && n_lhs <= 32) {
+                for (int i = 0; i < n_lhs; ++i) {
+                    AstExpr *t = st->lhs[i];
+                    if (t->kind == EXPR_INDEX) {
+                        this->emit_expr_single(t->left, lhs_tbl[i], 32);
+                        this->emit_expr_single(t->right, lhs_key[i], 32);
+                    } else if (t->kind == EXPR_FIELD) {
+                        this->emit_expr_single(t->left, lhs_tbl[i], 32);
+                        snprintf(lhs_key[i], 32, "_fk%d", this->alloc_var_id());
+                        b->append("CVar "); b->append(lhs_key[i]); b->append(" = FlMakeString(");
+                        b->append_c_escaped(t->sval, (size_t) t->slen);
+                        b->append(", "); b->append_int(t->slen); b->append(");\n");
+                    }
+                }
+            }
             char rhs_arr[32];
             snprintf(rhs_arr, sizeof(rhs_arr), "_ar%d", this->alloc_var_id());
             this->emit_rhs_expand(st->rhs, st->rhs_count, st->lhs_count, rhs_arr);
             for (int i = 0; i < st->lhs_count; ++i) {
                 char elem[48];
                 snprintf(elem, sizeof(elem), "%s[%d]", rhs_arr, i);
-                this->emit_store_target(st->lhs[i], elem);
+                if (n_lhs > 1 && n_lhs <= 32 && (st->lhs[i]->kind == EXPR_INDEX || st->lhs[i]->kind == EXPR_FIELD)) {
+                    b->append("FlSetTable(_S, "); b->append(lhs_tbl[i]);
+                    b->append(", "); b->append(lhs_key[i]);
+                    b->append(", "); b->append(elem); b->append(");\n");
+                } else {
+                    this->emit_store_target(st->lhs[i], elem);
+                }
             }
             return;
         }
@@ -773,7 +801,7 @@ public:
             b->append("    "); b->append(si_v); b->append(" = "); b->append(stv); b->append(".data_.i;\n");
             b->append("    if ("); b->append(si_v); b->append(" == 0) FlRaise(_S, \"'for' step is zero\", &fl_spec_hint);\n");
             b->append("    if ("); b->append(ev); b->append(".type_ == VAR_INT) "); b->append(li_v); b->append(" = "); b->append(ev); b->append(".data_.i;\n");
-            b->append("    else { if (!FlForLimitToInt("); b->append(ev); b->append(".data_.f, "); b->append(si_v); b->append(", &"); b->append(li_v); b->append(")) { "); b->append(ci_v); b->append(" = 1; "); b->append(li_v); b->append(" = 0; "); b->append(si_v); b->append(" = 1; } }\n");
+            b->append("    else { if (FlForLimitToInt("); b->append(ev); b->append(".data_.f, "); b->append(si_v); b->append(", &"); b->append(li_v); b->append(")) { "); b->append(ci_v); b->append(" = 1; "); b->append(li_v); b->append(" = 0; "); b->append(si_v); b->append(" = 1; } }\n");
             b->append("} else {\n");
             b->append("    "); b->append(cf_v); b->append(" = ("); b->append(sv); b->append(".type_ == VAR_INT) ? (double)"); b->append(sv); b->append(".data_.i : "); b->append(sv); b->append(".data_.f;\n");
             b->append("    "); b->append(lf_v); b->append(" = ("); b->append(ev); b->append(".type_ == VAR_INT) ? (double)"); b->append(ev); b->append(".data_.i : "); b->append(ev); b->append(".data_.f;\n");
@@ -788,10 +816,15 @@ public:
             b->append("        if (("); b->append(si_v); b->append(" > 0 && "); b->append(ci_v); b->append(" > "); b->append(li_v);
             b->append(") || ("); b->append(si_v); b->append(" < 0 && "); b->append(ci_v); b->append(" < "); b->append(li_v); b->append(")) break;\n");
             b->append("    } else {\n");
-            b->append("        if (!_f_first"); b->append_int(fid); b->append(") { "); b->append(cf_v); b->append(" += "); b->append(sf_v); b->append("; }\n");
-            b->append("        _f_first"); b->append_int(fid); b->append(" = false;\n");
-            b->append("        if (("); b->append(sf_v); b->append(" > 0.0 && "); b->append(cf_v); b->append(" > "); b->append(lf_v);
+            b->append("        if (_f_first"); b->append_int(fid); b->append(") {\n");
+            b->append("            _f_first"); b->append_int(fid); b->append(" = false;\n");
+            b->append("            if (("); b->append(sf_v); b->append(" > 0.0 && "); b->append(lf_v); b->append(" < "); b->append(cf_v);
             b->append(") || ("); b->append(sf_v); b->append(" < 0.0 && "); b->append(cf_v); b->append(" < "); b->append(lf_v); b->append(")) break;\n");
+            b->append("        } else {\n");
+            b->append("            "); b->append(cf_v); b->append(" += "); b->append(sf_v); b->append(";\n");
+            b->append("            if (("); b->append(sf_v); b->append(" > 0.0 && !("); b->append(cf_v); b->append(" <= "); b->append(lf_v);
+            b->append(")) || ("); b->append(sf_v); b->append(" < 0.0 && !("); b->append(cf_v); b->append(" >= "); b->append(lf_v); b->append("))) break;\n");
+            b->append("        }\n");
             b->append("    }\n");
 
             int saved_locals = this->cur->local_count;
@@ -901,11 +934,21 @@ public:
             return;
         }
         if (st->kind == STMT_GOTO) {
-            b->append("goto __lua_lbl_"); b->append(st->str); b->append(";\n");
+            int lid = -1;
+            for (int k = this->cur->lbl_count - 1; k >= 0; --k) {
+                if (strcmp(this->cur->lbl_names[k], st->str) == 0) { lid = this->cur->lbl_ids[k]; break; }
+            }
+            if (lid >= 0) { b->append("goto __lua_lbl_"); b->append_int(lid); b->append(";\n"); }
+            else { b->append("goto __lua_lbl_"); b->append(st->str); b->append(";\n"); }
             return;
         }
         if (st->kind == STMT_LABEL) {
-            b->append("__lua_lbl_"); b->append(st->str); b->append(": ;\n");
+            int lid = -1;
+            for (int k = this->cur->lbl_count - 1; k >= 0; --k) {
+                if (strcmp(this->cur->lbl_names[k], st->str) == 0) { lid = this->cur->lbl_ids[k]; break; }
+            }
+            if (lid >= 0) { b->append("__lua_lbl_"); b->append_int(lid); b->append(": ;\n"); }
+            else { b->append("__lua_lbl_"); b->append(st->str); b->append(": ;\n"); }
             return;
         }
     }
@@ -913,13 +956,23 @@ public:
     void emit_block(AstBlock *block, bool new_scope) {
         StrBuf *b = &this->cur->body;
         int saved_locals = this->cur->local_count;
+        int saved_lbls = this->cur->lbl_count;
         if (new_scope) {
             this->cur->scope_depth++;
             b->append("{\n");
         }
         for (int i = 0; i < block->count; ++i) {
+            if (block->stmts[i]->kind == STMT_LABEL && this->cur->lbl_count < 64) {
+                int idx = this->cur->lbl_count++;
+                snprintf(this->cur->lbl_names[idx], 64, "%s", block->stmts[i]->str);
+                this->cur->lbl_ids[idx] = this->alloc_lbl_id();
+                this->cur->lbl_depths[idx] = this->cur->scope_depth;
+            }
+        }
+        for (int i = 0; i < block->count; ++i) {
             this->emit_stmt(block->stmts[i], block, i);
         }
+        this->cur->lbl_count = saved_lbls;
         if (new_scope) {
             for (int i = this->cur->local_count - 1; i >= saved_locals; --i) {
                 if (this->cur->locals[i].is_close) {

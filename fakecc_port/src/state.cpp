@@ -1452,7 +1452,12 @@ static CVar fl_table_concat(VarClosure *cl, CVar args_multi) {
     sb.init();
     for (int64_t i = start_i; i <= end_j; ++i) {
         if (i > start_i && sep_len > 0) sb.append_n(sep, (size_t) sep_len);
-        CVar sv = fl_value_to_string(s, fl_table_rawget(t, flcc_int(i)));
+        CVar elem = fl_table_rawget(t, flcc_int(i));
+        if (elem.type_ != VAR_STRING && elem.type_ != VAR_INT && elem.type_ != VAR_FLOAT) {
+            sb.destroy();
+            FakeluaThrowError((State *) s, "invalid value in table for 'concat'");
+        }
+        CVar sv = fl_value_to_string(s, elem);
         if (sv.type_ == VAR_STRING && cvar_s(sv)) {
             sb.append_n(cvar_s(sv)->data_, (size_t) cvar_s(sv)->size_);
         }
@@ -1487,10 +1492,16 @@ static CVar fl_string_sub(VarClosure *cl, CVar args_multi) {
     }
     VarString *vs = cvar_s(m->vars[0]);
     int64_t len = vs->size_;
-    int64_t i = m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1]);
-    int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL)
-                    ? (m->vars[2].type_ == VAR_INT ? cvar_i(m->vars[2]) : (int64_t) cvar_f(m->vars[2]))
-                    : len;
+    int64_t i = 0;
+    if (m->vars[1].type_ == VAR_INT) i = cvar_i(m->vars[1]);
+    else if (m->vars[1].type_ == VAR_FLOAT && fl_double_fits_int64(cvar_f(m->vars[1]), &i)) {}
+    else FakeluaThrowError((State *) s, "bad argument #2 to 'string.sub' (number has no integer representation)");
+    int64_t j = len;
+    if (m->count >= 3 && m->vars[2].type_ != VAR_NIL) {
+        if (m->vars[2].type_ == VAR_INT) j = cvar_i(m->vars[2]);
+        else if (m->vars[2].type_ == VAR_FLOAT && fl_double_fits_int64(cvar_f(m->vars[2]), &j)) {}
+        else FakeluaThrowError((State *) s, "bad argument #3 to 'string.sub' (number has no integer representation)");
+    }
     if (i < 0) i = len + i + 1;
     if (j < 0) j = len + j + 1;
     if (i < 1) i = 1;

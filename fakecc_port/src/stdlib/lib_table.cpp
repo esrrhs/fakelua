@@ -141,9 +141,16 @@ static CVar fl_tbl_create(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'table.create' (number expected)");
     int64_t nseq = fl_m_int(s, m->vars[0], "table.create");
-    int64_t nrec = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? fl_m_int(s, m->vars[1], "table.create") : 0;
-    if (nseq < 0 || nrec < 0) FakeluaThrowError((State *) s, "bad argument to 'table.create' (out of range)");
-    return fl_table_new(s);
+    if (nseq < 0 || nseq > 10000000) FakeluaThrowError((State *) s, "bad argument #1 to 'table.create' (out of range)");
+    CVar tbl = fl_table_new(s);
+    if (m->count >= 2 && m->vars[1].type_ != VAR_NIL) {
+        VarTable *t = cvar_t(tbl);
+        CVar defv = m->vars[1];
+        for (int64_t i = 1; i <= nseq; ++i) {
+            fl_table_rawset(s, t, flcc_int(i), defv);
+        }
+    }
+    return tbl;
 }
 
 void fl_register_lib_table(FakeluaState *s) {
