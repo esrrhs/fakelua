@@ -163,7 +163,11 @@ static CVar fl_file_write(VarClosure *cl, CVar args) {
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'write'");
     FILE *fp = fl_io_get_fp(s, m->vars[0], false);
     for (uint32_t i = 1; i < m->count; ++i) {
-        CVar sv = fl_value_to_string(s, m->vars[i]);
+        CVar av = m->vars[i];
+        if (av.type_ != VAR_STRING && av.type_ != VAR_INT && av.type_ != VAR_FLOAT) {
+            FakeluaThrowError((State *) s, "bad argument to 'write' (string expected)");
+        }
+        CVar sv = fl_value_to_string(s, av);
         if (sv.type_ == VAR_STRING && cvar_s(sv)) {
             fwrite(cvar_s(sv)->data_, 1, (size_t) cvar_s(sv)->size_, fp);
         }
@@ -262,6 +266,7 @@ static CVar fl_file_setvbuf(VarClosure *cl, CVar args) {
         int64_t v = m->vars[2].type_ == VAR_INT ? cvar_i(m->vars[2]) : (int64_t) cvar_f(m->vars[2]);
         if (v > 0) sz = (size_t) v;
     }
+    if (sz > 16u * 1024u * 1024u) FakeluaThrowError((State *) s, "buffer size too large in 'setvbuf'");
     if (setvbuf(fp, (char *) 0, imode, sz) != 0) return flcc_nil();
     return m->vars[0];
 }
@@ -282,8 +287,13 @@ static CVar fl_io_open(VarClosure *cl, CVar args) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'io.open' (string expected)");
     }
     const char *path = fl_cvar_cstr(s, m->vars[0], (int *) 0);
-    const char *mode = (m->count >= 2 && m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1]))
-                           ? fl_cvar_cstr(s, m->vars[1], (int *) 0) : "r";
+    const char *mode = "r";
+    if (m->count >= 2 && m->vars[1].type_ != VAR_NIL) {
+        if (m->vars[1].type_ != VAR_STRING || !cvar_s(m->vars[1])) {
+            FakeluaThrowError((State *) s, "bad argument #2 to 'io.open' (string expected)");
+        }
+        mode = fl_cvar_cstr(s, m->vars[1], (int *) 0);
+    }
     FILE *fp = fopen(path, mode);
     if (!fp) {
         CVar res = FakeluaAllocMultiCVar((State *) s, 2);

@@ -376,10 +376,17 @@ public:
         else if (this->match_char('~')) uop = OP_BNOT;
 
         if (uop != 0) {
-            AstExpr *ue = ast_new_expr(this->pool, EXPR_UNARY, line);
-            ue->op = uop;
-            ue->left = this->parse_expr(12);
-            lhs = ue;
+            AstExpr *sub = this->parse_expr(12);
+            if (uop == OP_UNM && sub && sub->kind == EXPR_FLOAT && sub->fval == 9223372036854775808.0) {
+                AstExpr *ie = ast_new_expr(this->pool, EXPR_INT, line);
+                ie->ival = (-9223372036854775807LL - 1LL);
+                lhs = ie;
+            } else {
+                AstExpr *ue = ast_new_expr(this->pool, EXPR_UNARY, line);
+                ue->op = uop;
+                ue->left = sub;
+                lhs = ue;
+            }
         } else {
             lhs = this->parse_simple_expr();
         }
@@ -391,7 +398,7 @@ public:
             if (bop == 0 || lprec < min_prec) break;
             int op_line = this->cur.line;
             this->advance();
-            AstExpr *rhs = this->parse_expr(rprec);
+            AstExpr *rhs = this->parse_expr(rprec + 1);
             AstExpr *be = ast_new_expr(this->pool, EXPR_BINARY, op_line);
             be->op = bop;
             be->left = lhs;

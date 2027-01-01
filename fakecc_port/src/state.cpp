@@ -715,6 +715,22 @@ CVar FakeluaCallClosureHost(State *s_raw, CVar cl_var, int argc, const CVar *arg
     typedef CVar (*Fn6)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar);
     typedef CVar (*Fn7)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
     typedef CVar (*Fn8)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn9)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn10)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn11)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn12)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn13)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn14)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn15)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn16)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn17)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn18)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn19)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn20)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn21)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn22)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn23)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn24)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
 
     if (expected == 0) ret = ((Fn0) addr)(cl);
     else if (expected == 1) ret = ((Fn1) addr)(cl, call_args[0]);
@@ -725,9 +741,25 @@ CVar FakeluaCallClosureHost(State *s_raw, CVar cl_var, int argc, const CVar *arg
     else if (expected == 6) ret = ((Fn6) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5]);
     else if (expected == 7) ret = ((Fn7) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6]);
     else if (expected == 8) ret = ((Fn8) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7]);
+    else if (expected == 9) ret = ((Fn9) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8]);
+    else if (expected == 10) ret = ((Fn10) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9]);
+    else if (expected == 11) ret = ((Fn11) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10]);
+    else if (expected == 12) ret = ((Fn12) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11]);
+    else if (expected == 13) ret = ((Fn13) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12]);
+    else if (expected == 14) ret = ((Fn14) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12], call_args[13]);
+    else if (expected == 15) ret = ((Fn15) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12], call_args[13], call_args[14]);
+    else if (expected == 16) ret = ((Fn16) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12], call_args[13], call_args[14], call_args[15]);
+    else if (expected == 17) ret = ((Fn17) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12], call_args[13], call_args[14], call_args[15], call_args[16]);
+    else if (expected == 18) ret = ((Fn18) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12], call_args[13], call_args[14], call_args[15], call_args[16], call_args[17]);
+    else if (expected == 19) ret = ((Fn19) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12], call_args[13], call_args[14], call_args[15], call_args[16], call_args[17], call_args[18]);
+    else if (expected == 20) ret = ((Fn20) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12], call_args[13], call_args[14], call_args[15], call_args[16], call_args[17], call_args[18], call_args[19]);
+    else if (expected == 21) ret = ((Fn21) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12], call_args[13], call_args[14], call_args[15], call_args[16], call_args[17], call_args[18], call_args[19], call_args[20]);
+    else if (expected == 22) ret = ((Fn22) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12], call_args[13], call_args[14], call_args[15], call_args[16], call_args[17], call_args[18], call_args[19], call_args[20], call_args[21]);
+    else if (expected == 23) ret = ((Fn23) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12], call_args[13], call_args[14], call_args[15], call_args[16], call_args[17], call_args[18], call_args[19], call_args[20], call_args[21], call_args[22]);
+    else if (expected == 24) ret = ((Fn24) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7], call_args[8], call_args[9], call_args[10], call_args[11], call_args[12], call_args[13], call_args[14], call_args[15], call_args[16], call_args[17], call_args[18], call_args[19], call_args[20], call_args[21], call_args[22], call_args[23]);
     else {
         g_active_state = prev_state;
-        FakeluaThrowError((State *) s, "host call > 8 fixed args not yet wired");
+        FakeluaThrowError((State *) s, "host call > 24 fixed args not yet wired");
     }
 
     g_active_state = prev_state;
@@ -1035,6 +1067,9 @@ static CVar fl_bi_tonumber(VarClosure *cl, CVar args_multi) {
             char *be = (char *) 0;
             long long bv = strtoll(bs, &be, 10);
             if (be && be != bs && *be == 0) base64 = (int64_t) bv;
+            else FakeluaThrowError((State *) s, "bad argument #2 to 'tonumber' (number expected)");
+        } else {
+            FakeluaThrowError((State *) s, "bad argument #2 to 'tonumber' (number expected)");
         }
         if (base64 < 2 || base64 > 36) return flcc_nil();
         int base = (int) base64;
@@ -1613,7 +1648,7 @@ static CVar fl_table_unpack(VarClosure *cl, CVar args_multi) {
     VarTable *t = cvar_t(m->vars[0]);
     int64_t i = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? fl_m_int(s, m->vars[1], "table.unpack") : 1;
     int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? fl_m_int(s, m->vars[2], "table.unpack") : fl_table_rawlen(t);
-    if (j >= i && (j - i) > 1000000LL) FakeluaThrowError((State *) s, "too many results to unpack");
+    if (j >= i && ((uint64_t) j - (uint64_t) i) > 1000000ULL) FakeluaThrowError((State *) s, "too many results to unpack");
     int64_t cnt = j >= i ? (j - i + 1) : 0;
     CVar res = FakeluaAllocMultiCVar((State *) s, (int) cnt);
     for (int64_t k = 0; k < cnt; ++k) {

@@ -31,13 +31,20 @@ static CVar fl_table_move(VarClosure *cl, CVar args) {
         FakeluaThrowError((State *) s, "bad argument to 'table.move'");
     }
     CVar a1 = m->vars[0];
-    int64_t f = m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1]);
-    int64_t e = m->vars[2].type_ == VAR_INT ? cvar_i(m->vars[2]) : (int64_t) cvar_f(m->vars[2]);
-    int64_t t_idx = m->vars[3].type_ == VAR_INT ? cvar_i(m->vars[3]) : (int64_t) cvar_f(m->vars[3]);
+    int64_t f = fl_m_int(s, m->vars[1], "table.move");
+    int64_t e = fl_m_int(s, m->vars[2], "table.move");
+    int64_t t_idx = fl_m_int(s, m->vars[3], "table.move");
     CVar a2 = (m->count >= 5 && m->vars[4].type_ != VAR_NIL) ? m->vars[4] : a1;
     if (a2.type_ != VAR_TABLE) FakeluaThrowError((State *) s, "bad argument #5 to 'table.move' (table expected)");
     if (e >= f) {
-        int64_t n = e - f + 1;
+        uint64_t span = (uint64_t) e - (uint64_t) f;
+        if (span >= 9223372036854775807ULL) {
+            FakeluaThrowError((State *) s, "too many elements to move");
+        }
+        int64_t n = (int64_t) span + 1;
+        if (t_idx > 9223372036854775807LL - (int64_t) span) {
+            FakeluaThrowError((State *) s, "destination wrap around");
+        }
         if (t_idx > e || t_idx <= f || cvar_t(a1) != cvar_t(a2)) {
             for (int64_t i = 0; i < n; ++i) {
                 CVar v = FakeluaMetaGetTable((State *) s, a1, flcc_int(f + i));
