@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_DIR="$SCRIPT_DIR/build"
-FAKECC="${FAKECC:-/workspace/github/fakecc/.worktrees/fix-o1-16b-struct-arg/build/fakecc}"
+FAKECC="${FAKECC:-/workspace/github/fakecc/.worktrees/fix-agg-call-ret-segfault/build/fakecc}"
 
 if [ ! -x "$FAKECC" ]; then
     echo "error: FAKECC binary not found or not executable: $FAKECC" >&2
@@ -88,7 +88,7 @@ LIB_SRCS=(
     "$SCRIPT_DIR/src/gcc_jit.cpp"
 )
 
-OPT_LEVEL="${OPT_LEVEL:--O0}"
+OPT_LEVEL="${OPT_LEVEL:--O1}"
 
 # 3. Combine library sources into single TU for both flua and libfakelua_cc.a
 {
