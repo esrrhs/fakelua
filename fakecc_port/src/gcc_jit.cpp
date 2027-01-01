@@ -80,6 +80,14 @@ int flcc_compile_string(FakeluaState *s, const char *code, const char *chunk_nam
     StrBuf c_unit;
     c_unit.init_cap(262144);
     cg.generate_c_unit(root, &c_unit);
+    if (cg.has_err) {
+        snprintf(s->last_error, sizeof(s->last_error), "compile error (%s): %s", chunk_name, cg.err_msg);
+        c_unit.destroy();
+        ast_pool_destroy(&pool);
+        lex.destroy();
+        cg.destroy();
+        return -1;
+    }
     if (cg.pkg_name[0]) {
         snprintf(s->current_package, sizeof(s->current_package), "%s", cg.pkg_name);
     }

@@ -501,26 +501,36 @@ public:
         }
         AstStmt *st = ast_new_stmt(this->pool, STMT_LOCAL, line);
         const char **names = (const char **) 0;
+        int *attrs = (int *) 0;
         int cnt = 0;
         int cap = 0;
         while (!this->has_err) {
             const char *nm = this->expect_ident("local variable name");
-            // Optional Lua 5.4 attribute <const> / <close>
+            int attr = 0;
             if (this->match_char('<')) {
-                this->expect_ident("attribute");
+                const char *an = this->expect_ident("attribute");
                 this->expect_char('>', "'>'");
+                if (strcmp(an, "const") == 0) attr = 1;
+                else if (strcmp(an, "close") == 0) attr = 2;
+                else this->set_error("unknown variable attribute");
             }
             if (cnt >= cap) {
                 int ncap = cap == 0 ? 4 : cap * 2;
                 const char **nn = (const char **) ast_alloc(this->pool, (size_t) ncap * sizeof(const char *));
+                int *na = (int *) ast_alloc(this->pool, (size_t) ncap * sizeof(int));
                 if (names) memcpy(nn, names, (size_t) cnt * sizeof(const char *));
+                if (attrs) memcpy(na, attrs, (size_t) cnt * sizeof(int));
                 names = nn;
+                attrs = na;
                 cap = ncap;
             }
-            names[cnt++] = nm;
+            names[cnt] = nm;
+            attrs[cnt] = attr;
+            cnt++;
             if (!this->match_char(',')) break;
         }
         st->names = names;
+        st->name_attrs = attrs;
         st->name_count = cnt;
         if (this->match_char('=')) {
             st->rhs = this->parse_expr_list(&st->rhs_count);
@@ -567,15 +577,42 @@ public:
         if (this->is_block_end()) return (AstStmt *) 0;
         int line = this->cur.line;
 
-        // fakelua extension: package "main"
+        // fakelua extension: package "Pkg" | package("Pkg") | package = "Pkg"
         if (this->check(TK_IDENT) && this->cur.text_len == 7 &&
-            memcmp(this->cur.text, "package", 7) == 0 &&
-            this->peek_next().kind == TK_STRING) {
-            this->advance(); // package
-            Token pkg = this->advance();
-            AstStmt *st = ast_new_stmt(this->pool, STMT_PACKAGE, line);
-            st->str = pkg.text;
-            return st;
+            memcmp(this->cur.text, "package", 7) == 0) {
+            int nk = this->peek_next().kind;
+            if (nk == TK_STRING) {
+                this->advance();
+                Token pkg = this->advance();
+                AstStmt *st = ast_new_stmt(this->pool, STMT_PACKAGE, line);
+                st->str = pkg.text;
+                return st;
+            }
+            if (nk == TK_CHAR_BASE + '(') {
+                this->advance(); // package
+                this->advance(); // '('
+                if (this->check(TK_STRING)) {
+                    Token pkg = this->advance();
+                    this->expect_char(')', "')'");
+                    AstStmt *st = ast_new_stmt(this->pool, STMT_PACKAGE, line);
+                    st->str = pkg.text;
+                    return st;
+                }
+                this->set_error("expected package name string");
+                return ast_new_stmt(this->pool, STMT_PACKAGE, line);
+            }
+            if (nk == TK_CHAR_BASE + '=') {
+                this->advance(); // package
+                this->advance(); // '='
+                if (this->check(TK_STRING)) {
+                    Token pkg = this->advance();
+                    AstStmt *st = ast_new_stmt(this->pool, STMT_PACKAGE, line);
+                    st->str = pkg.text;
+                    return st;
+                }
+                this->set_error("expected package name string");
+                return ast_new_stmt(this->pool, STMT_PACKAGE, line);
+            }
         }
 
         if (this->check(TK_IF)) return this->parse_if_stmt();

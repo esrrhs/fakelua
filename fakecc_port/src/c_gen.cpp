@@ -6,6 +6,8 @@ typedef struct CgLocal {
     char c_name[48];
     int scope_depth;
     bool is_boxed;
+    bool is_const;
+    bool is_close;
 } CgLocal;
 
 typedef struct CgUpval {
@@ -37,6 +39,8 @@ public:
     int next_var_id;
     int next_lbl_id;
     char pkg_name[128];
+    bool has_err;
+    char err_msg[256];
 
     void init() {
         this->protos.init_cap(4096);
@@ -46,6 +50,8 @@ public:
         this->next_var_id = 0;
         this->next_lbl_id = 0;
         this->pkg_name[0] = 0;
+        this->has_err = false;
+        this->err_msg[0] = 0;
     }
 
     void destroy() {
@@ -73,6 +79,8 @@ public:
         snprintf(ctx->locals[idx].c_name, sizeof(ctx->locals[idx].c_name), "_lv%d", this->alloc_var_id());
         ctx->locals[idx].scope_depth = ctx->scope_depth;
         ctx->locals[idx].is_boxed = boxed;
+        ctx->locals[idx].is_const = false;
+        ctx->locals[idx].is_close = false;
         return idx;
     }
 
@@ -272,9 +280,17 @@ public:
                 b->append("]);\n");
                 return;
             }
-            b->append("CVar "); b->append(out_var); b->append(" = FakeluaGetGlobal(_S, ");
-            b->append_c_escaped(e->sval, (size_t) e->slen);
-            b->append(");\n");
+            if (this->pkg_name[0] != 0) {
+                b->append("CVar "); b->append(out_var); b->append(" = FakeluaGetPkgOrGlobal(_S, ");
+                b->append_c_escaped(this->pkg_name, strlen(this->pkg_name));
+                b->append(", ");
+                b->append_c_escaped(e->sval, (size_t) e->slen);
+                b->append(");\n");
+            } else {
+                b->append("CVar "); b->append(out_var); b->append(" = FakeluaGetGlobal(_S, ");
+                b->append_c_escaped(e->sval, (size_t) e->slen);
+                b->append(");\n");
+            }
             return;
         }
         if (e->kind == EXPR_UNARY) {
@@ -544,6 +560,11 @@ public:
         if (lhs->kind == EXPR_IDENT) {
             int li = this->find_local(this->cur, lhs->sval);
             if (li >= 0) {
+                if (this->cur->locals[li].is_const || this->cur->locals[li].is_close) {
+                    this->has_err = true;
+                    snprintf(this->err_msg, sizeof(this->err_msg), "attempt to assign to const variable '%s'", lhs->sval);
+                    return;
+                }
                 if (this->cur->locals[li].is_boxed) {
                     b->append("FlStoreUpvalueBox(_S, "); b->append(this->cur->locals[li].c_name);
                     b->append(", "); b->append(val_expr); b->append(");\n");
@@ -595,6 +616,8 @@ public:
             for (int i = 0; i < st->name_count; ++i) {
                 bool boxed = this->name_in_nested_func_block(&tail, st->names[i], false);
                 int li = this->add_local(this->cur, st->names[i], boxed);
+                if (st->name_attrs && st->name_attrs[i] == 1) this->cur->locals[li].is_const = true;
+                if (st->name_attrs && st->name_attrs[i] == 2) this->cur->locals[li].is_close = true;
                 if (boxed) {
                     b->append("CVar *"); b->append(this->cur->locals[li].c_name);
                     b->append(" = FlAllocUpvalueBox(_S, false); FlStoreUpvalueBox(_S, ");
@@ -652,7 +675,15 @@ public:
             } else {
                 char fv[32];
                 this->emit_expr_single(st->func_expr, fv, sizeof(fv));
-                this->emit_store_target(st->func_target, fv);
+                if (this->pkg_name[0] != 0 && st->func_target && st->func_target->kind == EXPR_IDENT && !this->cur->parent) {
+                    b->append("FakeluaSetPkgFunc(_S, ");
+                    b->append_c_escaped(this->pkg_name, strlen(this->pkg_name));
+                    b->append(", ");
+                    b->append_c_escaped(st->func_target->sval, (size_t) st->func_target->slen);
+                    b->append(", "); b->append(fv); b->append(");\n");
+                } else {
+                    this->emit_store_target(st->func_target, fv);
+                }
             }
             return;
         }
@@ -825,12 +856,14 @@ public:
             return;
         }
         if (st->kind == STMT_RETURN) {
+            char ret_tmp[32];
+            snprintf(ret_tmp, sizeof(ret_tmp), "_ret%d", this->alloc_var_id());
             if (st->rhs_count == 0) {
-                b->append("return (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
+                b->append("CVar "); b->append(ret_tmp); b->append(" = (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
             } else if (st->rhs_count == 1) {
                 char rv[32];
                 this->emit_expr_raw(st->rhs[0], rv, sizeof(rv));
-                b->append("return "); b->append(rv); b->append(";\n");
+                b->append("CVar "); b->append(ret_tmp); b->append(" = "); b->append(rv); b->append(";\n");
             } else {
                 char pfx[32][32];
                 for (int i = 0; i < st->rhs_count - 1 && i < 32; ++i) {
@@ -847,9 +880,18 @@ public:
                     b->append(pfx[i]);
                 }
                 b->append("};\n");
-                b->append("return FlCombineMulti(_S, "); b->append_int(pn); b->append(", ");
+                b->append("CVar "); b->append(ret_tmp); b->append(" = FlCombineMulti(_S, "); b->append_int(pn); b->append(", ");
                 b->append(pfx_arr); b->append(", "); b->append(lastv); b->append(");\n");
             }
+            for (int i = this->cur->local_count - 1; i >= 0; --i) {
+                if (this->cur->locals[i].is_close) {
+                    b->append("FakeluaCallClose(_S, ");
+                    if (this->cur->locals[i].is_boxed) { b->append("FlLoadUpvalueBox("); b->append(this->cur->locals[i].c_name); b->append(")"); }
+                    else { b->append(this->cur->locals[i].c_name); }
+                    b->append(");\n");
+                }
+            }
+            b->append("return "); b->append(ret_tmp); b->append(";\n");
             return;
         }
         if (st->kind == STMT_BREAK) {
@@ -877,6 +919,14 @@ public:
             this->emit_stmt(block->stmts[i], block, i);
         }
         if (new_scope) {
+            for (int i = this->cur->local_count - 1; i >= saved_locals; --i) {
+                if (this->cur->locals[i].is_close) {
+                    b->append("FakeluaCallClose(_S, ");
+                    if (this->cur->locals[i].is_boxed) { b->append("FlLoadUpvalueBox("); b->append(this->cur->locals[i].c_name); b->append(")"); }
+                    else { b->append(this->cur->locals[i].c_name); }
+                    b->append(");\n");
+                }
+            }
             b->append("}\n");
             this->cur->scope_depth--;
             this->cur->local_count = saved_locals;
@@ -897,6 +947,9 @@ public:
         // 2. Host extern glue + metatable-aware inline wrappers
         out->append(
             "extern CVar FakeluaGetGlobal(State *s, const char *name);\n"
+            "extern void FakeluaSetPkgFunc(State *s, const char *pkg, const char *name, CVar val);\n"
+            "extern CVar FakeluaGetPkgOrGlobal(State *s, const char *pkg, const char *name);\n"
+            "extern void FakeluaCallClose(State *s, CVar v);\n"
             "extern void FakeluaSetGlobal(State *s, const char *name, CVar val);\n"
             "extern bool FakeluaHasMetatable(State *s, VarTable *t);\n"
             "extern CVar FakeluaMetaGetTable(State *s, CVar t, CVar k);\n"

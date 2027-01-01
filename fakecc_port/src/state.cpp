@@ -564,6 +564,53 @@ void FakeluaSetGlobal(State *s_raw, const char *name, CVar val) {
     fl_table_rawset(s, cvar_t(s->globals), k, fl_unwrap_single(val));
 }
 
+
+void FakeluaSetPkgFunc(State *s_raw, const char *pkg, const char *name, CVar val) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (!s || !name) return;
+    val = fl_unwrap_single(val);
+    if (!pkg || pkg[0] == 0) {
+        FakeluaSetGlobal(s_raw, name, val);
+        return;
+    }
+    CVar pk = fl_make_cstr(s, pkg);
+    CVar ptbl = fl_table_rawget(cvar_t(s->globals), pk);
+    if (ptbl.type_ != VAR_TABLE) {
+        ptbl = fl_table_new(s);
+        fl_table_rawset(s, cvar_t(s->globals), pk, ptbl);
+    }
+    fl_table_rawset(s, cvar_t(ptbl), fl_make_cstr(s, name), val);
+    if (strcmp(pkg, "main") == 0) {
+        fl_table_rawset(s, cvar_t(s->globals), fl_make_cstr(s, name), val);
+    }
+}
+
+CVar FakeluaGetPkgOrGlobal(State *s_raw, const char *pkg, const char *name) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (!s || !name) return flcc_nil();
+    if (pkg && pkg[0] != 0) {
+        CVar ptbl = fl_table_rawget(cvar_t(s->globals), fl_make_cstr(s, pkg));
+        if (ptbl.type_ == VAR_TABLE && cvar_t(ptbl)) {
+            CVar v = fl_table_rawget(cvar_t(ptbl), fl_make_cstr(s, name));
+            if (v.type_ != VAR_NIL) return v;
+        }
+    }
+    return FakeluaGetGlobal(s_raw, name);
+}
+
+void FakeluaCallClose(State *s_raw, CVar v) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (!s || v.type_ == VAR_NIL || (v.type_ == VAR_BOOL && !cvar_b(v))) return;
+    CVar mm = fl_get_mm(s, v, "__close");
+    if (mm.type_ == VAR_NIL) {
+        FakeluaThrowError(s_raw, "variable got a non-closable value");
+    }
+    CVar args[2];
+    args[0] = v;
+    args[1] = flcc_nil();
+    FakeluaCallClosureHost(s_raw, mm, 2, args);
+}
+
 // Host closure invoker (handles both Lua GCC-compiled closures and native C closures, plus __call metamethod!)
 CVar FakeluaCallClosureHost(State *s_raw, CVar cl_var, int argc, const CVar *argv) {
     FakeluaState *s = (FakeluaState *) s_raw;

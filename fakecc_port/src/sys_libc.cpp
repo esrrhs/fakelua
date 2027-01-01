@@ -162,3 +162,10 @@ extern char *getcwd(char *buf, size_t size);
 extern void *opendir(const char *name);
 extern void *readdir(void *dirp);
 extern int closedir(void *dirp);
+typedef struct fl_dirent {
+    uint64_t d_ino;
+    int64_t d_off;
+    uint16_t d_reclen;
+    uint8_t d_type;
+    char d_name[256];
+} fl_dirent;

@@ -111,6 +111,7 @@ struct AstStmt {
     int line;
     // Local / for_gen / func params
     const char **names;
+    int *name_attrs; // 0=none, 1=const, 2=close
     int name_count;
     // Assign / local / return / for_gen
     AstExpr **lhs;
