@@ -136,7 +136,7 @@ static CVar fl_os_date(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     const char *fmt = "%c";
     if (m && m->count >= 1 && m->vars[0].type_ != VAR_NIL) {
-        if (m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
+        if (m->vars[0].type_ != VAR_STRING && m->vars[0].type_ != VAR_INT && m->vars[0].type_ != VAR_FLOAT) {
             FakeluaThrowError((State *) s, "bad argument #1 to 'os.date' (string expected)");
         }
         fmt = fl_cvar_cstr(s, m->vars[0], (int *) 0);

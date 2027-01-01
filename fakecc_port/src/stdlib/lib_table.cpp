@@ -137,6 +137,15 @@ static CVar fl_table_sort(VarClosure *cl, CVar args) {
     return flcc_nil();
 }
 
+static CVar fl_tbl_create(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'table.create' (number expected)");
+    int64_t nseq = fl_m_int(s, m->vars[0], "table.create");
+    int64_t nrec = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? fl_m_int(s, m->vars[1], "table.create") : 0;
+    if (nseq < 0 || nrec < 0) FakeluaThrowError((State *) s, "bad argument to 'table.create' (out of range)");
+    return fl_table_new(s);
+}
+
 void fl_register_lib_table(FakeluaState *s) {
     CVar t = flcc_get_global(s, "table");
     if (t.type_ != VAR_TABLE) t = fl_table_new(s);
@@ -145,5 +154,6 @@ void fl_register_lib_table(FakeluaState *s) {
     fl_table_rawset(s, tt, fl_make_cstr(s, "move"), fl_make_native_closure(s, fl_table_move));
     fl_table_rawset(s, tt, fl_make_cstr(s, "pack"), fl_make_native_closure(s, fl_table_pack));
     fl_table_rawset(s, tt, fl_make_cstr(s, "sort"), fl_make_native_closure(s, fl_table_sort));
+    fl_table_rawset(s, tt, fl_make_cstr(s, "create"), fl_make_native_closure(s, fl_tbl_create));
     flcc_set_global(s, "table", t);
 }

@@ -1113,6 +1113,25 @@ CVar fl_make_native_closure(FakeluaState *s, FakeluaCFunc fn) {
     return cvar_from_cl(cl);
 }
 
+static CVar fl_bi_collectgarbage(VarClosure *cl, CVar args_multi) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args_multi);
+    const char *opt = "collect";
+    if (m && m->count >= 1 && m->vars[0].type_ != VAR_NIL) {
+        if (m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
+            FakeluaThrowError((State *) s, "bad argument #1 to 'collectgarbage' (string expected)");
+        }
+        opt = fl_cvar_cstr(s, m->vars[0], (int *) 0);
+    }
+    if (strcmp(opt, "collect") == 0 || strcmp(opt, "stop") == 0 || strcmp(opt, "restart") == 0) return flcc_int(0);
+    if (strcmp(opt, "count") == 0) return flcc_float(0.0);
+    if (strcmp(opt, "step") == 0) return flcc_bool(true);
+    if (strcmp(opt, "isrunning") == 0) return flcc_bool(true);
+    if (strcmp(opt, "incremental") == 0 || strcmp(opt, "generational") == 0) return fl_make_cstr(s, "incremental");
+    if (strcmp(opt, "setpause") == 0 || strcmp(opt, "setstepmul") == 0) return flcc_int(200);
+    FakeluaThrowError((State *) s, "bad argument #1 to 'collectgarbage' (invalid option)");
+    return flcc_nil();
+}
+
 static CVar fl_bi_pairs(VarClosure *cl, CVar args_multi) {
     (void) cl;
     FakeluaState *s = g_active_state;
@@ -1124,6 +1143,9 @@ static CVar fl_bi_pairs(VarClosure *cl, CVar args_multi) {
         CVar args[1];
         args[0] = t;
         return FakeluaCallClosureHost((State *) s, mm, 1, args);
+    }
+    if (t.type_ != VAR_TABLE || !cvar_t(t)) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'pairs' (table expected)");
     }
     CVar res = FakeluaAllocMultiCVar((State *) s, 3);
     cvar_m(res)->vars[0] = fl_make_native_closure(s, fl_bi_next);
@@ -1515,6 +1537,7 @@ FakeluaState *flcc_new_state(void) {
     flcc_register_cfunc(s, "tonumber", fl_bi_tonumber);
     flcc_register_cfunc(s, "next", fl_bi_next);
     flcc_register_cfunc(s, "pairs", fl_bi_pairs);
+    flcc_register_cfunc(s, "collectgarbage", fl_bi_collectgarbage);
     flcc_register_cfunc(s, "ipairs", fl_bi_ipairs);
     flcc_register_cfunc(s, "select", fl_bi_select);
     flcc_register_cfunc(s, "rawget", fl_bi_rawget);

@@ -31,9 +31,43 @@ static void fl_rng_seed(uint64_t x, uint64_t y) {
     for (int i = 0; i < 16; ++i) fl_rng_next();
 }
 
+static bool fl_m_try_str_num(FakeluaState *s, CVar v, bool *is_int, int64_t *out_i, double *out_f) {
+    if (v.type_ != VAR_STRING || !cvar_s(v)) return false;
+    const char *str = fl_arena_cstr(s, cvar_s(v)->data_, cvar_s(v)->size_);
+    while (*str == ' ' || *str == '\t' || *str == '\n' || *str == '\r' || *str == '\f' || *str == '\v') str++;
+    if (*str == 0) return false;
+    char *end_i = (char *) 0;
+    long long iv = strtoll(str, &end_i, 0);
+    if (end_i && end_i != str) {
+        const char *p = end_i;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
+        if (*p == 0) {
+            *is_int = true;
+            *out_i = (int64_t) iv;
+            *out_f = (double) iv;
+            return true;
+        }
+    }
+    char *end_f = (char *) 0;
+    double fv = strtod(str, &end_f);
+    if (end_f && end_f != str) {
+        const char *p = end_f;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
+        if (*p == 0) {
+            *is_int = false;
+            *out_i = 0;
+            *out_f = fv;
+            return true;
+        }
+    }
+    return false;
+}
+
 static double fl_m_num(FakeluaState *s, CVar v, const char *fn) {
     if (v.type_ == VAR_INT) return (double) cvar_i(v);
     if (v.type_ == VAR_FLOAT) return cvar_f(v);
+    bool is_i = false; int64_t iv = 0; double fv = 0.0;
+    if (fl_m_try_str_num(s, v, &is_i, &iv, &fv)) return is_i ? (double) iv : fv;
     char msg[128];
     snprintf(msg, sizeof(msg), "bad argument to 'math.%s' (number expected)", fn);
     FakeluaThrowError((State *) s, msg);
@@ -42,8 +76,17 @@ static double fl_m_num(FakeluaState *s, CVar v, const char *fn) {
 
 static int64_t fl_m_int(FakeluaState *s, CVar v, const char *fn) {
     if (v.type_ == VAR_INT) return cvar_i(v);
-    if (v.type_ == VAR_FLOAT) {
-        double d = cvar_f(v);
+    double d = 0.0;
+    bool has_f = false;
+    if (v.type_ == VAR_FLOAT) { d = cvar_f(v); has_f = true; }
+    else {
+        bool is_i = false; int64_t iv = 0; double fv = 0.0;
+        if (fl_m_try_str_num(s, v, &is_i, &iv, &fv)) {
+            if (is_i) return iv;
+            d = fv; has_f = true;
+        }
+    }
+    if (has_f) {
         double ip = 0.0;
         if (d == d && modf(d, &ip) == 0.0 && ip >= -9223372036854775808.0 && ip < 9223372036854775808.0) {
             return (int64_t) ip;
@@ -254,6 +297,136 @@ static CVar fl_math_randomseed(VarClosure *cl, CVar args) {
     return res;
 }
 
+static CVar fl_math_abs2(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'math.abs' (number expected)");
+    CVar v = m->vars[0];
+    if (v.type_ == VAR_INT) { int64_t x = cvar_i(v); return flcc_int(x < 0 ? (int64_t)(-(uint64_t)x) : x); }
+    if (v.type_ == VAR_FLOAT) return flcc_float(fabs(cvar_f(v)));
+    bool is_i = false; int64_t iv = 0; double fv = 0.0;
+    if (fl_m_try_str_num(s, v, &is_i, &iv, &fv)) {
+        if (is_i) return flcc_int(iv < 0 ? (int64_t)(-(uint64_t)iv) : iv);
+        return flcc_float(fabs(fv));
+    }
+    FakeluaThrowError((State *) s, "bad argument #1 to 'math.abs' (number expected)");
+    return flcc_nil();
+}
+static CVar fl_math_floor2(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'math.floor' (number expected)");
+    CVar v = m->vars[0];
+    if (v.type_ == VAR_INT) return v;
+    double d = floor(fl_m_num(s, v, "floor"));
+    if (d == d && d >= -9223372036854775808.0 && d < 9223372036854775808.0) return flcc_int((int64_t) d);
+    return flcc_float(d);
+}
+static CVar fl_math_ceil2(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'math.ceil' (number expected)");
+    CVar v = m->vars[0];
+    if (v.type_ == VAR_INT) return v;
+    double d = ceil(fl_m_num(s, v, "ceil"));
+    if (d == d && d >= -9223372036854775808.0 && d < 9223372036854775808.0) return flcc_int((int64_t) d);
+    return flcc_float(d);
+}
+static CVar fl_math_sqrt2(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'math.sqrt' (number expected)");
+    return flcc_float(sqrt(fl_m_num(s, m->vars[0], "sqrt")));
+}
+static CVar fl_math_pow(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'math.pow'");
+    return flcc_float(pow(fl_m_num(s, m->vars[0], "pow"), fl_m_num(s, m->vars[1], "pow")));
+}
+static CVar fl_math_atan2(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'math.atan2'");
+    return flcc_float(atan2(fl_m_num(s, m->vars[0], "atan2"), fl_m_num(s, m->vars[1], "atan2")));
+}
+static CVar fl_math_copysign(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'math.copysign'");
+    return flcc_float(copysign(fl_m_num(s, m->vars[0], "copysign"), fl_m_num(s, m->vars[1], "copysign")));
+}
+static CVar fl_math_log10(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument to 'math.log10'");
+    return flcc_float(log10(fl_m_num(s, m->vars[0], "log10")));
+}
+static CVar fl_math_sinh(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument to 'math.sinh'");
+    return flcc_float(sinh(fl_m_num(s, m->vars[0], "sinh")));
+}
+static CVar fl_math_cosh(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument to 'math.cosh'");
+    return flcc_float(cosh(fl_m_num(s, m->vars[0], "cosh")));
+}
+static CVar fl_math_tanh(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument to 'math.tanh'");
+    return flcc_float(tanh(fl_m_num(s, m->vars[0], "tanh")));
+}
+static CVar fl_math_ldexp(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'math.ldexp'");
+    double x = fl_m_num(s, m->vars[0], "ldexp");
+    int64_t e = fl_m_int(s, m->vars[1], "ldexp");
+    if (e > 2147483647LL) e = 2147483647LL;
+    if (e < -2147483648LL) e = -2147483648LL;
+    return flcc_float(ldexp(x, (int) e));
+}
+static CVar fl_math_frexp(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument to 'math.frexp'");
+    int e = 0;
+    double r = frexp(fl_m_num(s, m->vars[0], "frexp"), &e);
+    CVar res = FakeluaAllocMultiCVar((State *) s, 2);
+    cvar_m(res)->vars[0] = flcc_float(r);
+    cvar_m(res)->vars[1] = flcc_int((int64_t) e);
+    return res;
+}
+static CVar fl_math_erf(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument to 'math.erf'");
+    return flcc_float(erf(fl_m_num(s, m->vars[0], "erf")));
+}
+static CVar fl_math_erfc(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument to 'math.erfc'");
+    return flcc_float(erfc(fl_m_num(s, m->vars[0], "erfc")));
+}
+static CVar fl_math_gamma(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument to 'math.gamma'");
+    return flcc_float(tgamma(fl_m_num(s, m->vars[0], "gamma")));
+}
+static CVar fl_math_lgamma(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument to 'math.lgamma'");
+    return flcc_float(lgamma(fl_m_num(s, m->vars[0], "lgamma")));
+}
+static CVar fl_math_clamp(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 3) FakeluaThrowError((State *) s, "bad argument to 'math.clamp' (number expected)");
+    CVar a = m->vars[0]; CVar lo = m->vars[1]; CVar hi = m->vars[2];
+    if (a.type_ == VAR_INT && lo.type_ == VAR_INT && hi.type_ == VAR_INT) {
+        int64_t x = cvar_i(a), l = cvar_i(lo), h = cvar_i(hi);
+        if (l > h) FakeluaThrowError((State *) s, "bad argument to 'math.clamp' (min > max)");
+        if (x < l) return flcc_int(l);
+        if (x > h) return flcc_int(h);
+        return flcc_int(x);
+    }
+    double x = fl_m_num(s, a, "clamp"), l = fl_m_num(s, lo, "clamp"), h = fl_m_num(s, hi, "clamp");
+    if (l > h) FakeluaThrowError((State *) s, "bad argument to 'math.clamp' (min > max)");
+    if (x != x) return flcc_float(x);
+    if (x < l) return flcc_float(l);
+    if (x > h) return flcc_float(h);
+    return flcc_float(x);
+}
+
 void fl_register_lib_math(FakeluaState *s) {
     CVar t = flcc_get_global(s, "math");
     if (t.type_ != VAR_TABLE) t = fl_table_new(s);
@@ -278,6 +451,24 @@ void fl_register_lib_math(FakeluaState *s) {
     fl_table_rawset(s, mt, fl_make_cstr(s, "random"), fl_make_native_closure(s, fl_math_random));
     fl_table_rawset(s, mt, fl_make_cstr(s, "randomseed"), fl_make_native_closure(s, fl_math_randomseed));
     double huge_val = 1.0 / 0.0;
+    fl_table_rawset(s, mt, fl_make_cstr(s, "abs"), fl_make_native_closure(s, fl_math_abs2));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "floor"), fl_make_native_closure(s, fl_math_floor2));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "ceil"), fl_make_native_closure(s, fl_math_ceil2));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "sqrt"), fl_make_native_closure(s, fl_math_sqrt2));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "pow"), fl_make_native_closure(s, fl_math_pow));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "atan2"), fl_make_native_closure(s, fl_math_atan2));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "copysign"), fl_make_native_closure(s, fl_math_copysign));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "log10"), fl_make_native_closure(s, fl_math_log10));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "sinh"), fl_make_native_closure(s, fl_math_sinh));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "cosh"), fl_make_native_closure(s, fl_math_cosh));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "tanh"), fl_make_native_closure(s, fl_math_tanh));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "ldexp"), fl_make_native_closure(s, fl_math_ldexp));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "frexp"), fl_make_native_closure(s, fl_math_frexp));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "erf"), fl_make_native_closure(s, fl_math_erf));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "erfc"), fl_make_native_closure(s, fl_math_erfc));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "gamma"), fl_make_native_closure(s, fl_math_gamma));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "lgamma"), fl_make_native_closure(s, fl_math_lgamma));
+    fl_table_rawset(s, mt, fl_make_cstr(s, "clamp"), fl_make_native_closure(s, fl_math_clamp));
     fl_table_rawset(s, mt, fl_make_cstr(s, "huge"), flcc_float(huge_val));
     flcc_set_global(s, "math", t);
 }

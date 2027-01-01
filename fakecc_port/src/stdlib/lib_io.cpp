@@ -219,6 +219,28 @@ static CVar fl_lines_iter(VarClosure *cl, CVar args) {
     return line;
 }
 
+static CVar fl_file_setvbuf(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'setvbuf'");
+    FILE *fp = fl_io_get_fp(s, m->vars[0], false);
+    if (m->vars[1].type_ != VAR_STRING || !cvar_s(m->vars[1])) {
+        FakeluaThrowError((State *) s, "bad argument #2 to 'setvbuf' (string expected)");
+    }
+    const char *mode = fl_cvar_cstr(s, m->vars[1], (int *) 0);
+    int imode = 0;
+    if (strcmp(mode, "no") == 0) imode = 2;
+    else if (strcmp(mode, "full") == 0) imode = 0;
+    else if (strcmp(mode, "line") == 0) imode = 1;
+    else FakeluaThrowError((State *) s, "invalid option to 'setvbuf'");
+    size_t sz = 0;
+    if (m->count >= 3 && m->vars[2].type_ != VAR_NIL) {
+        int64_t v = m->vars[2].type_ == VAR_INT ? cvar_i(m->vars[2]) : (int64_t) cvar_f(m->vars[2]);
+        if (v > 0) sz = (size_t) v;
+    }
+    if (setvbuf(fp, (char *) 0, imode, sz) != 0) return flcc_nil();
+    return flcc_bool(true);
+}
+
 static CVar fl_file_lines(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'lines'");
@@ -337,6 +359,7 @@ void fl_register_lib_io(FakeluaState *s) {
     fl_table_rawset(s, mt_m, fl_make_cstr(s, "flush"), fl_make_native_closure(s, fl_file_flush));
     fl_table_rawset(s, mt_m, fl_make_cstr(s, "seek"), fl_make_native_closure(s, fl_file_seek));
     fl_table_rawset(s, mt_m, fl_make_cstr(s, "lines"), fl_make_native_closure(s, fl_file_lines));
+    fl_table_rawset(s, mt_m, fl_make_cstr(s, "setvbuf"), fl_make_native_closure(s, fl_file_setvbuf));
 
     g_file_mt = fl_table_new(s);
     fl_table_rawset(s, cvar_t(g_file_mt), fl_make_cstr(s, "__index"), methods);
