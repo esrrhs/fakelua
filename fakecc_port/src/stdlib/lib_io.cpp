@@ -1,6 +1,6 @@
 // Lua 5.4 io standard library in FakeCC .cpp dialect.
 package main;
-static VarString *fl_touch_vs(CVar v) { return cvar_s(v); }
+static VarString *fl_io_touch_vs(CVar v) { return cvar_s(v); }
 
 
 static CVar g_file_mt;

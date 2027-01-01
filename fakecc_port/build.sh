@@ -13,12 +13,13 @@ fi
 
 mkdir -p "$OUT_DIR"
 
-# 1. Generate embedded macro-free C runtime from single source of truth in ../src/compile/
-python3 - "$REPO_ROOT" "$OUT_DIR/embedded_runtime.cpp" << 'PYEOF'
+# 1. Generate embedded macro-free C runtime + default libfakelua_cc.a path
+python3 - "$REPO_ROOT" "$OUT_DIR/embedded_runtime.cpp" "$OUT_DIR/libfakelua_cc.a" << 'PYEOF'
 import sys, os
 
 repo_root = sys.argv[1]
 out_path = sys.argv[2]
+lib_path = sys.argv[3].encode("utf-8")
 
 files = [
     ("kRtStdHosted", os.path.join(repo_root, "src/compile/runtime/std_hosted.h")),
@@ -39,10 +40,12 @@ with open(out_path, "w", encoding="utf-8") as out:
             out.write("    " + ", ".join(str(b) for b in chunk) + ",\n")
         out.write("    0\n};\n")
         out.write(f"const int {sym}_len = {len(data)};\n\n")
+    out.write(f"const unsigned char kFlLibPath_data[{len(lib_path) + 1}] = {{\n    ")
+    out.write(", ".join(str(b) for b in lib_path) + ", 0\n};\n")
 PYEOF
 
-# 2. Collect all .cpp sources
-SRCS=(
+# 2. Library sources (without cmd/main.cpp)
+LIB_SRCS=(
     "$SCRIPT_DIR/src/sys_libc.cpp"
     "$OUT_DIR/embedded_runtime.cpp"
     "$SCRIPT_DIR/src/runtime_abi.cpp"
@@ -59,20 +62,26 @@ SRCS=(
     "$SCRIPT_DIR/src/parser.cpp"
     "$SCRIPT_DIR/src/c_gen.cpp"
     "$SCRIPT_DIR/src/gcc_jit.cpp"
-    "$SCRIPT_DIR/cmd/main.cpp"
 )
 
-EXISTING_SRCS=()
-for s in "${SRCS[@]}"; do
-    if [ -f "$s" ]; then
-        EXISTING_SRCS+=("$s")
-    fi
-done
-
-echo "[fakecc_port] compiling ${#EXISTING_SRCS[@]} files with $FAKECC ..."
 # Default to -O0 until FakeCC fixes -O1/-O2 crash in opt_forward_agg_call_ret -> mem_decompose_ptr on the 17-file TU
 # (Phase 1 10-file TU verified 13/13 at -O2; Lua code itself is always GCC-JIT compiled at -O2).
 OPT_LEVEL="${OPT_LEVEL:--O0}"
-"$FAKECC" "$OPT_LEVEL" -rdynamic "${EXISTING_SRCS[@]}"     -nostdlib -lc -lm -ldl -lpthread     -o "$OUT_DIR/flua"
 
+echo "[fakecc_port] compiling ${#LIB_SRCS[@]} library files + CLI with $FAKECC ($OPT_LEVEL) ..."
+"$FAKECC" "$OPT_LEVEL" -rdynamic "${LIB_SRCS[@]}" "$SCRIPT_DIR/cmd/main.cpp" \
+    -nostdlib -lc -lm -ldl -lpthread \
+    -o "$OUT_DIR/flua"
 echo "[fakecc_port] built $OUT_DIR/flua"
+
+# 3. Build linkable static library libfakelua_cc.a for C embedding & --aot_out
+{
+    echo "package main;"
+    for f in "${LIB_SRCS[@]}"; do
+        echo "// === $f ==="
+        grep -v '^[[:space:]]*package main;[[:space:]]*$' "$f"
+    done
+} > "$OUT_DIR/libfakelua_cc_all.cpp"
+"$FAKECC" "$OPT_LEVEL" -c "$OUT_DIR/libfakelua_cc_all.cpp" -o "$OUT_DIR/libfakelua_cc.o"
+ar rcs "$OUT_DIR/libfakelua_cc.a" "$OUT_DIR/libfakelua_cc.o"
+echo "[fakecc_port] built $OUT_DIR/libfakelua_cc.a"

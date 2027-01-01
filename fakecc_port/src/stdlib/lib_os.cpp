@@ -1,6 +1,6 @@
 // Lua 5.4 os standard library (+ fakelua os.sleep) in FakeCC .cpp dialect.
 package main;
-static VarString *fl_touch_vs(CVar v) { return cvar_s(v); }
+static VarString *fl_os_touch_vs(CVar v) { return cvar_s(v); }
 
 
 static CVar fl_os_clock(VarClosure *cl, CVar args) {

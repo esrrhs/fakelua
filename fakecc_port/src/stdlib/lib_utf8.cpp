@@ -83,10 +83,14 @@ static CVar fl_utf8_char(VarClosure *cl, CVar args) {
 
 static CVar fl_utf8_len(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
-    if (!m || m->count < 1 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'utf8.len' (string expected)");
+    CVar a0 = m->vars[0];
+    if (a0.type_ == VAR_INT) { char nb[64]; int n = snprintf(nb, sizeof(nb), "%lld", (long long) cvar_i(a0)); a0 = flcc_string(s, nb, n); }
+    else if (a0.type_ == VAR_FLOAT) { char nb[64]; int n = snprintf(nb, sizeof(nb), "%.14g", cvar_f(a0)); a0 = flcc_string(s, nb, n); }
+    if (a0.type_ != VAR_STRING || !cvar_s(a0)) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'utf8.len' (string expected)");
     }
-    VarString *vs = cvar_s(m->vars[0]);
+    VarString *vs = cvar_s(a0);
     int slen = vs->size_;
     int64_t i = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? cvar_i(m->vars[1]) : 1;
     int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? cvar_i(m->vars[2]) : slen;

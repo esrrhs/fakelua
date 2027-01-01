@@ -107,11 +107,19 @@ int main(int argc, char **argv) {
     }
 
     if (aot_out) {
-        // Wired in Commit 3 (AOT compilation)
-        fprintf(stderr, "flua: --aot_out=%s not yet wired\n", aot_out);
+        FakeluaState *s = flcc_new_state();
+        int rc = flcc_compile_aot(s, input_cnt, (const char **) inputs, aot_out);
+        if (rc != 0) {
+            fprintf(stderr, "flua: AOT compile failed: %s\n", flcc_last_error(s));
+            flcc_close_state(s);
+            for (int i = 0; i < input_cnt; ++i) free(inputs[i]);
+            if (inputs) free(inputs);
+            return 1;
+        }
+        flcc_close_state(s);
         for (int i = 0; i < input_cnt; ++i) free(inputs[i]);
         if (inputs) free(inputs);
-        return 1;
+        return 0;
     }
 
     FakeluaState *s = flcc_new_state();

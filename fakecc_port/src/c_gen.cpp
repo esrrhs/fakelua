@@ -39,6 +39,7 @@ public:
     int next_var_id;
     int next_lbl_id;
     char pkg_name[128];
+    char fn_prefix[32];
     bool has_err;
     char err_msg[256];
 
@@ -50,6 +51,7 @@ public:
         this->next_var_id = 0;
         this->next_lbl_id = 0;
         this->pkg_name[0] = 0;
+        snprintf(this->fn_prefix, sizeof(this->fn_prefix), "fl");
         this->has_err = false;
         this->err_msg[0] = 0;
     }
@@ -459,7 +461,7 @@ public:
         child->parent = parent;
         child->is_vararg = fn->is_vararg;
         child->body.init_cap(1024);
-        snprintf(child->c_func_name, sizeof(child->c_func_name), "__fl_fn_%d", ++this->next_func_id);
+        snprintf(child->c_func_name, sizeof(child->c_func_name), "__%s_fn_%d", this->fn_prefix, ++this->next_func_id);
 
         this->cur = child;
         // Register parameters as locals
@@ -931,6 +933,109 @@ public:
             this->cur->scope_depth--;
             this->cur->local_count = saved_locals;
         }
+    }
+
+
+    void emit_runtime_preamble(StrBuf *out) {
+        out->append_n((const char *) kRtStdHosted_data, (size_t) kRtStdHosted_len);
+        out->append("\nenum { kFlJitType = 1, kFlTrackFrame = 1, kFlLuaRecordStmtLine = 0 };\n");
+        out->append_n((const char *) kRtFrameTrack_data, (size_t) kRtFrameTrack_len);
+        out->append("\n");
+        out->append_n((const char *) kRtStrC_data, (size_t) kRtStrC_len);
+        out->append("\n");
+        out->append_n((const char *) kRtCore_data, (size_t) kRtCore_len);
+        out->append(
+            "\n"
+            "extern CVar FakeluaGetGlobal(State *s, const char *name);\n"
+            "extern void FakeluaSetPkgFunc(State *s, const char *pkg, const char *name, CVar val);\n"
+            "extern CVar FakeluaGetPkgOrGlobal(State *s, const char *pkg, const char *name);\n"
+            "extern void FakeluaCallClose(State *s, CVar v);\n"
+            "extern void FakeluaSetGlobal(State *s, const char *name, CVar val);\n"
+            "extern bool FakeluaHasMetatable(State *s, VarTable *t);\n"
+            "extern CVar FakeluaMetaGetTable(State *s, CVar t, CVar k);\n"
+            "extern void FakeluaMetaSetTable(State *s, CVar t, CVar k, CVar v);\n"
+            "extern CVar FakeluaMetaArith(State *s, int op, CVar a, CVar b);\n"
+            "extern CVar FakeluaMetaUnm(State *s, CVar a);\n"
+            "extern CVar FakeluaMetaConcat(State *s, CVar a, CVar b);\n"
+            "extern CVar FakeluaMetaLen(State *s, CVar a);\n"
+            "extern CVar FakeluaMetaEq(State *s, CVar a, CVar b);\n"
+            "extern CVar FakeluaMetaLt(State *s, CVar a, CVar b);\n"
+            "extern CVar FakeluaMetaLe(State *s, CVar a, CVar b);\n"
+            "extern CVar FakeluaCallClosureHost(State *s, CVar cl_var, int argc, const CVar *argv);\n"
+            "\n"
+            "static inline CVar FlPFirst(CVar v) {\n"
+            "    if (v.type_ == VAR_MULTI) { VarMulti *m = v.data_.m; return (m && m->count > 0) ? m->vars[0] : (CVar){.type_ = VAR_NIL}; }\n"
+            "    return v;\n"
+            "}\n"
+            "static inline void FlPExpandTo(CVar v, CVar *dst, int n) {\n"
+            "    if (v.type_ == VAR_MULTI) {\n"
+            "        VarMulti *m = v.data_.m;\n"
+            "        int cnt = m ? (int)m->count : 0;\n"
+            "        for (int i = 0; i < n; ++i) dst[i] = (i < cnt) ? m->vars[i] : (CVar){.type_ = VAR_NIL};\n"
+            "    } else {\n"
+            "        if (n > 0) dst[0] = v;\n"
+            "        for (int i = 1; i < n; ++i) dst[i] = (CVar){.type_ = VAR_NIL};\n"
+            "    }\n"
+            "}\n"
+            "static inline CVar FlPGet(CVar t, CVar k) {\n"
+            "    if (__builtin_expect(t.type_ == VAR_TABLE && t.data_.t && !FakeluaHasMetatable(_S, t.data_.t), 1)) return FlGetTable(t, k, &fl_spec_hint);\n"
+            "    return FakeluaMetaGetTable(_S, t, k);\n"
+            "}\n"
+            "static inline void FlPSet(CVar t, CVar k, CVar v) {\n"
+            "    if (__builtin_expect(t.type_ == VAR_TABLE && t.data_.t && !FakeluaHasMetatable(_S, t.data_.t), 1)) { FlSetTable(t, k, v, &fl_spec_hint); return; }\n"
+            "    FakeluaMetaSetTable(_S, t, k, v);\n"
+            "}\n"
+            "static inline CVar FlPCall(CVar fn, int argc, const CVar *argv) {\n"
+            "    if (__builtin_expect(fn.type_ == VAR_CLOSURE, 1)) return FlCallClosureArr(_S, fn, argc, argv, &fl_spec_hint);\n"
+            "    return FakeluaCallClosureHost(_S, fn, argc, argv);\n"
+            "}\n"
+            "static inline CVar FlPAdd(CVar a, CVar b) { if (__builtin_expect(a.type_ != VAR_TABLE && b.type_ != VAR_TABLE, 1)) return FlOpAdd(a, b, &fl_spec_hint); return FakeluaMetaArith(_S, 1, a, b); }\n"
+            "static inline CVar FlPSub(CVar a, CVar b) { if (__builtin_expect(a.type_ != VAR_TABLE && b.type_ != VAR_TABLE, 1)) return FlOpSub(a, b, &fl_spec_hint); return FakeluaMetaArith(_S, 2, a, b); }\n"
+            "static inline CVar FlPMul(CVar a, CVar b) { if (__builtin_expect(a.type_ != VAR_TABLE && b.type_ != VAR_TABLE, 1)) return FlOpMul(a, b, &fl_spec_hint); return FakeluaMetaArith(_S, 3, a, b); }\n"
+            "static inline CVar FlPDiv(CVar a, CVar b) { if (__builtin_expect(a.type_ != VAR_TABLE && b.type_ != VAR_TABLE, 1)) return FlOpDiv(a, b, &fl_spec_hint); return FakeluaMetaArith(_S, 4, a, b); }\n"
+            "static inline CVar FlPIdiv(CVar a, CVar b) { if (__builtin_expect(a.type_ != VAR_TABLE && b.type_ != VAR_TABLE, 1)) return FlOpFloorDiv(a, b, &fl_spec_hint); return FakeluaMetaArith(_S, 5, a, b); }\n"
+            "static inline CVar FlPMod(CVar a, CVar b) { if (__builtin_expect(a.type_ != VAR_TABLE && b.type_ != VAR_TABLE, 1)) return FlOpMod(a, b, &fl_spec_hint); return FakeluaMetaArith(_S, 6, a, b); }\n"
+            "static inline CVar FlPPow(CVar a, CVar b) { if (__builtin_expect(a.type_ != VAR_TABLE && b.type_ != VAR_TABLE, 1)) return FlOpPow(a, b, &fl_spec_hint); return FakeluaMetaArith(_S, 7, a, b); }\n"
+            "static inline CVar FlPUnm(CVar a) { if (__builtin_expect(a.type_ != VAR_TABLE, 1)) return FlOpUnaryMinus(a, &fl_spec_hint); return FakeluaMetaUnm(_S, a); }\n"
+            "static inline CVar FlPConcat(CVar a, CVar b) { if (__builtin_expect(a.type_ != VAR_TABLE && b.type_ != VAR_TABLE, 1)) return FlOpConcat(a, b, &fl_spec_hint); return FakeluaMetaConcat(_S, a, b); }\n"
+            "static inline CVar FlPLen(CVar a) { if (__builtin_expect(a.type_ != VAR_TABLE || !FakeluaHasMetatable(_S, a.data_.t), 1)) return FlOpLen(a, &fl_spec_hint); return FakeluaMetaLen(_S, a); }\n"
+            "static inline CVar FlPEq(CVar a, CVar b) { if (__builtin_expect(a.type_ != VAR_TABLE || b.type_ != VAR_TABLE, 1)) return FlOpEq(a, b); return FakeluaMetaEq(_S, a, b); }\n"
+            "static inline CVar FlPNe(CVar a, CVar b) { CVar eq = FlPEq(a, b); eq.data_.b = !eq.data_.b; return eq; }\n"
+            "static inline CVar FlPLt(CVar a, CVar b) { if (__builtin_expect(a.type_ != VAR_TABLE && b.type_ != VAR_TABLE, 1)) return FlOpLt(a, b, &fl_spec_hint); return FakeluaMetaLt(_S, a, b); }\n"
+            "static inline CVar FlPLe(CVar a, CVar b) { if (__builtin_expect(a.type_ != VAR_TABLE && b.type_ != VAR_TABLE, 1)) return FlOpLe(a, b, &fl_spec_hint); return FakeluaMetaLe(_S, a, b); }\n"
+            "\n"
+            "void *__fakelua_bind(void *s, void *temp, void *constant, const char *file, void *active_loc, const void *vm_ver, void *lua_frames, int *lua_depth, const void *const_alloc) {\n"
+            "    _S = (State *)s; fl_temp_heap = temp; fl_const_heap = constant; fl_lua_file = file;\n"
+            "    if (active_loc) { fl_active_loc = (FlLuaLoc *)active_loc; fl_active_base = fl_active_loc; }\n"
+            "    if (vm_ver) fl_vm_version = (const uint64_t *)vm_ver;\n"
+            "    if (lua_frames) fl_lua_frames = (FlLuaFrame *)lua_frames;\n"
+            "    if (lua_depth) fl_lua_depth = lua_depth;\n"
+            "    if (const_alloc) fl_const_alloc = (const bool *)const_alloc;\n"
+            "    __fakelua_init_flag__ = true;\n"
+            "    return (void *)0;\n"
+            "}\n\n"
+        );
+    }
+
+    void generate_c_body_only(AstBlock *root, StrBuf *out_protos, StrBuf *out_funcs) {
+        CgFuncCtx *chunk = (CgFuncCtx *) calloc(1, sizeof(CgFuncCtx));
+        chunk->body.init_cap(4096);
+        snprintf(chunk->c_func_name, sizeof(chunk->c_func_name), "%s_chunk_main", this->fn_prefix);
+        this->cur = chunk;
+        this->emit_block(root, false);
+        chunk->body.append("return (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
+        this->cur = (CgFuncCtx *) 0;
+        if (this->protos.len > 0) out_protos->append_n(this->protos.data, this->protos.len);
+        if (this->funcs.len > 0) out_funcs->append_n(this->funcs.data, this->funcs.len);
+        out_funcs->append("CVar ");
+        out_funcs->append(chunk->c_func_name);
+        out_funcs->append("(VarClosure *__cl) {\n    (void)__cl;\n");
+        out_funcs->append(chunk->body.data);
+        out_funcs->append("}\n");
+        chunk->body.destroy();
+        if (chunk->locals) free(chunk->locals);
+        if (chunk->upvals) free(chunk->upvals);
+        free(chunk);
     }
 
     void generate_c_unit(AstBlock *root, StrBuf *out) {

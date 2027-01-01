@@ -1,6 +1,6 @@
 // Lua 5.4 package / require / load / loadfile / dofile in FakeCC .cpp dialect.
 package main;
-static VarString *fl_touch_vs(CVar v) { return cvar_s(v); }
+static VarString *fl_pkg_touch_vs(CVar v) { return cvar_s(v); }
 
 
 static CVar fl_make_chunk_closure(FakeluaState *s, void *entry_ptr) {

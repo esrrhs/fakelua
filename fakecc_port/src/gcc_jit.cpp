@@ -237,3 +237,160 @@ int flcc_call_global(FakeluaState *s, const char *name, int argc, const CVar *ar
         return -1;
     }
 }
+
+
+static char *fl_aot_read_file(const char *path, size_t *out_len) {
+    void *fp = fopen(path, "rb");
+    if (!fp) return (char *) 0;
+    fseek(fp, 0, FL_SEEK_END);
+    long sz = ftell(fp);
+    if (sz < 0) { fclose(fp); return (char *) 0; }
+    fseek(fp, 0, FL_SEEK_SET);
+    char *buf = (char *) malloc((size_t) sz + 1);
+    size_t nr = fread(buf, 1, (size_t) sz, fp);
+    buf[nr] = 0;
+    fclose(fp);
+    if (out_len) *out_len = nr;
+    return buf;
+}
+
+int flcc_compile_aot(FakeluaState *s, int file_count, const char **files, const char *out_exe) {
+    if (!s || file_count <= 0 || !files || !out_exe) return -1;
+    s->last_error[0] = 0;
+
+    StrBuf protos;
+    StrBuf funcs;
+    protos.init_cap(4096);
+    funcs.init_cap(32768);
+    bool saw_pkg_main = false;
+
+    for (int i = 0; i < file_count; ++i) {
+        size_t flen = 0;
+        char *code = fl_aot_read_file(files[i], &flen);
+        if (!code) {
+            snprintf(s->last_error, sizeof(s->last_error), "cannot open file: %s", files[i]);
+            protos.destroy();
+            funcs.destroy();
+            return -1;
+        }
+        Lexer lex;
+        lex.init(code, flen);
+        AstPool pool;
+        ast_pool_init(&pool);
+        Parser parser;
+        parser.init(&lex, &pool);
+        AstBlock *root = parser.parse_block();
+        if (parser.has_err) {
+            snprintf(s->last_error, sizeof(s->last_error), "parse error (%s): %s", files[i], parser.err_msg);
+            ast_pool_destroy(&pool);
+            lex.destroy();
+            free(code);
+            protos.destroy();
+            funcs.destroy();
+            return -1;
+        }
+        CGen cg;
+        cg.init();
+        snprintf(cg.fn_prefix, sizeof(cg.fn_prefix), "fl_c%d", i);
+        cg.generate_c_body_only(root, &protos, &funcs);
+        if (cg.has_err) {
+            snprintf(s->last_error, sizeof(s->last_error), "compile error (%s): %s", files[i], cg.err_msg);
+            cg.destroy();
+            ast_pool_destroy(&pool);
+            lex.destroy();
+            free(code);
+            protos.destroy();
+            funcs.destroy();
+            return -1;
+        }
+        if (strcmp(cg.pkg_name, "main") == 0) saw_pkg_main = true;
+        cg.destroy();
+        ast_pool_destroy(&pool);
+        lex.destroy();
+        free(code);
+    }
+
+    StrBuf c_unit;
+    c_unit.init_cap(65536);
+    c_unit.append("/* Auto-generated AOT C99 unit by fakecc_port */\n");
+    CGen cg_pre;
+    cg_pre.init();
+    cg_pre.emit_runtime_preamble(&c_unit);
+    cg_pre.destroy();
+    c_unit.append(
+        "extern void *flcc_new_state(void);\n"
+        "extern void flcc_close_state(void *s);\n"
+        "extern int flcc_call_global(void *s, const char *name, int argc, const CVar *argv, CVar *out_ret);\n"
+        "extern CVar flcc_get_global(void *s, const char *name);\n"
+        "extern const char *flcc_last_error(void *s);\n"
+        "\n"
+    );
+    if (protos.len > 0) c_unit.append_n(protos.data, protos.len);
+    c_unit.append("\n");
+    if (funcs.len > 0) c_unit.append_n(funcs.data, funcs.len);
+    protos.destroy();
+    funcs.destroy();
+
+    // Emit standalone C main()
+    c_unit.append("\nint main(int argc, char **argv) {\n");
+    c_unit.append("    (void)argc; (void)argv;\n");
+    c_unit.append("    void *s = flcc_new_state();\n");
+    c_unit.append("    __fakelua_bind(s, (void *)0, (void *)0, \"aot\", (void *)0, (const void *)0, (void *)0, (int *)0, (const void *)0);\n");
+    for (int i = 0; i < file_count; ++i) {
+        char line[128];
+        snprintf(line, sizeof(line), "    fl_c%d_chunk_main((VarClosure *)0);\n", i);
+        c_unit.append(line);
+    }
+    if (saw_pkg_main) {
+        c_unit.append(
+            "    CVar init_fn = flcc_get_global(s, \"init\");\n"
+            "    if (init_fn.type_ == VAR_CLOSURE) {\n"
+            "        CVar r = (CVar){0};\n"
+            "        if (flcc_call_global(s, \"init\", 0, (const CVar *)0, &r) != 0) {\n"
+            "            fprintf(stderr, \"aot init error: %s\\n\", flcc_last_error(s));\n"
+            "            flcc_close_state(s); return 1;\n"
+            "        }\n"
+            "        CVar fini_fn = flcc_get_global(s, \"fini\");\n"
+            "        if (fini_fn.type_ == VAR_CLOSURE) {\n"
+            "            CVar fr = (CVar){0};\n"
+            "            flcc_call_global(s, \"fini\", 0, (const CVar *)0, &fr);\n"
+            "        }\n"
+            "    }\n"
+        );
+    }
+    c_unit.append("    flcc_close_state(s);\n    return 0;\n}\n");
+
+    char c_path[256];
+    char err_path[256];
+    snprintf(c_path, sizeof(c_path), "/tmp/flcc_aot_%d.c", (int) getpid());
+    snprintf(err_path, sizeof(err_path), "/tmp/flcc_aot_%d.err", (int) getpid());
+    void *fp = fopen(c_path, "wb");
+    if (!fp) {
+        snprintf(s->last_error, sizeof(s->last_error), "cannot create %s", c_path);
+        c_unit.destroy();
+        return -1;
+    }
+    fwrite(c_unit.data, 1, c_unit.len, fp);
+    fclose(fp);
+    c_unit.destroy();
+
+    const char *lib_path = getenv("FLUA_LIB_PATH");
+    if (!lib_path || !lib_path[0]) lib_path = (const char *) kFlLibPath_data;
+
+    char cmd[2048];
+    snprintf(cmd, sizeof(cmd),
+             "gcc -O2 -rdynamic -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-label %s %s -lm -ldl -lpthread -o %s 2>%s",
+             c_path, lib_path, out_exe, err_path);
+    int rc = system(cmd);
+    remove(c_path);
+    if (rc != 0) {
+        size_t elen = 0;
+        char *ebuf = fl_aot_read_file(err_path, &elen);
+        snprintf(s->last_error, sizeof(s->last_error), "aot gcc link failed: %s", ebuf ? ebuf : "unknown");
+        if (ebuf) free(ebuf);
+        remove(err_path);
+        return -1;
+    }
+    remove(err_path);
+    return 0;
+}

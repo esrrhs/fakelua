@@ -1560,3 +1560,22 @@ void flcc_close_state(FakeluaState *s) {
     if (g_active_state == s) g_active_state = (FakeluaState *) 0;
     free(s);
 }
+
+int flcc_type(CVar v) { return v.type_; }
+bool flcc_as_bool(CVar v) { return cvar_b(v); }
+int64_t flcc_as_int(CVar v) { return v.type_ == VAR_INT ? cvar_i(v) : (v.type_ == VAR_FLOAT ? (int64_t) cvar_f(v) : 0); }
+double flcc_as_float(CVar v) { return v.type_ == VAR_FLOAT ? cvar_f(v) : (v.type_ == VAR_INT ? (double) cvar_i(v) : 0.0); }
+const char *flcc_as_cstr(CVar v) { return (v.type_ == VAR_STRING && cvar_s(v)) ? cvar_s(v)->data_ : ""; }
+
+int flcc_argc(CVar args_multi) {
+    if (args_multi.type_ == VAR_MULTI) return cvar_m(args_multi) ? (int) cvar_m(args_multi)->count : 0;
+    return args_multi.type_ == VAR_NIL ? 0 : 1;
+}
+CVar flcc_arg(CVar args_multi, int idx) {
+    if (args_multi.type_ == VAR_MULTI) {
+        VarMulti *m = cvar_m(args_multi);
+        if (!m || idx < 0 || idx >= (int) m->count) return flcc_nil();
+        return m->vars[idx];
+    }
+    return idx == 0 ? args_multi : flcc_nil();
+}
