@@ -1,0 +1,1500 @@
+// FakeluaState, arena allocator, table/metatable host ops, error stack,
+// runtime_abi extern callbacks, and Phase 1 Lua 5.4 builtins.
+package main;
+
+typedef CVar (*FakeluaCFunc)(VarClosure *cl, CVar args_multi);
+
+typedef struct ArenaBlock {
+    struct ArenaBlock *next;
+    size_t size;
+    size_t used;
+    char data[0];
+} ArenaBlock;
+
+typedef struct ErrorFrame {
+    fl_jmp_buf jb;
+    int saved_lua_depth;
+    FlLuaLoc saved_loc;
+} ErrorFrame;
+
+enum {
+    FL_ERR_STACK_MAX = 64,
+    FL_META_ADD = 1,
+    FL_META_SUB = 2,
+    FL_META_MUL = 3,
+    FL_META_DIV = 4,
+    FL_META_IDIV = 5,
+    FL_META_MOD = 6,
+    FL_META_POW = 7,
+    FL_META_BAND = 8,
+    FL_META_BOR = 9,
+    FL_META_BXOR = 10,
+    FL_META_SHL = 11,
+    FL_META_SHR = 12,
+};
+
+typedef struct FakeluaState {
+    ArenaBlock *arena_head;
+    FlHeapSlot temp_heap;
+    FlHeapSlot const_heap;
+    bool const_alloc;
+    uint64_t vm_version;
+
+    CVar globals; // _G table
+
+    // Metatable registry: open-addressed VarTable* -> VarTable*
+    VarTable **mt_keys;
+    VarTable **mt_vals;
+    int mt_cap;
+    int mt_count;
+
+    // Frame / location tracking
+    FlLuaLoc active_loc;
+    FlLuaFrame lua_frames[257];
+    int lua_depth;
+    int log_level;
+    int jit_ctx;
+
+    // _setjmp / longjmp error stack
+    ErrorFrame err_stack[FL_ERR_STACK_MAX];
+    int err_depth;
+    char last_error[1024];
+    CVar last_error_val;
+    bool has_error_val;
+
+    // Loaded JIT shared libraries
+    void **so_handles;
+    char **so_paths;
+    int so_count;
+    int so_cap;
+
+    // Last compiled chunk entry points
+    void *entry_fn;
+    void *init_fn;
+    void *update_fn;
+    void *fini_fn;
+    char current_package[128];
+} FakeluaState;
+
+// Active state pointer for native callbacks (VarClosure doesn't carry State*)
+FakeluaState *g_active_state = (FakeluaState *) 0;
+
+void *FakeluaAlloc(State *s_raw, size_t size, bool is_const) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (!s) s = g_active_state;
+    size_t aligned = (size + 15) & ~(size_t) 15;
+    if (aligned < 16) aligned = 16;
+
+    if (!s) {
+        void *p = malloc(aligned);
+        if (p) memset(p, 0, aligned);
+        return p;
+    }
+
+    FlHeapSlot *slot = is_const ? &s->const_heap : &s->temp_heap;
+    if (slot->curr && slot->end >= slot->curr && (size_t) (slot->end - slot->curr) >= aligned) {
+        void *p = (void *) slot->curr;
+        slot->curr += aligned;
+        return p;
+    }
+
+    size_t blk_size = 1024 * 1024;
+    if (aligned + 64 > blk_size) blk_size = aligned + 64;
+    ArenaBlock *blk = (ArenaBlock *) malloc(sizeof(ArenaBlock) + blk_size);
+    if (!blk) {
+        fprintf(stderr, "fakelua_cc: out of memory\n");
+        abort();
+    }
+    blk->next = s->arena_head;
+    blk->size = blk_size;
+    blk->used = aligned;
+    s->arena_head = blk;
+
+    slot->curr = blk->data + aligned;
+    slot->end = blk->data + blk_size;
+    return (void *) blk->data;
+}
+
+CVar flcc_string(FakeluaState *s, const char *str, int len) {
+    if (!str) {
+        str = "";
+        len = 0;
+    }
+    if (len < 0) len = (int) strlen(str);
+    VarString *vs = (VarString *) FakeluaAlloc((State *) s, sizeof(VarString) + (size_t) len + 1, false);
+    vs->size_ = len;
+    vs->hash_ = fl_hash_bytes(str, len);
+    if (len > 0) memcpy(vs->data_, str, (size_t) len);
+    vs->data_[len] = 0;
+    return cvar_from_s(vs);
+}
+
+CVar fl_make_cstr(FakeluaState *s, const char *str) {
+    return flcc_string(s, str, (int) strlen(str));
+}
+
+CVar fl_table_new(FakeluaState *s) {
+    VarTable *t = (VarTable *) FakeluaAlloc((State *) s, sizeof(VarTable), false);
+    memset(t, 0, sizeof(VarTable));
+    return cvar_from_t(t);
+}
+
+static bool fl_double_fits_int64(double d, int64_t *out) {
+    if (d != d) return false; // NaN
+    double ip = 0.0;
+    if (modf(d, &ip) != 0.0) return false;
+    if (ip < -9223372036854775808.0 || ip >= 9223372036854775808.0) return false;
+    *out = (int64_t) ip;
+    return true;
+}
+
+static CVar fl_norm_key(CVar k) {
+    if (k.type_ == VAR_FLOAT) {
+        int64_t iv = 0;
+        if (fl_double_fits_int64(cvar_f(k), &iv)) {
+            k = flcc_int(iv);
+        }
+    }
+    return k;
+}
+
+bool fl_cvar_equal(CVar a, CVar b) {
+    if (a.type_ == b.type_) {
+        if (a.type_ == VAR_NIL) return true;
+        if (a.type_ == VAR_BOOL) return cvar_b(a) == cvar_b(b);
+        if (a.type_ == VAR_INT) return cvar_i(a) == cvar_i(b);
+        if (a.type_ == VAR_FLOAT) return cvar_f(a) == cvar_f(b);
+        if (a.type_ == VAR_STRING) {
+            VarString *sa = cvar_s(a);
+            VarString *sb = cvar_s(b);
+            if (sa == sb) return true;
+            if (!sa || !sb) return false;
+            if (sa->size_ != sb->size_) return false;
+            if (sa->hash_ != 0 && sb->hash_ != 0 && sa->hash_ != sb->hash_) return false;
+            return memcmp(sa->data_, sb->data_, (size_t) sa->size_) == 0;
+        }
+        if (a.type_ == VAR_TABLE) return cvar_t(a) == cvar_t(b);
+        if (a.type_ == VAR_CLOSURE) return cvar_cl(a) == cvar_cl(b);
+        return cvar_i(a) == cvar_i(b);
+    }
+    if (a.type_ == VAR_INT && b.type_ == VAR_FLOAT) {
+        return (double) cvar_i(a) == cvar_f(b);
+    }
+    if (a.type_ == VAR_FLOAT && b.type_ == VAR_INT) {
+        return cvar_f(a) == (double) cvar_i(b);
+    }
+    return false;
+}
+
+static uint32_t fl_hash_cvar(CVar k) {
+    if (k.type_ == VAR_INT) {
+        uint64_t x = (uint64_t) cvar_i(k);
+        return (uint32_t) (x ^ (x >> 32));
+    }
+    if (k.type_ == VAR_STRING && cvar_s(k)) {
+        VarString *vs = cvar_s(k);
+        if (vs->hash_ == 0) vs->hash_ = fl_hash_bytes(vs->data_, vs->size_);
+        return vs->hash_;
+    }
+    if (k.type_ == VAR_BOOL) {
+        return cvar_b(k) ? 1u : 0u;
+    }
+    uint64_t x = (uint64_t) cvar_i(k);
+    return (uint32_t) (x ^ (x >> 32)) ^ (uint32_t) (k.type_ * 2654435761u);
+}
+
+CVar fl_table_rawget(VarTable *t, CVar k) {
+    if (!t || k.type_ == VAR_NIL) return flcc_nil();
+    k = fl_norm_key(k);
+    if (k.type_ == VAR_INT && (uint64_t) (cvar_i(k) - 1) < (uint64_t) t->arr_size_) {
+        return t->arr_[cvar_i(k) - 1];
+    }
+    if (t->bucket_count_ == 0) {
+        for (uint32_t i = 0; i < t->count_; ++i) {
+            if (fl_cvar_equal(((VarEntry *)&t->quick_data_[i])->key, k)) {
+                return ((VarEntry *)&t->quick_data_[i])->val;
+            }
+        }
+        return flcc_nil();
+    }
+    uint32_t h = fl_hash_cvar(k);
+    uint32_t mask = t->bucket_count_ - 1;
+    TableNode *curr = &t->nodes_[h & mask];
+    while (1) {
+        if (curr->entry.key.type_ != VAR_NIL && fl_cvar_equal(curr->entry.key, k)) {
+            return curr->entry.val;
+        }
+        if (curr->next == 0xFFFFFFFFu) return flcc_nil();
+        curr = &t->nodes_[curr->next];
+    }
+}
+
+static bool fl_table_insert_raw(VarTable *tbl, CVar key, CVar val, uint32_t hash) {
+    uint32_t mask = tbl->bucket_count_ - 1;
+    uint32_t main_idx = hash & mask;
+    TableNode *mp = &tbl->nodes_[main_idx];
+    if (mp->entry.key.type_ == VAR_NIL) {
+        mp->entry.key = key;
+        mp->entry.val = val;
+        mp->entry.hash = hash;
+        mp->next = 0xFFFFFFFFu;
+        mp->active_pos = tbl->count_;
+        tbl->active_list_[tbl->count_++] = main_idx;
+        return true;
+    }
+    uint32_t f_idx = tbl->free_list_idx_;
+    while (f_idx > 0) {
+        f_idx--;
+        if (tbl->nodes_[f_idx].entry.key.type_ == VAR_NIL) {
+            tbl->free_list_idx_ = f_idx;
+            uint32_t mp_main = mp->entry.hash & mask;
+            if (mp_main != main_idx) {
+                TableNode *prev = &tbl->nodes_[mp_main];
+                while (prev->next != main_idx) {
+                    prev = &tbl->nodes_[prev->next];
+                }
+                prev->next = f_idx;
+                tbl->nodes_[f_idx] = *mp;
+                tbl->active_list_[mp->active_pos] = f_idx;
+                mp->entry.key = key;
+                mp->entry.val = val;
+                mp->entry.hash = hash;
+                mp->next = 0xFFFFFFFFu;
+                mp->active_pos = tbl->count_;
+                tbl->active_list_[tbl->count_++] = main_idx;
+            } else {
+                tbl->nodes_[f_idx].entry.key = key;
+                tbl->nodes_[f_idx].entry.val = val;
+                tbl->nodes_[f_idx].entry.hash = hash;
+                tbl->nodes_[f_idx].next = mp->next;
+                tbl->nodes_[f_idx].active_pos = tbl->count_;
+                mp->next = f_idx;
+                tbl->active_list_[tbl->count_++] = f_idx;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static void fl_table_rehash(FakeluaState *s, VarTable *tbl) {
+    uint32_t old_bc = tbl->bucket_count_;
+    uint32_t new_bc = old_bc == 0 ? 16u : (old_bc * 2u);
+    TableNode *new_nodes = (TableNode *) FakeluaAlloc((State *) s, sizeof(TableNode) * new_bc, false);
+    memset(new_nodes, 0, sizeof(TableNode) * new_bc);
+    for (uint32_t i = 0; i < new_bc; ++i) new_nodes[i].next = 0xFFFFFFFFu;
+    uint32_t *new_active = (uint32_t *) FakeluaAlloc((State *) s, sizeof(uint32_t) * new_bc, false);
+
+    TableNode *old_nodes = tbl->nodes_;
+    uint32_t *old_active = tbl->active_list_;
+    uint32_t old_count = tbl->count_;
+
+    tbl->nodes_ = new_nodes;
+    tbl->active_list_ = new_active;
+    tbl->bucket_count_ = new_bc;
+    tbl->free_list_idx_ = new_bc;
+    tbl->count_ = 0;
+
+    if (old_bc == 0) {
+        for (uint32_t i = 0; i < old_count; ++i) {
+            if (((VarEntry *)&tbl->quick_data_[i])->val.type_ != VAR_NIL) {
+                fl_table_insert_raw(tbl, ((VarEntry *)&tbl->quick_data_[i])->key, ((VarEntry *)&tbl->quick_data_[i])->val, ((VarEntry *)&tbl->quick_data_[i])->hash);
+            }
+        }
+    } else {
+        for (uint32_t i = 0; i < old_count; ++i) {
+            TableNode *n = &old_nodes[old_active[i]];
+            if (n->entry.key.type_ != VAR_NIL && n->entry.val.type_ != VAR_NIL) {
+                fl_table_insert_raw(tbl, n->entry.key, n->entry.val, n->entry.hash);
+            }
+        }
+    }
+}
+
+void fl_table_rawset(FakeluaState *s, VarTable *t, CVar k, CVar v) {
+    if (!t || k.type_ == VAR_NIL) return;
+    k = fl_norm_key(k);
+    t->seq_len_valid_ = 0;
+
+    if (k.type_ == VAR_INT && (uint64_t) (cvar_i(k) - 1) < (uint64_t) t->arr_size_) {
+        t->arr_[cvar_i(k) - 1] = v;
+        return;
+    }
+
+    if (t->bucket_count_ == 0) {
+        for (uint32_t i = 0; i < t->count_; ++i) {
+            if (fl_cvar_equal(((VarEntry *)&t->quick_data_[i])->key, k)) {
+                ((VarEntry *)&t->quick_data_[i])->val = v;
+                return;
+            }
+        }
+        if (v.type_ == VAR_NIL) return;
+        if (t->count_ < 8) {
+            ((VarEntry *)&t->quick_data_[t->count_])->key = k;
+            ((VarEntry *)&t->quick_data_[t->count_])->val = v;
+            ((VarEntry *)&t->quick_data_[t->count_])->hash = fl_hash_cvar(k);
+            t->count_++;
+            return;
+        }
+        fl_table_rehash(s, t);
+    }
+
+    uint32_t h = fl_hash_cvar(k);
+    uint32_t mask = t->bucket_count_ - 1;
+    TableNode *curr = &t->nodes_[h & mask];
+    while (1) {
+        if (curr->entry.key.type_ != VAR_NIL && fl_cvar_equal(curr->entry.key, k)) {
+            curr->entry.val = v;
+            return;
+        }
+        if (curr->next == 0xFFFFFFFFu) break;
+        curr = &t->nodes_[curr->next];
+    }
+    if (v.type_ == VAR_NIL) return;
+    while (!fl_table_insert_raw(t, k, v, h)) {
+        fl_table_rehash(s, t);
+    }
+}
+
+int64_t fl_table_rawlen(VarTable *t) {
+    if (!t) return 0;
+    int64_t n = 0;
+    while (1) {
+        CVar v = fl_table_rawget(t, flcc_int(n + 1));
+        if (v.type_ == VAR_NIL) break;
+        n++;
+    }
+    return n;
+}
+
+// Metatable registry helpers
+VarTable *fl_get_metatable(FakeluaState *s, VarTable *t) {
+    if (!s || !t || s->mt_count == 0 || s->mt_cap == 0) return (VarTable *) 0;
+    uint32_t mask = (uint32_t) (s->mt_cap - 1);
+    uint32_t idx = (uint32_t) (((uintptr_t) t >> 4) ^ ((uintptr_t) t >> 16)) & mask;
+    for (int probe = 0; probe < s->mt_cap; ++probe) {
+        VarTable *k = s->mt_keys[idx];
+        if (!k) return (VarTable *) 0;
+        if (k == t) return s->mt_vals[idx];
+        idx = (idx + 1) & mask;
+    }
+    return (VarTable *) 0;
+}
+
+void fl_set_metatable(FakeluaState *s, VarTable *t, VarTable *mt) {
+    if (!s || !t) return;
+    if (s->mt_cap == 0 || (s->mt_count + 1) * 2 >= s->mt_cap) {
+        int new_cap = s->mt_cap == 0 ? 32 : s->mt_cap * 2;
+        VarTable **nk = (VarTable **) calloc((size_t) new_cap, sizeof(VarTable *));
+        VarTable **nv = (VarTable **) calloc((size_t) new_cap, sizeof(VarTable *));
+        uint32_t nmask = (uint32_t) (new_cap - 1);
+        for (int i = 0; i < s->mt_cap; ++i) {
+            if (s->mt_keys[i] && s->mt_vals[i]) {
+                uint32_t idx = (uint32_t) (((uintptr_t) s->mt_keys[i] >> 4) ^ ((uintptr_t) s->mt_keys[i] >> 16)) & nmask;
+                while (nk[idx]) idx = (idx + 1) & nmask;
+                nk[idx] = s->mt_keys[i];
+                nv[idx] = s->mt_vals[i];
+            }
+        }
+        if (s->mt_keys) free(s->mt_keys);
+        if (s->mt_vals) free(s->mt_vals);
+        s->mt_keys = nk;
+        s->mt_vals = nv;
+        s->mt_cap = new_cap;
+    }
+    uint32_t mask = (uint32_t) (s->mt_cap - 1);
+    uint32_t idx = (uint32_t) (((uintptr_t) t >> 4) ^ ((uintptr_t) t >> 16)) & mask;
+    while (s->mt_keys[idx]) {
+        if (s->mt_keys[idx] == t) {
+            if (s->mt_vals[idx] && !mt) s->mt_count--;
+            else if (!s->mt_vals[idx] && mt) s->mt_count++;
+            s->mt_vals[idx] = mt;
+            return;
+        }
+        idx = (idx + 1) & mask;
+    }
+    if (!mt) return;
+    s->mt_keys[idx] = t;
+    s->mt_vals[idx] = mt;
+    s->mt_count++;
+}
+
+// Error handling via _setjmp / longjmp
+void fl_throw_val(FakeluaState *s, CVar val, const char *fallback_msg) {
+    if (!s) s = g_active_state;
+    if (!s) {
+        fprintf(stderr, "fakelua_cc fatal error: %s\n", fallback_msg ? fallback_msg : "error");
+        exit(1);
+    }
+    s->last_error_val = val;
+    s->has_error_val = true;
+    if (val.type_ == VAR_STRING && cvar_s(val)) {
+        int n = cvar_s(val)->size_;
+        if (n >= (int) sizeof(s->last_error)) n = (int) sizeof(s->last_error) - 1;
+        memcpy(s->last_error, cvar_s(val)->data_, (size_t) n);
+        s->last_error[n] = 0;
+    } else if (fallback_msg) {
+        snprintf(s->last_error, sizeof(s->last_error), "%s", fallback_msg);
+    } else {
+        snprintf(s->last_error, sizeof(s->last_error), "(error object)");
+    }
+    if (s->err_depth > 0) {
+        ErrorFrame *ef = &s->err_stack[s->err_depth - 1];
+        s->lua_depth = ef->saved_lua_depth;
+        s->active_loc = ef->saved_loc;
+        longjmp(ef->jb, 1);
+    }
+    fprintf(stderr, "fakelua_cc error: %s\n", s->last_error);
+    exit(1);
+}
+
+void FakeluaThrowError(State *s_raw, const char *msg) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (!s) s = g_active_state;
+    CVar v = fl_make_cstr(s, msg ? msg : "runtime error");
+    fl_throw_val(s, v, msg ? msg : "runtime error");
+}
+
+void FakeluaThrowSpec(State *s_raw, const char *msg, const char *spec_name, const char *spec_file, int spec_line) {
+    (void) spec_name;
+    (void) spec_file;
+    (void) spec_line;
+    FakeluaThrowError(s_raw, msg);
+}
+
+void FakeluaRegisterFnMap(State *s, const void *owner, const FlLuaFnMap *map, int count, const char *file) {
+    (void) s; (void) owner; (void) map; (void) count; (void) file;
+}
+
+void FlEnsureNativeSpecSnapshot(VarTable *t) { (void) t; }
+
+CVar FakeluaAllocMultiCVar(State *s, int count) {
+    if (count < 0) count = 0;
+    VarMulti *m = (VarMulti *) FakeluaAlloc(s, sizeof(VarMulti) + (size_t) count * sizeof(CVar), false);
+    m->count = (uint32_t) count;
+    for (int i = 0; i < count; ++i) m->vars[i] = flcc_nil();
+    return cvar_from_m(m);
+}
+
+void FakeluaSetMultiCVarElement(CVar *multi, int idx, CVar val) {
+    if (!multi || multi->type_ != VAR_MULTI || !cvar_m(*multi)) return;
+    if (idx >= 0 && idx < (int) cvar_m(*multi)->count) {
+        cvar_m(*multi)->vars[idx] = val;
+    }
+}
+
+CVar FlEvalLoadClosure(State *s, VarClosure *cl, int arg_num, const CVar *args) {
+    (void) cl; (void) arg_num; (void) args;
+    FakeluaThrowError(s, "load() closure not yet implemented in Phase 1");
+    return flcc_nil();
+}
+
+CVar FakeluaInterpCall(State *s, VarClosure *cl, int arg_num, const CVar *args) {
+    (void) cl; (void) arg_num; (void) args;
+    FakeluaThrowError(s, "cross-backend interpreter call is not allowed");
+    return flcc_nil();
+}
+
+CVar FakeluaPromoteConstBoxValue(State *s, CVar val) {
+    (void) s;
+    return val;
+}
+
+int FakeluaJitContextPush(State *s_raw, int jit) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (!s) return 1;
+    int prev = s->jit_ctx;
+    s->jit_ctx = jit;
+    return prev;
+}
+
+void FakeluaJitContextPop(State *s_raw, int prev) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (s) s->jit_ctx = prev;
+}
+
+void FakeluaRegisterLuaLoc(State *s_raw, int jit_type, FlLuaLoc *loc) {
+    (void) s_raw; (void) jit_type; (void) loc;
+}
+
+int GetLogLevel(State *s_raw) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    return s ? s->log_level : 3;
+}
+
+void FakeluaLogLua(State *s, int level, CVar msg, const char *file, int line, const char *func) {
+    (void) s; (void) level; (void) msg; (void) file; (void) line; (void) func;
+}
+
+// Forward declaration for calling closures from host
+CVar FakeluaCallClosureHost(State *s_raw, CVar cl_var, int argc, const CVar *argv);
+
+CVar FakeluaCallByName(State *s_raw, int jit_type, const char *name, int arg_num, ...) {
+    (void) jit_type;
+    (void) arg_num;
+    FakeluaThrowError(s_raw, name ? name : "FakeluaCallByName varargs not used in fakecc_port");
+    return flcc_nil();
+}
+
+CVar FakeluaCallByNameCached(State *s_raw, int jit_type, const char *name, FlCallCache *cache, int arg_num, ...) {
+    (void) jit_type;
+    (void) cache;
+    (void) arg_num;
+    FakeluaThrowError(s_raw, name ? name : "FakeluaCallByNameCached varargs not used in fakecc_port");
+    return flcc_nil();
+}
+
+CVar FakeluaCallNativeCached(State *s_raw, const void *native_entry_ptr, int arg_num, CVar *args) {
+    (void) s_raw; (void) native_entry_ptr; (void) arg_num; (void) args;
+    return flcc_nil();
+}
+
+// Global variable access exported for GCC JIT .so
+CVar FakeluaGetGlobal(State *s_raw, const char *name) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (!s || !name) return flcc_nil();
+    CVar k = fl_make_cstr(s, name);
+    return fl_table_rawget(cvar_t(s->globals), k);
+}
+
+void FakeluaSetGlobal(State *s_raw, const char *name, CVar val) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (!s || !name) return;
+    CVar k = fl_make_cstr(s, name);
+    fl_table_rawset(s, cvar_t(s->globals), k, fl_unwrap_single(val));
+}
+
+// Host closure invoker (handles both Lua GCC-compiled closures and native C closures, plus __call metamethod!)
+CVar FakeluaCallClosureHost(State *s_raw, CVar cl_var, int argc, const CVar *argv) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (!s) s = g_active_state;
+    FakeluaState *prev_state = g_active_state;
+    g_active_state = s;
+
+    if (cl_var.type_ == VAR_TABLE && cvar_t(cl_var)) {
+        VarTable *mt = fl_get_metatable(s, cvar_t(cl_var));
+        if (mt) {
+            CVar mm = fl_table_rawget(mt, fl_make_cstr(s, "__call"));
+            if (mm.type_ != VAR_NIL) {
+                CVar nargv[32];
+                int nargc = 0;
+                nargv[nargc++] = cl_var;
+                for (int i = 0; i < argc && nargc < kMaxFunctionInputParams; ++i) {
+                    nargv[nargc++] = argv[i];
+                }
+                CVar r = FakeluaCallClosureHost((State *) s, mm, nargc, nargv);
+                g_active_state = prev_state;
+                return r;
+            }
+        }
+    }
+
+    if (cl_var.type_ != VAR_CLOSURE || !cvar_cl(cl_var) || !cvar_cl(cl_var)->func_ptr) {
+        g_active_state = prev_state;
+        FakeluaThrowError((State *) s, "attempt to call a non-function value");
+    }
+
+    VarClosure *cl = cvar_cl(cl_var);
+    void *addr = cl->func_ptr;
+
+    // Flatten VAR_MULTI in last arg
+    CVar flat[32];
+    int flat_n = 0;
+    for (int i = 0; i < argc; ++i) {
+        if (i == argc - 1 && argv[i].type_ == VAR_MULTI) {
+            VarMulti *m = cvar_m(argv[i]);
+            if (m) {
+                for (uint32_t j = 0; j < m->count && flat_n < kMaxFunctionInputParams; ++j) {
+                    flat[flat_n++] = m->vars[j];
+                }
+            }
+        } else if (argv[i].type_ == VAR_MULTI) {
+            if (flat_n < kMaxFunctionInputParams) flat[flat_n++] = fl_unwrap_single(argv[i]);
+        } else {
+            if (flat_n < kMaxFunctionInputParams) flat[flat_n++] = argv[i];
+        }
+    }
+
+    CVar call_args[32];
+    int expected = cl->expected_arg_count;
+    if (cl->is_vararg) {
+        int fixed = expected > 0 ? expected - 1 : 0;
+        for (int i = 0; i < fixed; ++i) {
+            call_args[i] = i < flat_n ? flat[i] : flcc_nil();
+        }
+        int vn = flat_n - fixed;
+        if (vn < 0) vn = 0;
+        CVar vm = FakeluaAllocMultiCVar((State *) s, vn);
+        for (int i = 0; i < vn; ++i) cvar_m(vm)->vars[i] = flat[fixed + i];
+        call_args[fixed] = vm;
+    } else {
+        for (int i = 0; i < expected; ++i) {
+            call_args[i] = i < flat_n ? flat[i] : flcc_nil();
+        }
+    }
+
+    CVar ret = flcc_nil();
+    typedef CVar (*Fn0)(VarClosure *);
+    typedef CVar (*Fn1)(VarClosure *, CVar);
+    typedef CVar (*Fn2)(VarClosure *, CVar, CVar);
+    typedef CVar (*Fn3)(VarClosure *, CVar, CVar, CVar);
+    typedef CVar (*Fn4)(VarClosure *, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn5)(VarClosure *, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn6)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn7)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+    typedef CVar (*Fn8)(VarClosure *, CVar, CVar, CVar, CVar, CVar, CVar, CVar, CVar);
+
+    if (expected == 0) ret = ((Fn0) addr)(cl);
+    else if (expected == 1) ret = ((Fn1) addr)(cl, call_args[0]);
+    else if (expected == 2) ret = ((Fn2) addr)(cl, call_args[0], call_args[1]);
+    else if (expected == 3) ret = ((Fn3) addr)(cl, call_args[0], call_args[1], call_args[2]);
+    else if (expected == 4) ret = ((Fn4) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3]);
+    else if (expected == 5) ret = ((Fn5) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4]);
+    else if (expected == 6) ret = ((Fn6) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5]);
+    else if (expected == 7) ret = ((Fn7) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6]);
+    else if (expected == 8) ret = ((Fn8) addr)(cl, call_args[0], call_args[1], call_args[2], call_args[3], call_args[4], call_args[5], call_args[6], call_args[7]);
+    else {
+        g_active_state = prev_state;
+        FakeluaThrowError((State *) s, "host call > 8 fixed args not yet wired");
+    }
+
+    g_active_state = prev_state;
+    return ret;
+}
+
+// Metatable-aware host helpers exported for GCC JIT .so
+bool FakeluaHasMetatable(State *s_raw, VarTable *t) {
+    return fl_get_metatable((FakeluaState *) s_raw, t) != (VarTable *) 0;
+}
+
+static CVar fl_get_mm(FakeluaState *s, CVar v, const char *mm_name) {
+    if (v.type_ != VAR_TABLE || !cvar_t(v)) return flcc_nil();
+    VarTable *mt = fl_get_metatable(s, cvar_t(v));
+    if (!mt) return flcc_nil();
+    return fl_table_rawget(mt, fl_make_cstr(s, mm_name));
+}
+
+CVar FakeluaMetaGetTable(State *s_raw, CVar t, CVar k) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    for (int depth = 0; depth < 64; ++depth) {
+        if (t.type_ != VAR_TABLE || !cvar_t(t)) {
+            FakeluaThrowError(s_raw, "attempt to index a non-table value");
+        }
+        CVar v = fl_table_rawget(cvar_t(t), k);
+        if (v.type_ != VAR_NIL) return v;
+        CVar mm = fl_get_mm(s, t, "__index");
+        if (mm.type_ == VAR_NIL) return flcc_nil();
+        if (mm.type_ == VAR_CLOSURE) {
+            CVar args[2];
+            args[0] = t;
+            args[1] = k;
+            return fl_unwrap_single(FakeluaCallClosureHost(s_raw, mm, 2, args));
+        }
+        t = mm;
+    }
+    FakeluaThrowError(s_raw, "__index chain too long");
+    return flcc_nil();
+}
+
+void FakeluaMetaSetTable(State *s_raw, CVar t, CVar k, CVar v) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    for (int depth = 0; depth < 64; ++depth) {
+        if (t.type_ != VAR_TABLE || !cvar_t(t)) {
+            FakeluaThrowError(s_raw, "attempt to index a non-table value");
+        }
+        CVar existing = fl_table_rawget(cvar_t(t), k);
+        if (existing.type_ != VAR_NIL) {
+            fl_table_rawset(s, cvar_t(t), k, v);
+            return;
+        }
+        CVar mm = fl_get_mm(s, t, "__newindex");
+        if (mm.type_ == VAR_NIL) {
+            fl_table_rawset(s, cvar_t(t), k, v);
+            return;
+        }
+        if (mm.type_ == VAR_CLOSURE) {
+            CVar args[3];
+            args[0] = t;
+            args[1] = k;
+            args[2] = v;
+            FakeluaCallClosureHost(s_raw, mm, 3, args);
+            return;
+        }
+        t = mm;
+    }
+    FakeluaThrowError(s_raw, "__newindex chain too long");
+}
+
+static const char *fl_meta_arith_name(int op) {
+    if (op == FL_META_ADD) return "__add";
+    if (op == FL_META_SUB) return "__sub";
+    if (op == FL_META_MUL) return "__mul";
+    if (op == FL_META_DIV) return "__div";
+    if (op == FL_META_IDIV) return "__idiv";
+    if (op == FL_META_MOD) return "__mod";
+    if (op == FL_META_POW) return "__pow";
+    if (op == FL_META_BAND) return "__band";
+    if (op == FL_META_BOR) return "__bor";
+    if (op == FL_META_BXOR) return "__bxor";
+    if (op == FL_META_SHL) return "__shl";
+    if (op == FL_META_SHR) return "__shr";
+    return "__add";
+}
+
+CVar FakeluaMetaArith(State *s_raw, int op, CVar a, CVar b) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    const char *mm_name = fl_meta_arith_name(op);
+    CVar mm = fl_get_mm(s, a, mm_name);
+    if (mm.type_ == VAR_NIL) mm = fl_get_mm(s, b, mm_name);
+    if (mm.type_ == VAR_NIL) {
+        FakeluaThrowError(s_raw, "attempt to perform arithmetic on a non-number value");
+    }
+    CVar args[2];
+    args[0] = a;
+    args[1] = b;
+    return fl_unwrap_single(FakeluaCallClosureHost(s_raw, mm, 2, args));
+}
+
+CVar FakeluaMetaUnm(State *s_raw, CVar a) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    CVar mm = fl_get_mm(s, a, "__unm");
+    if (mm.type_ == VAR_NIL) FakeluaThrowError(s_raw, "attempt to perform arithmetic on a non-number value");
+    CVar args[2];
+    args[0] = a;
+    args[1] = a;
+    return fl_unwrap_single(FakeluaCallClosureHost(s_raw, mm, 2, args));
+}
+
+CVar FakeluaMetaConcat(State *s_raw, CVar a, CVar b) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    CVar mm = fl_get_mm(s, a, "__concat");
+    if (mm.type_ == VAR_NIL) mm = fl_get_mm(s, b, "__concat");
+    if (mm.type_ == VAR_NIL) FakeluaThrowError(s_raw, "attempt to concatenate a non-string value");
+    CVar args[2];
+    args[0] = a;
+    args[1] = b;
+    return fl_unwrap_single(FakeluaCallClosureHost(s_raw, mm, 2, args));
+}
+
+CVar FakeluaMetaLen(State *s_raw, CVar a) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    CVar mm = fl_get_mm(s, a, "__len");
+    if (mm.type_ != VAR_NIL) {
+        CVar args[2];
+        args[0] = a;
+        args[1] = a;
+        return fl_unwrap_single(FakeluaCallClosureHost(s_raw, mm, 2, args));
+    }
+    return flcc_int(fl_table_rawlen(cvar_t(a)));
+}
+
+CVar FakeluaMetaEq(State *s_raw, CVar a, CVar b) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (a.type_ == VAR_TABLE && b.type_ == VAR_TABLE && cvar_t(a) == cvar_t(b)) {
+        return flcc_bool(true);
+    }
+    CVar mm = fl_get_mm(s, a, "__eq");
+    if (mm.type_ == VAR_NIL) mm = fl_get_mm(s, b, "__eq");
+    if (mm.type_ != VAR_NIL) {
+        CVar args[2];
+        args[0] = a;
+        args[1] = b;
+        return flcc_bool(fl_is_truthy(fl_unwrap_single(FakeluaCallClosureHost(s_raw, mm, 2, args))));
+    }
+    return flcc_bool(false);
+}
+
+CVar FakeluaMetaLt(State *s_raw, CVar a, CVar b) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    CVar mm = fl_get_mm(s, a, "__lt");
+    if (mm.type_ == VAR_NIL) mm = fl_get_mm(s, b, "__lt");
+    if (mm.type_ == VAR_NIL) FakeluaThrowError(s_raw, "attempt to compare tables");
+    CVar args[2];
+    args[0] = a;
+    args[1] = b;
+    return flcc_bool(fl_is_truthy(fl_unwrap_single(FakeluaCallClosureHost(s_raw, mm, 2, args))));
+}
+
+CVar FakeluaMetaLe(State *s_raw, CVar a, CVar b) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    CVar mm = fl_get_mm(s, a, "__le");
+    if (mm.type_ == VAR_NIL) mm = fl_get_mm(s, b, "__le");
+    if (mm.type_ != VAR_NIL) {
+        CVar args[2];
+        args[0] = a;
+        args[1] = b;
+        return flcc_bool(fl_is_truthy(fl_unwrap_single(FakeluaCallClosureHost(s_raw, mm, 2, args))));
+    }
+    mm = fl_get_mm(s, a, "__lt");
+    if (mm.type_ == VAR_NIL) mm = fl_get_mm(s, b, "__lt");
+    if (mm.type_ == VAR_NIL) FakeluaThrowError(s_raw, "attempt to compare tables");
+    CVar args[2];
+    args[0] = b;
+    args[1] = a;
+    return flcc_bool(!fl_is_truthy(fl_unwrap_single(FakeluaCallClosureHost(s_raw, mm, 2, args))));
+}
+
+// Format a float matching Lua 5.4 / C++ fakelua tostring()
+static void fl_format_float(double d, char *buf, size_t cap) {
+    snprintf(buf, cap, "%.14g", d);
+    bool has_dot_or_exp = false;
+    bool has_alpha = false;
+    for (int i = 0; buf[i]; ++i) {
+        char c = buf[i];
+        if (c == '.' || c == 'e' || c == 'E') has_dot_or_exp = true;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) has_alpha = true;
+    }
+    if (!has_dot_or_exp && !has_alpha) {
+        size_t len = strlen(buf);
+        if (len + 2 < cap) {
+            buf[len] = '.';
+            buf[len + 1] = '0';
+            buf[len + 2] = 0;
+        }
+    }
+}
+
+CVar fl_value_to_string(FakeluaState *s, CVar v) {
+    if (v.type_ == VAR_TABLE && cvar_t(v)) {
+        CVar mm = fl_get_mm(s, v, "__tostring");
+        if (mm.type_ != VAR_NIL) {
+            CVar args[1];
+            args[0] = v;
+            return fl_unwrap_single(FakeluaCallClosureHost((State *) s, mm, 1, args));
+        }
+    }
+    char buf[128];
+    if (v.type_ == VAR_NIL) return fl_make_cstr(s, "nil");
+    if (v.type_ == VAR_BOOL) return fl_make_cstr(s, cvar_b(v) ? "true" : "false");
+    if (v.type_ == VAR_INT) {
+        int n = snprintf(buf, sizeof(buf), "%lld", (long long) cvar_i(v));
+        return flcc_string(s, buf, n);
+    }
+    if (v.type_ == VAR_FLOAT) {
+        fl_format_float(cvar_f(v), buf, sizeof(buf));
+        return fl_make_cstr(s, buf);
+    }
+    if (v.type_ == VAR_STRING) return v;
+    if (v.type_ == VAR_TABLE) {
+        int n = snprintf(buf, sizeof(buf), "table: %p", (void *) cvar_t(v));
+        return flcc_string(s, buf, n);
+    }
+    if (v.type_ == VAR_CLOSURE) {
+        int n = snprintf(buf, sizeof(buf), "function: %p", (void *) cvar_cl(v));
+        return flcc_string(s, buf, n);
+    }
+    return fl_make_cstr(s, "userdata");
+}
+
+// ===== Builtin Lua 5.4 Functions =====
+
+static CVar fl_bi_print(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    int n = m ? (int) m->count : 0;
+    for (int i = 0; i < n; ++i) {
+        if (i > 0) fputc('\t', stdout);
+        CVar sv = fl_value_to_string(s, m->vars[i]);
+        if (sv.type_ == VAR_STRING && cvar_s(sv)) {
+            fwrite(cvar_s(sv)->data_, 1, (size_t) cvar_s(sv)->size_, stdout);
+        }
+    }
+    fputc('\n', stdout);
+    fflush(stdout);
+    return flcc_nil();
+}
+
+static CVar fl_bi_type(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count == 0) FakeluaThrowError((State *) s, "bad argument #1 to 'type' (value expected)");
+    CVar v = m->vars[0];
+    if (v.type_ == VAR_NIL) return fl_make_cstr(s, "nil");
+    if (v.type_ == VAR_BOOL) return fl_make_cstr(s, "boolean");
+    if (v.type_ == VAR_INT || v.type_ == VAR_FLOAT) return fl_make_cstr(s, "number");
+    if (v.type_ == VAR_STRING) return fl_make_cstr(s, "string");
+    if (v.type_ == VAR_TABLE) return fl_make_cstr(s, "table");
+    if (v.type_ == VAR_CLOSURE) return fl_make_cstr(s, "function");
+    return fl_make_cstr(s, "userdata");
+}
+
+static CVar fl_bi_tostring(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count == 0) FakeluaThrowError((State *) s, "bad argument #1 to 'tostring' (value expected)");
+    return fl_value_to_string(s, m->vars[0]);
+}
+
+static CVar fl_bi_tonumber(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count == 0) FakeluaThrowError((State *) s, "bad argument #1 to 'tonumber' (value expected)");
+    CVar v = m->vars[0];
+    if (m->count >= 2 && m->vars[1].type_ != VAR_NIL) {
+        if (v.type_ != VAR_STRING || !cvar_s(v)) return flcc_nil();
+        int base = (int) (m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1]));
+        if (base < 2 || base > 36) FakeluaThrowError((State *) s, "bad argument #2 to 'tonumber' (base out of range)");
+        char *endp = (char *) 0;
+        long long iv = strtoll(cvar_s(v)->data_, &endp, base);
+        if (!endp || endp == cvar_s(v)->data_) return flcc_nil();
+        while (*endp == ' ' || *endp == '\t' || *endp == '\n' || *endp == '\r') endp++;
+        if (*endp != 0) return flcc_nil();
+        return flcc_int((int64_t) iv);
+    }
+    if (v.type_ == VAR_INT || v.type_ == VAR_FLOAT) return v;
+    if (v.type_ == VAR_STRING && cvar_s(v)) {
+        const char *str = cvar_s(v)->data_;
+        while (*str == ' ' || *str == '\t' || *str == '\n' || *str == '\r') str++;
+        if (*str == 0) return flcc_nil();
+        char *end_i = (char *) 0;
+        long long iv = strtoll(str, &end_i, 0);
+        if (end_i && end_i != str) {
+            const char *p = end_i;
+            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+            if (*p == 0) return flcc_int((int64_t) iv);
+        }
+        char *end_f = (char *) 0;
+        double fv = strtod(str, &end_f);
+        if (end_f && end_f != str) {
+            const char *p = end_f;
+            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+            if (*p == 0) return flcc_float(fv);
+        }
+    }
+    return flcc_nil();
+}
+
+static CVar fl_bi_next(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count == 0 || m->vars[0].type_ != VAR_TABLE || !cvar_t(m->vars[0])) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'next' (table expected)");
+    }
+    VarTable *t = cvar_t(m->vars[0]);
+    CVar key = (m->count >= 2) ? m->vars[1] : flcc_nil();
+    key = fl_norm_key(key);
+
+    // Traverse arr_ first, then quick_data_ or active_list_
+    bool found_prev = (key.type_ == VAR_NIL);
+    for (uint32_t i = 0; i < t->arr_size_; ++i) {
+        CVar v = t->arr_[i];
+        if (v.type_ == VAR_NIL) continue;
+        CVar k = flcc_int((int64_t) i + 1);
+        if (found_prev) {
+            CVar res = FakeluaAllocMultiCVar((State *) s, 2);
+            cvar_m(res)->vars[0] = k;
+            cvar_m(res)->vars[1] = v;
+            return res;
+        }
+        if (fl_cvar_equal(k, key)) found_prev = true;
+    }
+    if (t->bucket_count_ == 0) {
+        for (uint32_t i = 0; i < t->count_; ++i) {
+            CVar k = ((VarEntry *)&t->quick_data_[i])->key;
+            CVar v = ((VarEntry *)&t->quick_data_[i])->val;
+            if (k.type_ == VAR_NIL || v.type_ == VAR_NIL) continue;
+            if (found_prev) {
+                CVar res = FakeluaAllocMultiCVar((State *) s, 2);
+                cvar_m(res)->vars[0] = k;
+                cvar_m(res)->vars[1] = v;
+                return res;
+            }
+            if (fl_cvar_equal(k, key)) found_prev = true;
+        }
+    } else {
+        for (uint32_t i = 0; i < t->count_; ++i) {
+            TableNode *node = &t->nodes_[t->active_list_[i]];
+            CVar k = node->entry.key;
+            CVar v = node->entry.val;
+            if (k.type_ == VAR_NIL || v.type_ == VAR_NIL) continue;
+            if (found_prev) {
+                CVar res = FakeluaAllocMultiCVar((State *) s, 2);
+                cvar_m(res)->vars[0] = k;
+                cvar_m(res)->vars[1] = v;
+                return res;
+            }
+            if (fl_cvar_equal(k, key)) found_prev = true;
+        }
+    }
+    return flcc_nil();
+}
+
+static CVar fl_make_native_closure(FakeluaState *s, FakeluaCFunc fn) {
+    VarClosure *cl = (VarClosure *) FakeluaAlloc((State *) s, sizeof(VarClosure), true);
+    cl->func_ptr = (void *) fn;
+    cl->upvalue_count = 0;
+    cl->expected_arg_count = 1;
+    cl->is_vararg = true;
+    cl->code_str = (const char *) 0;
+    return cvar_from_cl(cl);
+}
+
+static CVar fl_bi_pairs(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count == 0) FakeluaThrowError((State *) s, "bad argument #1 to 'pairs' (value expected)");
+    CVar t = m->vars[0];
+    CVar mm = fl_get_mm(s, t, "__pairs");
+    if (mm.type_ != VAR_NIL) {
+        CVar args[1];
+        args[0] = t;
+        return FakeluaCallClosureHost((State *) s, mm, 1, args);
+    }
+    CVar res = FakeluaAllocMultiCVar((State *) s, 3);
+    cvar_m(res)->vars[0] = fl_make_native_closure(s, fl_bi_next);
+    cvar_m(res)->vars[1] = t;
+    cvar_m(res)->vars[2] = flcc_nil();
+    return res;
+}
+
+static CVar fl_bi_ipairs_aux(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 2) return flcc_nil();
+    CVar t = m->vars[0];
+    int64_t idx = (m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1])) + 1;
+    CVar val = FakeluaMetaGetTable((State *) s, t, flcc_int(idx));
+    if (val.type_ == VAR_NIL) return flcc_nil();
+    CVar res = FakeluaAllocMultiCVar((State *) s, 2);
+    cvar_m(res)->vars[0] = flcc_int(idx);
+    cvar_m(res)->vars[1] = val;
+    return res;
+}
+
+static CVar fl_bi_ipairs(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count == 0) FakeluaThrowError((State *) s, "bad argument #1 to 'ipairs' (value expected)");
+    CVar res = FakeluaAllocMultiCVar((State *) s, 3);
+    cvar_m(res)->vars[0] = fl_make_native_closure(s, fl_bi_ipairs_aux);
+    cvar_m(res)->vars[1] = m->vars[0];
+    cvar_m(res)->vars[2] = flcc_int(0);
+    return res;
+}
+
+static CVar fl_bi_select(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count == 0) FakeluaThrowError((State *) s, "bad argument #1 to 'select'");
+    int total = (int) m->count - 1;
+    CVar idx = m->vars[0];
+    if (idx.type_ == VAR_STRING && cvar_s(idx) && cvar_s(idx)->size_ > 0 && cvar_s(idx)->data_[0] == '#') {
+        return flcc_int((int64_t) total);
+    }
+    int64_t i = idx.type_ == VAR_INT ? cvar_i(idx) : (int64_t) cvar_f(idx);
+    if (i < 0) i = total + i + 1;
+    if (i < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'select' (index out of range)");
+    if (i > total) return FakeluaAllocMultiCVar((State *) s, 0);
+    int out_n = total - (int) i + 1;
+    CVar res = FakeluaAllocMultiCVar((State *) s, out_n);
+    for (int j = 0; j < out_n; ++j) {
+        cvar_m(res)->vars[j] = m->vars[(int) i + j];
+    }
+    return res;
+}
+
+static CVar fl_bi_rawget(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 2 || m->vars[0].type_ != VAR_TABLE) FakeluaThrowError((State *) s, "bad argument #1 to 'rawget' (table expected)");
+    return fl_table_rawget(cvar_t(m->vars[0]), m->vars[1]);
+}
+
+static CVar fl_bi_rawset(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 3 || m->vars[0].type_ != VAR_TABLE) FakeluaThrowError((State *) s, "bad argument #1 to 'rawset' (table expected)");
+    fl_table_rawset(s, cvar_t(m->vars[0]), m->vars[1], m->vars[2]);
+    return m->vars[0];
+}
+
+static CVar fl_bi_rawequal(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 2) return flcc_bool(false);
+    return flcc_bool(fl_cvar_equal(m->vars[0], m->vars[1]));
+}
+
+static CVar fl_bi_rawlen(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'rawlen'");
+    if (m->vars[0].type_ == VAR_STRING && cvar_s(m->vars[0])) {
+        return flcc_int((int64_t) cvar_s(m->vars[0])->size_);
+    }
+    if (m->vars[0].type_ == VAR_TABLE && cvar_t(m->vars[0])) {
+        return flcc_int(fl_table_rawlen(cvar_t(m->vars[0])));
+    }
+    FakeluaThrowError((State *) s, "bad argument #1 to 'rawlen' (table or string expected)");
+    return flcc_nil();
+}
+
+static CVar fl_bi_setmetatable(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 2 || m->vars[0].type_ != VAR_TABLE) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'setmetatable' (table expected)");
+    }
+    VarTable *mt = (VarTable *) 0;
+    if (m->vars[1].type_ == VAR_TABLE) mt = cvar_t(m->vars[1]);
+    else if (m->vars[1].type_ != VAR_NIL) {
+        FakeluaThrowError((State *) s, "bad argument #2 to 'setmetatable' (nil or table expected)");
+    }
+    fl_set_metatable(s, cvar_t(m->vars[0]), mt);
+    return m->vars[0];
+}
+
+static CVar fl_bi_getmetatable(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 1 || m->vars[0].type_ != VAR_TABLE) return flcc_nil();
+    VarTable *mt = fl_get_metatable(s, cvar_t(m->vars[0]));
+    if (!mt) return flcc_nil();
+    return cvar_from_t(mt);
+}
+
+static CVar fl_bi_error(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    CVar msg = (m && m->count > 0) ? m->vars[0] : flcc_nil();
+    fl_throw_val(s, msg, "error");
+    return flcc_nil();
+}
+
+static CVar fl_bi_assert(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count == 0 || !fl_is_truthy(m->vars[0])) {
+        CVar msg = (m && m->count >= 2) ? m->vars[1] : fl_make_cstr(s, "assertion failed!");
+        fl_throw_val(s, msg, "assertion failed!");
+    }
+    return args_multi;
+}
+
+static CVar fl_bi_pcall(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count == 0) FakeluaThrowError((State *) s, "bad argument #1 to 'pcall' (value expected)");
+    if (s->err_depth >= FL_ERR_STACK_MAX) FakeluaThrowError((State *) s, "pcall nesting overflow");
+
+    ErrorFrame *ef = &s->err_stack[s->err_depth++];
+    ef->saved_lua_depth = s->lua_depth;
+    ef->saved_loc = s->active_loc;
+
+    if (_setjmp(ef->jb) == 0) {
+        CVar fn = m->vars[0];
+        int n = (int) m->count - 1;
+        CVar ret = FakeluaCallClosureHost((State *) s, fn, n, n > 0 ? &m->vars[1] : (const CVar *) 0);
+        s->err_depth--;
+        if (ret.type_ == VAR_MULTI && cvar_m(ret)) {
+            int rc = (int) cvar_m(ret)->count;
+            CVar out = FakeluaAllocMultiCVar((State *) s, rc + 1);
+            cvar_m(out)->vars[0] = flcc_bool(true);
+            for (int i = 0; i < rc; ++i) cvar_m(out)->vars[i + 1] = cvar_m(ret)->vars[i];
+            return out;
+        }
+        CVar out = FakeluaAllocMultiCVar((State *) s, 2);
+        cvar_m(out)->vars[0] = flcc_bool(true);
+        cvar_m(out)->vars[1] = ret;
+        return out;
+    } else {
+        s->err_depth--;
+        CVar out = FakeluaAllocMultiCVar((State *) s, 2);
+        cvar_m(out)->vars[0] = flcc_bool(false);
+        cvar_m(out)->vars[1] = s->has_error_val ? s->last_error_val : fl_make_cstr(s, s->last_error);
+        return out;
+    }
+}
+
+static CVar fl_bi_xpcall(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument #2 to 'xpcall' (value expected)");
+    if (s->err_depth >= FL_ERR_STACK_MAX) FakeluaThrowError((State *) s, "xpcall nesting overflow");
+
+    CVar fn = m->vars[0];
+    CVar msgh = m->vars[1];
+    ErrorFrame *ef = &s->err_stack[s->err_depth++];
+    ef->saved_lua_depth = s->lua_depth;
+    ef->saved_loc = s->active_loc;
+
+    if (_setjmp(ef->jb) == 0) {
+        int n = (int) m->count - 2;
+        CVar ret = FakeluaCallClosureHost((State *) s, fn, n, n > 0 ? &m->vars[2] : (const CVar *) 0);
+        s->err_depth--;
+        if (ret.type_ == VAR_MULTI && cvar_m(ret)) {
+            int rc = (int) cvar_m(ret)->count;
+            CVar out = FakeluaAllocMultiCVar((State *) s, rc + 1);
+            cvar_m(out)->vars[0] = flcc_bool(true);
+            for (int i = 0; i < rc; ++i) cvar_m(out)->vars[i + 1] = cvar_m(ret)->vars[i];
+            return out;
+        }
+        CVar out = FakeluaAllocMultiCVar((State *) s, 2);
+        cvar_m(out)->vars[0] = flcc_bool(true);
+        cvar_m(out)->vars[1] = ret;
+        return out;
+    } else {
+        s->err_depth--;
+        CVar errv = s->has_error_val ? s->last_error_val : fl_make_cstr(s, s->last_error);
+        CVar handled = fl_unwrap_single(FakeluaCallClosureHost((State *) s, msgh, 1, &errv));
+        CVar out = FakeluaAllocMultiCVar((State *) s, 2);
+        cvar_m(out)->vars[0] = flcc_bool(false);
+        cvar_m(out)->vars[1] = handled;
+        return out;
+    }
+}
+
+// Basic math / string / table helpers for Phase 1 parity scripts
+static double fl_to_double(FakeluaState *s, CVar v) {
+    if (v.type_ == VAR_INT) return (double) cvar_i(v);
+    if (v.type_ == VAR_FLOAT) return cvar_f(v);
+    FakeluaThrowError((State *) s, "number expected");
+    return 0.0;
+}
+
+static CVar fl_math_floor(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'floor'");
+    if (m->vars[0].type_ == VAR_INT) return m->vars[0];
+    double d = floor(fl_to_double(s, m->vars[0]));
+    int64_t iv = 0;
+    if (fl_double_fits_int64(d, &iv)) return flcc_int(iv);
+    return flcc_float(d);
+}
+
+static CVar fl_math_ceil(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'ceil'");
+    if (m->vars[0].type_ == VAR_INT) return m->vars[0];
+    double d = ceil(fl_to_double(s, m->vars[0]));
+    int64_t iv = 0;
+    if (fl_double_fits_int64(d, &iv)) return flcc_int(iv);
+    return flcc_float(d);
+}
+
+static CVar fl_math_abs(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'abs'");
+    if (m->vars[0].type_ == VAR_INT) {
+        int64_t x = cvar_i(m->vars[0]);
+        return flcc_int(x < 0 ? -x : x);
+    }
+    return flcc_float(fabs(fl_to_double(s, m->vars[0])));
+}
+
+static CVar fl_math_sqrt(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'sqrt'");
+    return flcc_float(sqrt(fl_to_double(s, m->vars[0])));
+}
+
+static CVar fl_table_insert(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 2 || m->vars[0].type_ != VAR_TABLE) FakeluaThrowError((State *) s, "bad argument #1 to 'table.insert'");
+    VarTable *t = cvar_t(m->vars[0]);
+    int64_t len = fl_table_rawlen(t);
+    if (m->count == 2) {
+        fl_table_rawset(s, t, flcc_int(len + 1), m->vars[1]);
+    } else {
+        int64_t pos = m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1]);
+        for (int64_t i = len; i >= pos; --i) {
+            fl_table_rawset(s, t, flcc_int(i + 1), fl_table_rawget(t, flcc_int(i)));
+        }
+        fl_table_rawset(s, t, flcc_int(pos), m->vars[2]);
+    }
+    return flcc_nil();
+}
+
+static CVar fl_table_concat(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 1 || m->vars[0].type_ != VAR_TABLE) FakeluaThrowError((State *) s, "bad argument #1 to 'table.concat'");
+    VarTable *t = cvar_t(m->vars[0]);
+    const char *sep = "";
+    int sep_len = 0;
+    if (m->count >= 2 && m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1])) {
+        sep = cvar_s(m->vars[1])->data_;
+        sep_len = cvar_s(m->vars[1])->size_;
+    }
+    int64_t start_i = (m->count >= 3 && m->vars[2].type_ == VAR_INT) ? cvar_i(m->vars[2]) : 1;
+    int64_t end_j = (m->count >= 4 && m->vars[3].type_ == VAR_INT) ? cvar_i(m->vars[3]) : fl_table_rawlen(t);
+    StrBuf sb;
+    sb.init();
+    for (int64_t i = start_i; i <= end_j; ++i) {
+        if (i > start_i && sep_len > 0) sb.append_n(sep, (size_t) sep_len);
+        CVar sv = fl_value_to_string(s, fl_table_rawget(t, flcc_int(i)));
+        if (sv.type_ == VAR_STRING && cvar_s(sv)) {
+            sb.append_n(cvar_s(sv)->data_, (size_t) cvar_s(sv)->size_);
+        }
+    }
+    CVar res = flcc_string(s, sb.data, (int) sb.len);
+    sb.destroy();
+    return res;
+}
+
+static CVar fl_table_unpack(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 1 || m->vars[0].type_ != VAR_TABLE) FakeluaThrowError((State *) s, "bad argument #1 to 'table.unpack'");
+    VarTable *t = cvar_t(m->vars[0]);
+    int64_t i = (m->count >= 2 && m->vars[1].type_ == VAR_INT) ? cvar_i(m->vars[1]) : 1;
+    int64_t j = (m->count >= 3 && m->vars[2].type_ == VAR_INT) ? cvar_i(m->vars[2]) : fl_table_rawlen(t);
+    int64_t cnt = j >= i ? (j - i + 1) : 0;
+    CVar res = FakeluaAllocMultiCVar((State *) s, (int) cnt);
+    for (int64_t k = 0; k < cnt; ++k) {
+        cvar_m(res)->vars[k] = fl_table_rawget(t, flcc_int(i + k));
+    }
+    return res;
+}
+
+static CVar fl_string_sub(VarClosure *cl, CVar args_multi) {
+    (void) cl;
+    FakeluaState *s = g_active_state;
+    VarMulti *m = cvar_m(args_multi);
+    if (!m || m->count < 2 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'string.sub'");
+    }
+    VarString *vs = cvar_s(m->vars[0]);
+    int64_t len = vs->size_;
+    int64_t i = m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1]);
+    int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL)
+                    ? (m->vars[2].type_ == VAR_INT ? cvar_i(m->vars[2]) : (int64_t) cvar_f(m->vars[2]))
+                    : len;
+    if (i < 0) i = len + i + 1;
+    if (j < 0) j = len + j + 1;
+    if (i < 1) i = 1;
+    if (j > len) j = len;
+    if (i > j) return flcc_string(s, "", 0);
+    return flcc_string(s, vs->data_ + (i - 1), (int) (j - i + 1));
+}
+
+// ===== Public C Embedding API =====
+
+void flcc_register_cfunc(FakeluaState *s, const char *name, FakeluaCFunc fn) {
+    if (!s || !name || !fn) return;
+    fl_table_rawset(s, cvar_t(s->globals), fl_make_cstr(s, name), fl_make_native_closure(s, fn));
+}
+
+void flcc_set_global(FakeluaState *s, const char *name, CVar val) {
+    if (!s || !name) return;
+    fl_table_rawset(s, cvar_t(s->globals), fl_make_cstr(s, name), val);
+}
+
+CVar flcc_get_global(FakeluaState *s, const char *name) {
+    if (!s || !name) return flcc_nil();
+    return fl_table_rawget(cvar_t(s->globals), fl_make_cstr(s, name));
+}
+
+const char *flcc_last_error(FakeluaState *s) {
+    return s ? s->last_error : "";
+}
+
+FakeluaState *flcc_new_state(void) {
+    FakeluaState *s = (FakeluaState *) calloc(1, sizeof(FakeluaState));
+    s->vm_version = 1;
+    s->log_level = 3;
+    s->jit_ctx = 1; // JIT_GCC
+    s->globals = fl_table_new(s);
+    g_active_state = s;
+
+    flcc_set_global(s, "_G", s->globals);
+    flcc_set_global(s, "_VERSION", fl_make_cstr(s, "Lua 5.4"));
+
+    flcc_register_cfunc(s, "print", fl_bi_print);
+    flcc_register_cfunc(s, "type", fl_bi_type);
+    flcc_register_cfunc(s, "tostring", fl_bi_tostring);
+    flcc_register_cfunc(s, "tonumber", fl_bi_tonumber);
+    flcc_register_cfunc(s, "next", fl_bi_next);
+    flcc_register_cfunc(s, "pairs", fl_bi_pairs);
+    flcc_register_cfunc(s, "ipairs", fl_bi_ipairs);
+    flcc_register_cfunc(s, "select", fl_bi_select);
+    flcc_register_cfunc(s, "rawget", fl_bi_rawget);
+    flcc_register_cfunc(s, "rawset", fl_bi_rawset);
+    flcc_register_cfunc(s, "rawequal", fl_bi_rawequal);
+    flcc_register_cfunc(s, "rawlen", fl_bi_rawlen);
+    flcc_register_cfunc(s, "setmetatable", fl_bi_setmetatable);
+    flcc_register_cfunc(s, "getmetatable", fl_bi_getmetatable);
+    flcc_register_cfunc(s, "pcall", fl_bi_pcall);
+    flcc_register_cfunc(s, "xpcall", fl_bi_xpcall);
+    flcc_register_cfunc(s, "error", fl_bi_error);
+    flcc_register_cfunc(s, "assert", fl_bi_assert);
+
+    // math table
+    CVar math_t = fl_table_new(s);
+    fl_table_rawset(s, cvar_t(math_t), fl_make_cstr(s, "floor"), fl_make_native_closure(s, fl_math_floor));
+    fl_table_rawset(s, cvar_t(math_t), fl_make_cstr(s, "ceil"), fl_make_native_closure(s, fl_math_ceil));
+    fl_table_rawset(s, cvar_t(math_t), fl_make_cstr(s, "abs"), fl_make_native_closure(s, fl_math_abs));
+    fl_table_rawset(s, cvar_t(math_t), fl_make_cstr(s, "sqrt"), fl_make_native_closure(s, fl_math_sqrt));
+    fl_table_rawset(s, cvar_t(math_t), fl_make_cstr(s, "pi"), flcc_float(3.14159265358979323846));
+    fl_table_rawset(s, cvar_t(math_t), fl_make_cstr(s, "maxinteger"), flcc_int(9223372036854775807LL));
+    fl_table_rawset(s, cvar_t(math_t), fl_make_cstr(s, "mininteger"), flcc_int(-9223372036854775807LL - 1LL));
+    flcc_set_global(s, "math", math_t);
+
+    // table lib
+    CVar table_t = fl_table_new(s);
+    fl_table_rawset(s, cvar_t(table_t), fl_make_cstr(s, "insert"), fl_make_native_closure(s, fl_table_insert));
+    fl_table_rawset(s, cvar_t(table_t), fl_make_cstr(s, "concat"), fl_make_native_closure(s, fl_table_concat));
+    fl_table_rawset(s, cvar_t(table_t), fl_make_cstr(s, "unpack"), fl_make_native_closure(s, fl_table_unpack));
+    flcc_set_global(s, "table", table_t);
+
+    // string lib
+    CVar string_t = fl_table_new(s);
+    fl_table_rawset(s, cvar_t(string_t), fl_make_cstr(s, "sub"), fl_make_native_closure(s, fl_string_sub));
+    flcc_set_global(s, "string", string_t);
+
+    return s;
+}
+
+void flcc_close_state(FakeluaState *s) {
+    if (!s) return;
+    for (int i = 0; i < s->so_count; ++i) {
+        if (s->so_handles[i]) dlclose(s->so_handles[i]);
+        if (s->so_paths[i]) {
+            unlink(s->so_paths[i]);
+            free(s->so_paths[i]);
+        }
+    }
+    if (s->so_handles) free(s->so_handles);
+    if (s->so_paths) free(s->so_paths);
+    if (s->mt_keys) free(s->mt_keys);
+    if (s->mt_vals) free(s->mt_vals);
+
+    ArenaBlock *b = s->arena_head;
+    while (b) {
+        ArenaBlock *next = b->next;
+        free(b);
+        b = next;
+    }
+    if (g_active_state == s) g_active_state = (FakeluaState *) 0;
+    free(s);
+}
