@@ -64,7 +64,15 @@ static CVar fl_os_tmpname(VarClosure *cl, CVar args) {
 static CVar fl_os_execute(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count == 0 || m->vars[0].type_ == VAR_NIL) {
-        return flcc_bool(system((const char *) 0) != 0);
+        bool avail = (system((const char *) 0) != 0);
+        if (!m || m->count == 0) {
+            CVar res = FakeluaAllocMultiCVar((State *) s, 3);
+            cvar_m(res)->vars[0] = flcc_bool(avail);
+            cvar_m(res)->vars[1] = fl_make_cstr(s, "exit");
+            cvar_m(res)->vars[2] = flcc_int(0);
+            return res;
+        }
+        return flcc_bool(avail);
     }
     if (m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'os.execute' (string expected)");
@@ -106,7 +114,7 @@ static int fl_tm_get_field(FakeluaState *s, VarTable *t, const char *key, int de
         }
         return def_val;
     }
-    return v.type_ == VAR_INT ? (int) cvar_i(v) : (int) cvar_f(v);
+    return (int) fl_m_int(s, v, "os.time");
 }
 
 static CVar fl_os_time(VarClosure *cl, CVar args) {

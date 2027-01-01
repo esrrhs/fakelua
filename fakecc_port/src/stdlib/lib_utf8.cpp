@@ -104,7 +104,7 @@ static CVar fl_utf8_char(VarClosure *cl, CVar args) {
     sb.init();
     for (int i = 0; i < n; ++i) {
         int64_t cp = fl_m_int(s, m->vars[i], "utf8.char");
-        if (cp < 0 || cp > 0x7FFFFFFFLL) {
+        if (cp < 0 || cp > 0x10FFFFLL) {
             sb.destroy();
             FakeluaThrowError((State *) s, "bad argument to 'utf8.char' (value out of range)");
         }
@@ -203,8 +203,8 @@ static CVar fl_utf8_offset(VarClosure *cl, CVar args) {
     }
     VarString *vs = cvar_s(m->vars[0]);
     int slen = vs->size_;
-    int64_t n = cvar_i(m->vars[1]);
-    int64_t posi = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? cvar_i(m->vars[2]) : (n >= 0 ? 1 : slen + 1);
+    int64_t n = fl_m_int(s, m->vars[1], "utf8.offset");
+    int64_t posi = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? fl_m_int(s, m->vars[2], "utf8.offset") : (n >= 0 ? 1 : (int64_t) slen + 1);
     if (posi < 0) posi = slen + posi + 1;
     if (posi < 1 || posi > slen + 1) FakeluaThrowError((State *) s, "position out of bounds");
     int pos = (int) (posi - 1);

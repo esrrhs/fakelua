@@ -176,9 +176,19 @@ static CVar fl_file_close(VarClosure *cl, CVar args) {
         cvar_m(res)->vars[1] = fl_make_cstr(s, "cannot close standard file");
         return res;
     }
-    int rc = fclose(fp);
+    CVar isp = fl_table_rawget(cvar_t(fh), fl_make_cstr(s, "__fl_ispopen"));
+    bool is_popen = (isp.type_ == VAR_BOOL && cvar_b(isp));
+    int rc = is_popen ? pclose(fp) : fclose(fp);
     fl_table_rawset(s, cvar_t(fh), fl_make_cstr(s, "__fl_closed"), flcc_bool(true));
     fl_table_rawset(s, cvar_t(fh), fl_make_cstr(s, "__fl_fp"), flcc_int(0));
+    if (is_popen) {
+        CVar res = FakeluaAllocMultiCVar((State *) s, 3);
+        int code = (rc >> 8) & 0xFF;
+        cvar_m(res)->vars[0] = (rc == 0) ? flcc_bool(true) : flcc_nil();
+        cvar_m(res)->vars[1] = fl_make_cstr(s, "exit");
+        cvar_m(res)->vars[2] = flcc_int((int64_t) code);
+        return res;
+    }
     return flcc_bool(rc == 0);
 }
 
@@ -238,7 +248,7 @@ static CVar fl_file_setvbuf(VarClosure *cl, CVar args) {
         if (v > 0) sz = (size_t) v;
     }
     if (setvbuf(fp, (char *) 0, imode, sz) != 0) return flcc_nil();
-    return flcc_bool(true);
+    return m->vars[0];
 }
 
 static CVar fl_file_lines(VarClosure *cl, CVar args) {
@@ -267,6 +277,26 @@ static CVar fl_io_open(VarClosure *cl, CVar args) {
         return res;
     }
     return fl_io_wrap_file(s, fp, false);
+}
+
+static CVar fl_io_popen(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'io.popen' (string expected)");
+    }
+    const char *cmd = fl_cvar_cstr(s, m->vars[0], (int *) 0);
+    const char *mode = (m->count >= 2 && m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1]))
+                           ? fl_cvar_cstr(s, m->vars[1], (int *) 0) : "r";
+    FILE *fp = popen(cmd, mode);
+    if (!fp) {
+        CVar res = FakeluaAllocMultiCVar((State *) s, 2);
+        cvar_m(res)->vars[0] = flcc_nil();
+        cvar_m(res)->vars[1] = fl_make_cstr(s, "cannot open pipe");
+        return res;
+    }
+    CVar fh = fl_io_wrap_file(s, fp, false);
+    fl_table_rawset(s, cvar_t(fh), fl_make_cstr(s, "__fl_ispopen"), flcc_bool(true));
+    return fh;
 }
 
 static CVar fl_io_tmpfile(VarClosure *cl, CVar args) {
@@ -380,6 +410,7 @@ void fl_register_lib_io(FakeluaState *s) {
     fl_table_rawset(s, it, fl_make_cstr(s, "input"), fl_make_native_closure(s, fl_io_input));
     fl_table_rawset(s, it, fl_make_cstr(s, "output"), fl_make_native_closure(s, fl_io_output));
     fl_table_rawset(s, it, fl_make_cstr(s, "tmpfile"), fl_make_native_closure(s, fl_io_tmpfile));
+    fl_table_rawset(s, it, fl_make_cstr(s, "popen"), fl_make_native_closure(s, fl_io_popen));
     fl_table_rawset(s, it, fl_make_cstr(s, "type"), fl_make_native_closure(s, fl_io_type));
     fl_table_rawset(s, it, fl_make_cstr(s, "stdin"), g_default_in);
     fl_table_rawset(s, it, fl_make_cstr(s, "stdout"), g_default_out);

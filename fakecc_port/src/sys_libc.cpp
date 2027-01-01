@@ -132,6 +132,8 @@ extern double erfc(double x);
 extern double tgamma(double x);
 extern double lgamma(double x);
 extern int setvbuf(FILE *stream, char *buf, int mode, size_t size);
+extern FILE *popen(const char *command, const char *type);
+extern int pclose(FILE *stream);
 extern char *setlocale(int category, const char *locale);
 extern int rand(void);
 extern void srand(unsigned int seed);

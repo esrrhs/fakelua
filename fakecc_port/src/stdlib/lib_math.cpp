@@ -228,24 +228,38 @@ static CVar fl_math_modf(VarClosure *cl, CVar args) {
     cvar_m(res)->vars[1] = flcc_float(x == ip ? 0.0 : fp);
     return res;
 }
+static CVar fl_m_check_minmax_arg(FakeluaState *s, CVar v, const char *fn) {
+    if (v.type_ == VAR_INT || v.type_ == VAR_FLOAT) return v;
+    bool is_i = false; int64_t iv = 0; double fv = 0.0;
+    if (fl_m_try_str_num(s, v, &is_i, &iv, &fv)) return is_i ? flcc_int(iv) : flcc_float(fv);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "bad argument to 'math.%s' (number expected)", fn);
+    FakeluaThrowError((State *) s, msg);
+    return flcc_nil();
+}
+
 static CVar fl_math_max(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'math.max' (value expected)");
-    CVar best = m->vars[0];
+    CVar best = fl_m_check_minmax_arg(s, m->vars[0], "max");
     for (uint32_t i = 1; i < m->count; ++i) {
-        if (fl_m_lt(s, best, m->vars[i])) best = m->vars[i];
+        CVar cur = fl_m_check_minmax_arg(s, m->vars[i], "max");
+        if (fl_m_lt(s, best, cur)) best = cur;
     }
     return best;
 }
+
 static CVar fl_math_min(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'math.min' (value expected)");
-    CVar best = m->vars[0];
+    CVar best = fl_m_check_minmax_arg(s, m->vars[0], "min");
     for (uint32_t i = 1; i < m->count; ++i) {
-        if (fl_m_lt(s, m->vars[i], best)) best = m->vars[i];
+        CVar cur = fl_m_check_minmax_arg(s, m->vars[i], "min");
+        if (fl_m_lt(s, cur, best)) best = cur;
     }
     return best;
 }
+
 static CVar fl_math_tointeger(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'math.tointeger'");
