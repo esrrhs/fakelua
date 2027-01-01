@@ -676,6 +676,13 @@ static CVar fl_get_mm(FakeluaState *s, CVar v, const char *mm_name) {
 
 CVar FakeluaMetaGetTable(State *s_raw, CVar t, CVar k) {
     FakeluaState *s = (FakeluaState *) s_raw;
+    if (t.type_ == VAR_STRING) {
+        CVar str_lib = flcc_get_global(s, "string");
+        if (str_lib.type_ == VAR_TABLE && cvar_t(str_lib)) {
+            return fl_table_rawget(cvar_t(str_lib), k);
+        }
+        return flcc_nil();
+    }
     for (int depth = 0; depth < 64; ++depth) {
         if (t.type_ != VAR_TABLE || !cvar_t(t)) {
             FakeluaThrowError(s_raw, "attempt to index a non-table value");
@@ -1024,7 +1031,7 @@ static CVar fl_bi_next(VarClosure *cl, CVar args_multi) {
     return flcc_nil();
 }
 
-static CVar fl_make_native_closure(FakeluaState *s, FakeluaCFunc fn) {
+CVar fl_make_native_closure(FakeluaState *s, FakeluaCFunc fn) {
     VarClosure *cl = (VarClosure *) FakeluaAlloc((State *) s, sizeof(VarClosure), true);
     cl->func_ptr = (void *) fn;
     cl->upvalue_count = 0;
@@ -1471,6 +1478,14 @@ FakeluaState *flcc_new_state(void) {
     CVar string_t = fl_table_new(s);
     fl_table_rawset(s, cvar_t(string_t), fl_make_cstr(s, "sub"), fl_make_native_closure(s, fl_string_sub));
     flcc_set_global(s, "string", string_t);
+
+    fl_register_lib_math(s);
+    fl_register_lib_table(s);
+    fl_register_lib_string(s);
+    fl_register_lib_utf8(s);
+    fl_register_lib_os(s);
+    fl_register_lib_io(s);
+    fl_register_lib_package(s);
 
     return s;
 }

@@ -127,3 +127,38 @@ extern int rand(void);
 extern void srand(unsigned int seed);
 extern time_t time(time_t *tloc);
 extern clock_t clock(void);
+
+// Additional POSIX / C99 stdio, time, directory, process declarations for Phase 2 stdlib
+typedef struct fl_tm {
+    int tm_sec;
+    int tm_min;
+    int tm_hour;
+    int tm_mday;
+    int tm_mon;
+    int tm_year;
+    int tm_wday;
+    int tm_yday;
+    int tm_isdst;
+    long tm_gmtoff;
+    const char *tm_zone;
+} fl_tm;
+
+extern int rename(const char *oldpath, const char *newpath);
+extern FILE *tmpfile(void);
+extern char *fgets(char *s, int size, FILE *stream);
+extern int fgetc(FILE *stream);
+extern int ungetc(int c, FILE *stream);
+extern int feof(FILE *stream);
+extern int ferror(FILE *stream);
+extern void clearerr(FILE *stream);
+extern size_t strftime(char *s, size_t max, const char *format, const fl_tm *tm);
+extern fl_tm *localtime(const time_t *timep);
+extern fl_tm *gmtime(const time_t *timep);
+extern time_t mktime(fl_tm *tm);
+extern double difftime(time_t time1, time_t time0);
+extern int usleep(unsigned int usec);
+extern pid_t getpid(void);
+extern char *getcwd(char *buf, size_t size);
+extern void *opendir(const char *name);
+extern void *readdir(void *dirp);
+extern int closedir(void *dirp);

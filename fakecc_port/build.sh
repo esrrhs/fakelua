@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_DIR="$SCRIPT_DIR/build"
-FAKECC="${FAKECC:-/workspace/github/fakecc/.worktrees/feat-rdynamic/build/fakecc}"
+FAKECC="${FAKECC:-/workspace/github/fakecc/.worktrees/fix-o1-16b-struct-arg/build/fakecc}"
 
 if [ ! -x "$FAKECC" ]; then
     echo "error: FAKECC binary not found or not executable: $FAKECC" >&2
@@ -47,6 +47,13 @@ SRCS=(
     "$OUT_DIR/embedded_runtime.cpp"
     "$SCRIPT_DIR/src/runtime_abi.cpp"
     "$SCRIPT_DIR/src/state.cpp"
+    "$SCRIPT_DIR/src/stdlib/lib_math.cpp"
+    "$SCRIPT_DIR/src/stdlib/lib_table.cpp"
+    "$SCRIPT_DIR/src/stdlib/lib_string.cpp"
+    "$SCRIPT_DIR/src/stdlib/lib_utf8.cpp"
+    "$SCRIPT_DIR/src/stdlib/lib_os.cpp"
+    "$SCRIPT_DIR/src/stdlib/lib_io.cpp"
+    "$SCRIPT_DIR/src/stdlib/lib_package.cpp"
     "$SCRIPT_DIR/src/lexer.cpp"
     "$SCRIPT_DIR/src/ast.cpp"
     "$SCRIPT_DIR/src/parser.cpp"
@@ -63,8 +70,8 @@ for s in "${SRCS[@]}"; do
 done
 
 echo "[fakecc_port] compiling ${#EXISTING_SRCS[@]} files with $FAKECC ..."
-# Default to -O0 for FakeCC host build (avoids FakeCC -O1/-O2 16-byte struct CVar regalloc issue;
-# Lua code itself is still JIT-compiled by GCC at -O2). Override with OPT_LEVEL=-O2 if desired.
+# Default to -O0 until FakeCC fixes -O1/-O2 crash in opt_forward_agg_call_ret -> mem_decompose_ptr on the 17-file TU
+# (Phase 1 10-file TU verified 13/13 at -O2; Lua code itself is always GCC-JIT compiled at -O2).
 OPT_LEVEL="${OPT_LEVEL:--O0}"
 "$FAKECC" "$OPT_LEVEL" -rdynamic "${EXISTING_SRCS[@]}"     -nostdlib -lc -lm -ldl -lpthread     -o "$OUT_DIR/flua"
 
