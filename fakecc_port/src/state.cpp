@@ -1067,7 +1067,17 @@ static CVar fl_bi_tonumber(VarClosure *cl, CVar args_multi) {
             char *be = (char *) 0;
             long long bv = strtoll(bs, &be, 10);
             if (be && be != bs && *be == 0) base64 = (int64_t) bv;
-            else FakeluaThrowError((State *) s, "bad argument #2 to 'tonumber' (number expected)");
+            else {
+                char *bef = (char *) 0;
+                double bdv = strtod(bs, &bef);
+                if (bef && bef != bs && *bef == 0) {
+                    int64_t bi = 0;
+                    if (fl_double_fits_int64(bdv, &bi)) base64 = bi;
+                    else return flcc_nil();
+                } else {
+                    FakeluaThrowError((State *) s, "bad argument #2 to 'tonumber' (number expected)");
+                }
+            }
         } else {
             FakeluaThrowError((State *) s, "bad argument #2 to 'tonumber' (number expected)");
         }

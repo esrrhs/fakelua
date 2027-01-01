@@ -24,7 +24,12 @@ INIT_RE = re.compile(r"(?m)^function\s+init\s*\(\s*\)")
 
 # Directories whose tests rely on C++ gtest host fixtures / live external daemons
 CPP_HOST_ONLY_DIRS = {"native"}
-CPP_HOST_ONLY_FILES = {"http/test_http_chunked_framing.lua"}
+CPP_HOST_ONLY_FILES = {
+    "http/test_http_chunked_framing.lua",
+    "http/test_http_live_wrapper_factory.lua",
+    "net/test_net_live_wrapper_factory.lua",
+    "redis/test_redis_live_wrapper_factory.lua",
+}
 
 
 def build_wrapper(rel_path: str, src: str, work_dir: str, idx: int):

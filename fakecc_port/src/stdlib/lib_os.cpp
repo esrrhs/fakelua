@@ -240,6 +240,225 @@ static CVar fl_os_setlocale(VarClosure *cl, CVar args) {
     return fl_make_cstr(s, res);
 }
 
+static bool fl_os_stat_raw(const char *path, uint32_t *out_mode, int64_t *out_size, int64_t *out_mtime) {
+    unsigned char sb[160];
+    memset(sb, 0, sizeof(sb));
+    if (stat(path, (void *) sb) != 0) return false;
+    uint32_t mode = 0;
+    int64_t sz = 0;
+    int64_t mt = 0;
+    memcpy(&mode, sb + 24, 4);
+    memcpy(&sz, sb + 48, 8);
+    memcpy(&mt, sb + 88, 8);
+    if (out_mode) *out_mode = mode;
+    if (out_size) *out_size = sz;
+    if (out_mtime) *out_mtime = mt;
+    return true;
+}
+static const char *fl_os_check_path(FakeluaState *s, VarMulti *m, int idx, const char *fn) {
+    if (!m || m->count <= (uint32_t) idx || m->vars[idx].type_ != VAR_STRING || !cvar_s(m->vars[idx])) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "bad argument #%d to 'os.%s' (string expected)", idx + 1, fn);
+        FakeluaThrowError((State *) s, msg);
+    }
+    return fl_cvar_cstr(s, m->vars[idx], (int *) 0);
+}
+static CVar fl_os_exists(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    return flcc_bool(fl_os_stat_raw(fl_os_check_path(s, m, 0, "exists"), (uint32_t *) 0, (int64_t *) 0, (int64_t *) 0));
+}
+static CVar fl_os_isfile(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    uint32_t mode = 0;
+    if (!fl_os_stat_raw(fl_os_check_path(s, m, 0, "isfile"), &mode, (int64_t *) 0, (int64_t *) 0)) return flcc_bool(false);
+    return flcc_bool((mode & 0170000u) == 0100000u);
+}
+static CVar fl_os_isdir(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    uint32_t mode = 0;
+    if (!fl_os_stat_raw(fl_os_check_path(s, m, 0, "isdir"), &mode, (int64_t *) 0, (int64_t *) 0)) return flcc_bool(false);
+    return flcc_bool((mode & 0170000u) == 0040000u);
+}
+static CVar fl_os_filesize(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    uint32_t mode = 0; int64_t sz = 0;
+    if (!fl_os_stat_raw(fl_os_check_path(s, m, 0, "filesize"), &mode, &sz, (int64_t *) 0)) return flcc_nil();
+    return flcc_int(sz);
+}
+static CVar fl_os_mtime(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    uint32_t mode = 0; int64_t mt = 0;
+    if (!fl_os_stat_raw(fl_os_check_path(s, m, 0, "mtime"), &mode, (int64_t *) 0, &mt)) return flcc_nil();
+    return flcc_int(mt);
+}
+static CVar fl_os_basename(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    const char *p = fl_os_check_path(s, m, 0, "basename");
+    int len = (int) strlen(p);
+    while (len > 1 && p[len - 1] == '/') len--;
+    int i = len - 1;
+    while (i >= 0 && p[i] != '/') i--;
+    return flcc_string(s, p + i + 1, len - (i + 1));
+}
+static CVar fl_os_dirname(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    const char *p = fl_os_check_path(s, m, 0, "dirname");
+    int len = (int) strlen(p);
+    while (len > 1 && p[len - 1] == '/') len--;
+    int i = len - 1;
+    while (i >= 0 && p[i] != '/') i--;
+    if (i < 0) return fl_make_cstr(s, "");
+    if (i == 0) return fl_make_cstr(s, "/");
+    return flcc_string(s, p, i);
+}
+static CVar fl_os_extension(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    const char *p = fl_os_check_path(s, m, 0, "extension");
+    int len = (int) strlen(p);
+    int slash = len - 1;
+    while (slash >= 0 && p[slash] != '/') slash--;
+    int dot = len - 1;
+    while (dot > slash + 1 && p[dot] != '.') dot--;
+    if (dot <= slash + 1 || p[dot] != '.') return fl_make_cstr(s, "");
+    return flcc_string(s, p + dot, len - dot);
+}
+static CVar fl_os_join(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    StrBuf sb;
+    sb.init();
+    if (m) {
+        for (uint32_t i = 0; i < m->count; ++i) {
+            const char *part = fl_os_check_path(s, m, (int) i, "join");
+            size_t plen = strlen(part);
+            if (plen == 0) continue;
+            if (part[0] == '/') { sb.len = 0; }
+            else if (sb.len > 0 && sb.data[sb.len - 1] != '/') sb.push_char('/');
+            sb.append_n(part, plen);
+        }
+    }
+    CVar res = flcc_string(s, sb.data, (int) sb.len);
+    sb.destroy();
+    return res;
+}
+static CVar fl_os_absolute(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    const char *p = fl_os_check_path(s, m, 0, "absolute");
+    if (p[0] == '/') return fl_make_cstr(s, p);
+    char cwd[4096];
+    if (!getcwd(cwd, sizeof(cwd))) return fl_make_cstr(s, p);
+    StrBuf sb;
+    sb.init();
+    sb.append(cwd);
+    if (sb.len > 0 && sb.data[sb.len - 1] != '/') sb.push_char('/');
+    sb.append(p);
+    CVar res = flcc_string(s, sb.data, (int) sb.len);
+    sb.destroy();
+    return res;
+}
+static CVar fl_os_canonical(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    const char *p = fl_os_check_path(s, m, 0, "canonical");
+    char out[4096];
+    char *r = realpath(p, out);
+    if (!r) return flcc_nil();
+    return fl_make_cstr(s, r);
+}
+static CVar fl_os_mkdir(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    const char *p = fl_os_check_path(s, m, 0, "mkdir");
+    char buf[4096];
+    size_t len = strlen(p);
+    if (len == 0 || len >= sizeof(buf)) return flcc_bool(false);
+    memcpy(buf, p, len + 1);
+    for (size_t i = 1; i <= len; ++i) {
+        if (buf[i] == '/' || buf[i] == 0) {
+            char saved = buf[i];
+            buf[i] = 0;
+            uint32_t mode = 0;
+            if (!fl_os_stat_raw(buf, &mode, (int64_t *) 0, (int64_t *) 0)) {
+                if (mkdir(buf, 0755u) != 0) return flcc_bool(false);
+            }
+            buf[i] = saved;
+        }
+    }
+    return flcc_bool(true);
+}
+static CVar fl_os_listdir(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    const char *p = fl_os_check_path(s, m, 0, "listdir");
+    void *dp = opendir(p);
+    if (!dp) return flcc_nil();
+    CVar tbl = fl_table_new(s);
+    VarTable *t = cvar_t(tbl);
+    int64_t idx = 1;
+    while (1) {
+        void *ent = readdir(dp);
+        if (!ent) break;
+        const char *name = (const char *) ent + 19;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        fl_table_rawset(s, t, flcc_int(idx++), fl_make_cstr(s, name));
+    }
+    closedir(dp);
+    return tbl;
+}
+static CVar fl_os_copy(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    const char *src = fl_os_check_path(s, m, 0, "copy");
+    const char *dst = fl_os_check_path(s, m, 1, "copy");
+    FILE *in = fopen(src, "rb");
+    if (!in) return flcc_bool(false);
+    FILE *out = fopen(dst, "wb");
+    if (!out) { fclose(in); return flcc_bool(false); }
+    char buf[4096];
+    while (1) {
+        size_t n = fread(buf, 1, sizeof(buf), in);
+        if (n > 0) fwrite(buf, 1, n, out);
+        if (n < sizeof(buf)) break;
+    }
+    fclose(in);
+    fclose(out);
+    return flcc_bool(true);
+}
+static CVar fl_os_getcwd(VarClosure *cl, CVar args) {
+    (void) cl; (void) args; FakeluaState *s = g_active_state;
+    char buf[4096];
+    if (!getcwd(buf, sizeof(buf))) return flcc_nil();
+    return fl_make_cstr(s, buf);
+}
+static CVar fl_os_chdir(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    const char *p = fl_os_check_path(s, m, 0, "chdir");
+    return flcc_bool(chdir(p) == 0);
+}
+static int64_t fl_os_remove_all_rec(const char *path) {
+    uint32_t mode = 0;
+    if (!fl_os_stat_raw(path, &mode, (int64_t *) 0, (int64_t *) 0)) return 0;
+    if ((mode & 0170000u) != 0040000u) {
+        return unlink(path) == 0 ? 1 : 0;
+    }
+    int64_t cnt = 0;
+    void *dp = opendir(path);
+    if (dp) {
+        while (1) {
+            void *ent = readdir(dp);
+            if (!ent) break;
+            const char *name = (const char *) ent + 19;
+            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+            char child[4096];
+            snprintf(child, sizeof(child), "%s/%s", path, name);
+            cnt += fl_os_remove_all_rec(child);
+        }
+        closedir(dp);
+    }
+    if (rmdir(path) == 0) cnt++;
+    return cnt;
+}
+static CVar fl_os_remove_all(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    const char *p = fl_os_check_path(s, m, 0, "remove_all");
+    return flcc_int(fl_os_remove_all_rec(p));
+}
+
 void fl_register_lib_os(FakeluaState *s) {
     CVar t = fl_table_new(s);
     VarTable *ot = cvar_t(t);
@@ -255,5 +474,22 @@ void fl_register_lib_os(FakeluaState *s) {
     fl_table_rawset(s, ot, fl_make_cstr(s, "tmpname"), fl_make_native_closure(s, fl_os_tmpname));
     fl_table_rawset(s, ot, fl_make_cstr(s, "sleep"), fl_make_native_closure(s, fl_os_sleep));
     fl_table_rawset(s, ot, fl_make_cstr(s, "setlocale"), fl_make_native_closure(s, fl_os_setlocale));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "exists"), fl_make_native_closure(s, fl_os_exists));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "isfile"), fl_make_native_closure(s, fl_os_isfile));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "isdir"), fl_make_native_closure(s, fl_os_isdir));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "filesize"), fl_make_native_closure(s, fl_os_filesize));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "mtime"), fl_make_native_closure(s, fl_os_mtime));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "basename"), fl_make_native_closure(s, fl_os_basename));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "dirname"), fl_make_native_closure(s, fl_os_dirname));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "extension"), fl_make_native_closure(s, fl_os_extension));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "join"), fl_make_native_closure(s, fl_os_join));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "absolute"), fl_make_native_closure(s, fl_os_absolute));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "canonical"), fl_make_native_closure(s, fl_os_canonical));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "mkdir"), fl_make_native_closure(s, fl_os_mkdir));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "listdir"), fl_make_native_closure(s, fl_os_listdir));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "copy"), fl_make_native_closure(s, fl_os_copy));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "getcwd"), fl_make_native_closure(s, fl_os_getcwd));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "chdir"), fl_make_native_closure(s, fl_os_chdir));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "remove_all"), fl_make_native_closure(s, fl_os_remove_all));
     flcc_set_global(s, "os", t);
 }

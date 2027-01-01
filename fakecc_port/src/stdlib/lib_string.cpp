@@ -598,6 +598,9 @@ static CVar fl_str_gsub(VarClosure *cl, CVar args) {
                             out.destroy();
                             FakeluaThrowError((State *) s, "invalid use of '%' in replacement string");
                         }
+                    } else {
+                        out.destroy();
+                        FakeluaThrowError((State *) s, "invalid use of '%' in replacement string");
                     }
                 }
             } else if (repl.type_ == VAR_CLOSURE) {
@@ -793,10 +796,10 @@ static void fl_format_one(FakeluaState *s, StrBuf *out, char *spec, int si, char
             int n = snprintf(tmp, sizeof(tmp), "0x%llx", (unsigned long long) (uintptr_t) v.raw_);
             if (n > 0) out->append_n(tmp, (size_t) n);
         } else if (v.type_ == VAR_NIL) {
-            out->append("(null)");
+            out->append("0x0");
         } else {
             out->destroy();
-            FakeluaThrowError((State *) s, "bad argument to 'format' (invalid %p value)");
+            FakeluaThrowError((State *) s, "bad argument to 'format' (number expected)");
         }
         return;
     }
@@ -1187,8 +1190,7 @@ static CVar fl_str_split(VarClosure *cl, CVar args) {
     VarTable *t = cvar_t(tbl);
     int64_t idx = 1;
     if (sep->size_ == 0) {
-        for (int i = 0; i < vs->size_; ++i) fl_table_rawset(s, t, flcc_int(idx++), flcc_string(s, vs->data_ + i, 1));
-        return tbl;
+        FakeluaThrowError((State *) s, "bad argument #2 to 'string.split' (separator must not be empty)");
     }
     int pos = 0;
     while (pos <= vs->size_) {
