@@ -1533,6 +1533,7 @@ FakeluaState *flcc_new_state(void) {
     fl_register_lib_os(s);
     fl_register_lib_io(s);
     fl_register_lib_package(s);
+    fl_register_all_libs(s);
 
     return s;
 }
