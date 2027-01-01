@@ -300,8 +300,12 @@ static CVar fl_sqlite_open(VarClosure *cl, CVar args) {
     fl_load_libsqlite(s);
     int len = 0;
     const char *path = fl_check_str_arg(s, args, 0, "sqlite.open", &len);
+    char *cpath = (char *) malloc((size_t) len + 1);
+    memcpy(cpath, path, (size_t) len);
+    cpath[len] = 0;
     void *db = (void *) 0;
-    int rc = g_sq_open(path, &db);
+    int rc = g_sq_open(cpath, &db);
+    free(cpath);
     if (rc != 0 || !db) {
         if (db) g_sq_close(db);
         FakeluaThrowError((State *) s, "sqlite.open: failed to open database");
