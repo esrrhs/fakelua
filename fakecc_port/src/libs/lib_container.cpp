@@ -281,13 +281,12 @@ static CVar fl_cnt_keys_or_vals(VarClosure *cl, CVar args) {
 
 static CVar fl_cnt_set_insert(VarClosure *cl, CVar args) {
     (void) cl;
-    FlContainer *c = fl_cnt_get(g_active_state, flcc_arg(args, 0));
+    FakeluaState *s = g_active_state;
+    FlContainer *c = fl_cnt_get(s, flcc_arg(args, 0));
     CVar v = flcc_arg(args, 1);
+    fl_cnt_check_scalar_key(s, v);
     if (fl_cnt_find_key(c, v) >= 0) return flcc_bool(false);
-    fl_cnt_ensure(c, c->len + 1);
-    c->keys[c->len] = v;
-    c->vals[c->len] = flcc_bool(true);
-    c->len++;
+    fl_cnt_insert_sorted(c, v, flcc_bool(true));
     return flcc_bool(true);
 }
 

@@ -683,11 +683,11 @@ static void fl_format_quoted(StrBuf *sb, const CVar *vp) {
         if (iv == min_i64) sb->append("0x8000000000000000");
         else sb->append_int(iv);
     } else if (ty == VAR_FLOAT) {
-        char buf[64];
-        double fv = 0.0;
-        memcpy(&fv, &vp->raw_, 8);
-        snprintf(buf, sizeof(buf), "%a", fv);
-        sb->append(buf);
+        double dv = cvar_f(*vp);
+        if (dv != dv) { sb->append("(0/0)"); }
+        else if (dv > 1.7976931348623157e+308) { sb->append("1e9999"); }
+        else if (dv < -1.7976931348623157e+308) { sb->append("-1e9999"); }
+        else { char buf[64]; snprintf(buf, sizeof(buf), "%a", dv); sb->append(buf); }
     } else if (ty == VAR_BOOL) {
         sb->append((vp->raw_ & 1) ? "true" : "false");
     } else if (ty == VAR_NIL) {
@@ -943,6 +943,7 @@ static CVar fl_str_packsize(VarClosure *cl, CVar args) {
             continue;
         }
         int sz = fl_pack_item_size(opt, &p);
+        if (sz <= 0) return flcc_nil();
         int al = (opt == 'c' || opt == 'x') ? 1 : sz;
         if (al > max_align) al = max_align;
         if (al > 1) { int rem = (int) (total % al); if (rem) total += (al - rem); }
@@ -985,6 +986,12 @@ static CVar fl_str_pack(VarClosure *cl, CVar args) {
                 if (al > 1) { while ((int) sb.len % al != 0) sb.push_char(0); }
             }
             continue;
+        }
+        if (!(opt == 'b' || opt == 'B' || opt == 'h' || opt == 'H' || opt == 'l' || opt == 'L' ||
+              opt == 'j' || opt == 'J' || opt == 'T' || opt == 'i' || opt == 'I' ||
+              opt == 'f' || opt == 'd' || opt == 'n' || opt == 'c' || opt == 'z' || opt == 's')) {
+            sb.destroy();
+            return flcc_nil();
         }
         if (arg_i >= (int) m->count) { sb.destroy(); FakeluaThrowError((State *) s, "missing argument in 'string.pack'"); }
         CVar v = m->vars[arg_i++];
@@ -1043,7 +1050,7 @@ static CVar fl_str_pack(VarClosure *cl, CVar args) {
             sb.append_n(sv->data_, (size_t) sv->size_);
         } else {
             sb.destroy();
-            FakeluaThrowError((State *) s, "invalid format option in 'string.pack'");
+            return flcc_nil();
         }
     }
     CVar res = flcc_string(s, sb.data, (int) sb.len);

@@ -128,6 +128,12 @@ static CVar fl_yaml_parse_scalar(FakeluaState *s, const char *str, int len) {
             return obj;
         }
     }
+    if (l > 18) {
+        bool all_dig = true;
+        int si = (p[0] == '-' || p[0] == '+') ? 1 : 0;
+        for (int i = si; i < l; ++i) if (p[i] < '0' || p[i] > '9') { all_dig = false; break; }
+        if (all_dig && l - si > 18) return flcc_string(s, p, l);
+    }
     return fl_parse_scalar_val(s, p, l);
 }
 
@@ -287,10 +293,16 @@ static void fl_yaml_encode_val(FakeluaState *s, CVar v, StrBuf *sb, int indent, 
     if (v.type_ == VAR_BOOL) { sb->append(cvar_b(v) ? "true" : "false"); return; }
     if (v.type_ == VAR_INT) { sb->append_int(cvar_i(v)); return; }
     if (v.type_ == VAR_FLOAT) {
+        double dv = cvar_f(v);
+        if (dv != dv || dv - dv != 0.0) { sb->append("null"); return; }
         char buf[64];
-        snprintf(buf, sizeof(buf), "%.17g", cvar_f(v));
+        snprintf(buf, sizeof(buf), "%.17g", dv);
         sb->append(buf);
         return;
+    }
+    if (v.type_ == VAR_CLOSURE) {
+        sb->destroy();
+        FakeluaThrowError((State *) s, "YAML encode: unsupported type");
     }
     if (v.type_ == VAR_STRING && cvar_s(v)) {
         VarString *vs = cvar_s(v);

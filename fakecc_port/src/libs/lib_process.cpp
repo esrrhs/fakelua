@@ -36,15 +36,41 @@ static CVar fl_process_run(VarClosure *cl, CVar args) {
     const char *cwd = (const char *) 0;
     int64_t timeout_ms = 0;
     CVar env_tbl = flcc_nil();
-    if (flcc_argc(args) >= 2 && flcc_arg(args, 1).type_ == VAR_TABLE) {
+    if (flcc_argc(args) >= 2 && flcc_arg(args, 1).type_ != VAR_NIL) {
         CVar opts = flcc_arg(args, 1);
+        if (opts.type_ != VAR_TABLE || !cvar_t(opts)) {
+            FakeluaThrowError((State *) s, "bad argument #2 to 'process.run' (table expected)");
+        }
         CVar v_in = fl_table_get_cstr(s, opts, "stdin");
-        if (v_in.type_ == VAR_STRING) stdin_data = fl_cvar_str_ptr(s, v_in, &stdin_len);
+        if (v_in.type_ != VAR_NIL) {
+            if (v_in.type_ != VAR_STRING) FakeluaThrowError((State *) s, "process.run: opts.stdin must be string");
+            stdin_data = fl_cvar_str_ptr(s, v_in, &stdin_len);
+        }
         CVar v_cwd = fl_table_get_cstr(s, opts, "cwd");
-        if (v_cwd.type_ == VAR_STRING) cwd = fl_cvar_str_ptr(s, v_cwd, (int *) 0);
+        if (v_cwd.type_ != VAR_NIL) {
+            if (v_cwd.type_ != VAR_STRING) FakeluaThrowError((State *) s, "process.run: opts.cwd must be string");
+            cwd = fl_cvar_str_ptr(s, v_cwd, (int *) 0);
+        }
         CVar v_to = fl_table_get_cstr(s, opts, "timeout_ms");
-        if (v_to.type_ == VAR_INT || v_to.type_ == VAR_FLOAT) timeout_ms = flcc_as_int(v_to);
+        if (v_to.type_ != VAR_NIL) {
+            if (v_to.type_ != VAR_INT && v_to.type_ != VAR_FLOAT) FakeluaThrowError((State *) s, "process.run: opts.timeout_ms must be number");
+            timeout_ms = flcc_as_int(v_to);
+        }
         env_tbl = fl_table_get_cstr(s, opts, "env");
+        if (env_tbl.type_ != VAR_NIL) {
+            if (env_tbl.type_ != VAR_TABLE || !cvar_t(env_tbl)) {
+                FakeluaThrowError((State *) s, "process.run: opts.env must be table");
+            }
+            int en = 0;
+            FlKV *ekvs = fl_collect_kvs(cvar_t(env_tbl), &en);
+            for (int i = 0; i < en; ++i) {
+                if (ekvs[i].key.type_ != VAR_STRING || ekvs[i].val.type_ != VAR_STRING) {
+                    free(ekvs);
+                    FakeluaThrowError((State *) s, "process.run: opts.env entries must be string->string");
+                }
+            }
+            free(ekvs);
+        }
     }
 
     char in_path[64];
