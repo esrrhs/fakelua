@@ -197,6 +197,12 @@ void fl_register_lib_random(FakeluaState *s);
 void fl_register_lib_event(FakeluaState *s);
 void fl_register_lib_timer(FakeluaState *s);
 void fl_register_lib_runtime(FakeluaState *s);
+void fl_register_lib_container(FakeluaState *s);
+void fl_register_lib_process(FakeluaState *s);
+void fl_register_lib_compress(FakeluaState *s);
+void fl_register_lib_crypto(FakeluaState *s);
+void fl_register_lib_serialize(FakeluaState *s);
+void fl_register_lib_protobuf(FakeluaState *s);
 
 void fl_register_all_libs(FakeluaState *s) {
     fl_register_lib_json(s);
@@ -211,4 +217,10 @@ void fl_register_all_libs(FakeluaState *s) {
     fl_register_lib_event(s);
     fl_register_lib_timer(s);
     fl_register_lib_runtime(s);
+    fl_register_lib_container(s);
+    fl_register_lib_process(s);
+    fl_register_lib_compress(s);
+    fl_register_lib_crypto(s);
+    fl_register_lib_serialize(s);
+    fl_register_lib_protobuf(s);
 }

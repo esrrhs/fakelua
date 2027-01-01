@@ -21,7 +21,7 @@ static int64_t g_fl_hb_interval_ms = 0;
 static int64_t g_fl_hb_next_ms = 0;
 static char g_fl_hb_cb[256];
 
-static int64_t fl_now_ms(void) {
+int64_t fl_now_ms(void) {
     fl_timespec ts;
     clock_gettime(FL_CLOCK_MONOTONIC, &ts);
     return (int64_t) ts.tv_sec * 1000LL + (int64_t) (ts.tv_nsec / 1000000L);

@@ -70,6 +70,12 @@ LIB_SRCS=(
     "$SCRIPT_DIR/src/libs/lib_event.cpp"
     "$SCRIPT_DIR/src/libs/lib_timer.cpp"
     "$SCRIPT_DIR/src/libs/lib_runtime.cpp"
+    "$SCRIPT_DIR/src/libs/lib_container.cpp"
+    "$SCRIPT_DIR/src/libs/lib_process.cpp"
+    "$SCRIPT_DIR/src/libs/lib_compress.cpp"
+    "$SCRIPT_DIR/src/libs/lib_crypto.cpp"
+    "$SCRIPT_DIR/src/libs/lib_serialize.cpp"
+    "$SCRIPT_DIR/src/libs/lib_protobuf.cpp"
     "$SCRIPT_DIR/src/lexer.cpp"
     "$SCRIPT_DIR/src/ast.cpp"
     "$SCRIPT_DIR/src/parser.cpp"
@@ -77,17 +83,9 @@ LIB_SRCS=(
     "$SCRIPT_DIR/src/gcc_jit.cpp"
 )
 
-# Default to -O0 until FakeCC fixes -O1/-O2 crash in opt_forward_agg_call_ret -> mem_decompose_ptr on the 17-file TU
-# (Phase 1 10-file TU verified 13/13 at -O2; Lua code itself is always GCC-JIT compiled at -O2).
 OPT_LEVEL="${OPT_LEVEL:--O0}"
 
-echo "[fakecc_port] compiling ${#LIB_SRCS[@]} library files + CLI with $FAKECC ($OPT_LEVEL) ..."
-"$FAKECC" "$OPT_LEVEL" -rdynamic "${LIB_SRCS[@]}" "$SCRIPT_DIR/cmd/main.cpp" \
-    -nostdlib -lc -lm -ldl -lpthread \
-    -o "$OUT_DIR/flua"
-echo "[fakecc_port] built $OUT_DIR/flua"
-
-# 3. Build linkable static library libfakelua_cc.a for C embedding & --aot_out
+# 3. Combine library sources into single TU for both flua and libfakelua_cc.a
 {
     echo "package main;"
     for f in "${LIB_SRCS[@]}"; do
@@ -95,6 +93,14 @@ echo "[fakecc_port] built $OUT_DIR/flua"
         grep -v '^[[:space:]]*package main;[[:space:]]*$' "$f"
     done
 } > "$OUT_DIR/libfakelua_cc_all.cpp"
+
+echo "[fakecc_port] compiling ${#LIB_SRCS[@]} library files + CLI with $FAKECC ($OPT_LEVEL) ..."
+"$FAKECC" "$OPT_LEVEL" -rdynamic "$OUT_DIR/libfakelua_cc_all.cpp" "$SCRIPT_DIR/cmd/main.cpp" \
+    -nostdlib -lc -lm -ldl -lpthread \
+    -o "$OUT_DIR/flua"
+echo "[fakecc_port] built $OUT_DIR/flua"
+
 "$FAKECC" "$OPT_LEVEL" -c "$OUT_DIR/libfakelua_cc_all.cpp" -o "$OUT_DIR/libfakelua_cc.o"
+rm -f "$OUT_DIR/libfakelua_cc.a"
 ar rcs "$OUT_DIR/libfakelua_cc.a" "$OUT_DIR/libfakelua_cc.o"
 echo "[fakecc_port] built $OUT_DIR/libfakelua_cc.a"

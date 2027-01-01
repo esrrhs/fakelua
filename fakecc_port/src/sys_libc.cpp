@@ -169,3 +169,58 @@ typedef struct fl_dirent {
     uint8_t d_type;
     char d_name[256];
 } fl_dirent;
+
+// Additional POSIX / socket declarations for Phase 3 libs (process, net, http, redis)
+extern ssize_t read(int fd, void *buf, size_t count);
+extern int pipe(int pipefd[2]);
+extern int dup2(int oldfd, int newfd);
+extern int chdir(const char *path);
+extern int kill(pid_t pid, int sig);
+extern int open(const char *pathname, int flags, ...);
+extern int fcntl(int fd, int cmd, ...);
+extern int setenv(const char *name, const char *value, int overwrite);
+
+typedef uint32_t fl_socklen_t;
+typedef struct fl_sockaddr_in {
+    uint16_t sin_family;
+    uint16_t sin_port;
+    uint32_t sin_addr;
+    uint8_t sin_zero[8];
+} fl_sockaddr_in;
+
+typedef struct fl_pollfd {
+    int fd;
+    short events;
+    short revents;
+} fl_pollfd;
+
+typedef struct fl_addrinfo {
+    int ai_flags;
+    int ai_family;
+    int ai_socktype;
+    int ai_protocol;
+    fl_socklen_t ai_addrlen;
+    void *ai_addr;
+    char *ai_canonname;
+    struct fl_addrinfo *ai_next;
+} fl_addrinfo;
+
+extern int socket(int domain, int type, int protocol);
+extern int setsockopt(int sockfd, int level, int optname, const void *optval, fl_socklen_t optlen);
+extern int bind(int sockfd, const void *addr, fl_socklen_t addrlen);
+extern int listen(int sockfd, int backlog);
+extern int accept(int sockfd, void *addr, fl_socklen_t *addrlen);
+extern int connect(int sockfd, const void *addr, fl_socklen_t addrlen);
+extern int getsockname(int sockfd, void *addr, fl_socklen_t *addrlen);
+extern int getpeername(int sockfd, void *addr, fl_socklen_t *addrlen);
+extern ssize_t send(int sockfd, const void *buf, size_t len, int flags);
+extern ssize_t recv(int sockfd, void *buf, size_t len, int flags);
+extern ssize_t sendto(int sockfd, const void *buf, size_t len, int flags, const void *dest_addr, fl_socklen_t addrlen);
+extern ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags, void *src_addr, fl_socklen_t *addrlen);
+extern int poll(fl_pollfd *fds, unsigned long nfds, int timeout);
+extern int inet_pton(int af, const char *src, void *dst);
+extern const char *inet_ntop(int af, const void *src, char *dst, fl_socklen_t size);
+extern uint16_t htons(uint16_t hostshort);
+extern uint16_t ntohs(uint16_t netshort);
+extern int getaddrinfo(const char *node, const char *service, const fl_addrinfo *hints, fl_addrinfo **res);
+extern void freeaddrinfo(fl_addrinfo *res);
