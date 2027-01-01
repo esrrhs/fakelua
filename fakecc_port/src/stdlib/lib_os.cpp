@@ -85,11 +85,12 @@ static CVar fl_os_execute(VarClosure *cl, CVar args) {
 }
 
 static CVar fl_os_exit(VarClosure *cl, CVar args) {
-    (void) cl; VarMulti *m = cvar_m(args);
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     int code = 0;
-    if (m && m->count >= 1) {
+    if (m && m->count >= 1 && m->vars[0].type_ != VAR_NIL) {
         if (m->vars[0].type_ == VAR_BOOL) code = cvar_b(m->vars[0]) ? 0 : 1;
         else if (m->vars[0].type_ == VAR_INT) code = (int) cvar_i(m->vars[0]);
+        else FakeluaThrowError((State *) s, "bad argument #1 to 'os.exit' (boolean or integer expected)");
     }
     exit(code);
     return flcc_nil();

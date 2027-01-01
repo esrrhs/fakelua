@@ -1138,7 +1138,6 @@ static CVar fl_bi_collectgarbage(VarClosure *cl, CVar args_multi) {
     if (strcmp(opt, "isrunning") == 0) return flcc_bool(true);
     if (strcmp(opt, "incremental") == 0 || strcmp(opt, "generational") == 0) return fl_make_cstr(s, "incremental");
     if (strcmp(opt, "setpause") == 0 || strcmp(opt, "setstepmul") == 0) return flcc_int(200);
-    FakeluaThrowError((State *) s, "bad argument #1 to 'collectgarbage' (invalid option)");
     return flcc_nil();
 }
 
@@ -1487,6 +1486,7 @@ static CVar fl_table_unpack(VarClosure *cl, CVar args_multi) {
     VarTable *t = cvar_t(m->vars[0]);
     int64_t i = (m->count >= 2 && m->vars[1].type_ == VAR_INT) ? cvar_i(m->vars[1]) : 1;
     int64_t j = (m->count >= 3 && m->vars[2].type_ == VAR_INT) ? cvar_i(m->vars[2]) : fl_table_rawlen(t);
+    if (j >= i && (j - i) > 1000000LL) FakeluaThrowError((State *) s, "too many results to unpack");
     int64_t cnt = j >= i ? (j - i + 1) : 0;
     CVar res = FakeluaAllocMultiCVar((State *) s, (int) cnt);
     for (int64_t k = 0; k < cnt; ++k) {

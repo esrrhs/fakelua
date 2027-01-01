@@ -598,6 +598,9 @@ static CVar fl_str_gsub(VarClosure *cl, CVar args) {
                 CVar r = fl_unwrap_single(FakeluaCallClosureHost((State *) s, repl, ncap, cargs));
                 if (!fl_is_truthy(r)) {
                     out.append_n(src, (size_t) (e - src));
+                } else if (r.type_ != VAR_STRING && r.type_ != VAR_INT && r.type_ != VAR_FLOAT) {
+                    out.destroy();
+                    FakeluaThrowError((State *) s, "invalid replacement value");
                 } else {
                     CVar rsv = fl_value_to_string(s, r);
                     out.append_n(cvar_s(rsv)->data_, (size_t) cvar_s(rsv)->size_);
@@ -607,6 +610,9 @@ static CVar fl_str_gsub(VarClosure *cl, CVar args) {
                 CVar r = FakeluaMetaGetTable((State *) s, repl, key);
                 if (!fl_is_truthy(r)) {
                     out.append_n(src, (size_t) (e - src));
+                } else if (r.type_ != VAR_STRING && r.type_ != VAR_INT && r.type_ != VAR_FLOAT) {
+                    out.destroy();
+                    FakeluaThrowError((State *) s, "invalid replacement value");
                 } else {
                     CVar rsv = fl_value_to_string(s, r);
                     out.append_n(cvar_s(rsv)->data_, (size_t) cvar_s(rsv)->size_);
@@ -851,7 +857,7 @@ static CVar fl_str_packsize(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'string.packsize'");
     VarString *fmt = fl_check_str(s, m->vars[0], "packsize");
-    const char *p = fmt->data_;
+    const char *p = fl_arena_cstr(s, fmt->data_, fmt->size_);
     const char *end = p + fmt->size_;
     int max_align = 1;
     int64_t total = 0;
@@ -881,7 +887,7 @@ static CVar fl_str_pack(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'string.pack'");
     VarString *fmt = fl_check_str(s, m->vars[0], "pack");
-    const char *p = fmt->data_;
+    const char *p = fl_arena_cstr(s, fmt->data_, fmt->size_);
     const char *end = p + fmt->size_;
     bool little = true;
     int max_align = 1;
@@ -961,7 +967,7 @@ static CVar fl_str_unpack(VarClosure *cl, CVar args) {
     pos = fl_posrelat(pos, data->size_);
     if (pos < 1 || pos > data->size_ + 1) FakeluaThrowError((State *) s, "initial position out of string");
 
-    const char *p = fmt->data_;
+    const char *p = fl_arena_cstr(s, fmt->data_, fmt->size_);
     const char *end = p + fmt->size_;
     const unsigned char *buf = (const unsigned char *) data->data_;
     int idx = (int) (pos - 1);
