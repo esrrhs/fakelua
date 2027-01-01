@@ -772,7 +772,7 @@ static void fl_format_one(FakeluaState *s, StrBuf *out, char *spec, int si, char
             }
             int n = snprintf(tmp, sizeof(tmp), "0x%llx", (unsigned long long) iv);
             if (n > 0) out->append_n(tmp, (size_t) n);
-        } else if (v.type_ == VAR_TABLE || v.type_ == VAR_CLOSURE || v.type_ == VAR_STRING) {
+        } else if (v.type_ == VAR_CLOSURE) {
             int n = snprintf(tmp, sizeof(tmp), "0x%llx", (unsigned long long) (uintptr_t) v.raw_);
             if (n > 0) out->append_n(tmp, (size_t) n);
         } else if (v.type_ == VAR_NIL) {

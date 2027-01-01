@@ -19,7 +19,7 @@ static CVar fl_os_difftime(VarClosure *cl, CVar args) {
 
 static CVar fl_os_getenv(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
-    if (!m || m->count < 1 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
+    if (!m || m->count < 1 || (m->vars[0].type_ != VAR_STRING && m->vars[0].type_ != VAR_INT && m->vars[0].type_ != VAR_FLOAT)) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'os.getenv' (string expected)");
     }
     const char *v = getenv(fl_cvar_cstr(s, m->vars[0], (int *) 0));
@@ -104,7 +104,7 @@ static CVar fl_os_exit(VarClosure *cl, CVar args) {
     return flcc_nil();
 }
 
-static int fl_tm_get_field(FakeluaState *s, VarTable *t, const char *key, int def_val, bool req) {
+static int64_t fl_tm_get_field64(FakeluaState *s, VarTable *t, const char *key, int64_t def_val, bool req) {
     CVar v = fl_table_rawget(t, fl_make_cstr(s, key));
     if (v.type_ == VAR_NIL) {
         if (req) {
@@ -114,7 +114,7 @@ static int fl_tm_get_field(FakeluaState *s, VarTable *t, const char *key, int de
         }
         return def_val;
     }
-    return (int) fl_m_int(s, v, "os.time");
+    return fl_m_int(s, v, "os.time");
 }
 
 static CVar fl_os_time(VarClosure *cl, CVar args) {
@@ -128,12 +128,23 @@ static CVar fl_os_time(VarClosure *cl, CVar args) {
     VarTable *t = cvar_t(m->vars[0]);
     fl_tm tm;
     memset(&tm, 0, sizeof(fl_tm));
-    tm.tm_sec = fl_tm_get_field(s, t, "sec", 0, false);
-    tm.tm_min = fl_tm_get_field(s, t, "min", 0, false);
-    tm.tm_hour = fl_tm_get_field(s, t, "hour", 12, false);
-    tm.tm_mday = fl_tm_get_field(s, t, "day", 0, true);
-    tm.tm_mon = fl_tm_get_field(s, t, "month", 0, true) - 1;
-    tm.tm_year = fl_tm_get_field(s, t, "year", 0, true) - 1900;
+    int64_t f_sec = fl_tm_get_field64(s, t, "sec", 0, false);
+    int64_t f_min = fl_tm_get_field64(s, t, "min", 0, false);
+    int64_t f_hour = fl_tm_get_field64(s, t, "hour", 12, false);
+    int64_t f_day = fl_tm_get_field64(s, t, "day", 0, true);
+    int64_t f_mon = fl_tm_get_field64(s, t, "month", 0, true);
+    int64_t f_year = fl_tm_get_field64(s, t, "year", 0, true);
+    if (f_year < -2000000000LL || f_year > 2000000000LL || f_mon < -2000000000LL || f_mon > 2000000000LL ||
+        f_day < -2000000000LL || f_day > 2000000000LL || f_hour < -2000000000LL || f_hour > 2000000000LL ||
+        f_min < -2000000000LL || f_min > 2000000000LL || f_sec < -2000000000LL || f_sec > 2000000000LL) {
+        return flcc_nil();
+    }
+    tm.tm_sec = (int) f_sec;
+    tm.tm_min = (int) f_min;
+    tm.tm_hour = (int) f_hour;
+    tm.tm_mday = (int) f_day;
+    tm.tm_mon = (int) (f_mon - 1);
+    tm.tm_year = (int) (f_year - 1900);
     CVar isdst = fl_table_rawget(t, fl_make_cstr(s, "isdst"));
     tm.tm_isdst = (isdst.type_ == VAR_NIL) ? -1 : (fl_is_truthy(isdst) ? 1 : 0);
     time_t res = mktime(&tm);
@@ -160,7 +171,7 @@ static CVar fl_os_date(VarClosure *cl, CVar args) {
     } else {
         stm = localtime(&tval);
     }
-    if (!stm) return flcc_nil();
+    if (!stm) FakeluaThrowError((State *) s, "time result cannot be represented in this installation");
     if (strcmp(fmt, "*t") == 0) {
         CVar tbl = fl_table_new(s);
         VarTable *tt = cvar_t(tbl);
@@ -176,6 +187,20 @@ static CVar fl_os_date(VarClosure *cl, CVar args) {
         return tbl;
     }
     if (fmt[0] == 0) return flcc_string(s, "", 0);
+    for (const char *fp = fmt; *fp; ++fp) {
+        if (*fp == '%') {
+            fp++;
+            if (*fp == 0) FakeluaThrowError((State *) s, "invalid conversion specifier in 'os.date'");
+            if (*fp == 'E' || *fp == 'O') {
+                fp++;
+                if (*fp == 0) FakeluaThrowError((State *) s, "invalid conversion specifier in 'os.date'");
+            }
+            const char *ok_specs = "aAbBcCdDeFgGhHIjklmMnOpPrRsStTuUVwWxXyYzZ%+";
+            bool found = false;
+            for (const char *op = ok_specs; *op; ++op) { if (*op == *fp) { found = true; break; } }
+            if (!found) FakeluaThrowError((State *) s, "invalid conversion specifier in 'os.date'");
+        }
+    }
     char buf[512];
     size_t n = strftime(buf, sizeof(buf), fmt, stm);
     return flcc_string(s, buf, (int) n);

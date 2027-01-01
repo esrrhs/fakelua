@@ -58,10 +58,19 @@ static CVar fl_io_read_one(FakeluaState *s, FILE *fp, CVar fmt) {
         free(buf);
         return res;
     }
+    if (fmt.type_ == VAR_FLOAT) {
+        int64_t n = fl_m_int(s, fmt, "read");
+        return fl_io_read_one(s, fp, flcc_int(n));
+    }
     const char *f = "l";
     if (fmt.type_ == VAR_STRING && cvar_s(fmt)) {
         f = fl_cvar_cstr(s, fmt, (int *) 0);
         if (f[0] == '*') f++;
+        if (f[0] != 'a' && f[0] != 'l' && f[0] != 'L' && f[0] != 'n') {
+            FakeluaThrowError((State *) s, "invalid format in 'read'");
+        }
+    } else if (fmt.type_ != VAR_NIL) {
+        FakeluaThrowError((State *) s, "invalid format in 'read'");
     }
     if (f[0] == 'a') {
         StrBuf sb;
@@ -136,10 +145,16 @@ static CVar fl_file_read(VarClosure *cl, CVar args) {
         return fl_io_read_one(s, fp, fl_make_cstr(s, "l"));
     }
     int n = (int) m->count - 1;
-    CVar res = FakeluaAllocMultiCVar((State *) s, n);
-    for (int i = 0; i < n; ++i) {
-        cvar_m(res)->vars[i] = fl_io_read_one(s, fp, m->vars[i + 1]);
+    CVar tmp[64];
+    int got = 0;
+    for (int i = 0; i < n && i < 64; ++i) {
+        CVar v = fl_io_read_one(s, fp, m->vars[i + 1]);
+        tmp[got++] = v;
+        if (v.type_ == VAR_NIL) break;
     }
+    if (got == 1) return tmp[0];
+    CVar res = FakeluaAllocMultiCVar((State *) s, got);
+    for (int i = 0; i < got; ++i) cvar_m(res)->vars[i] = tmp[i];
     return res;
 }
 

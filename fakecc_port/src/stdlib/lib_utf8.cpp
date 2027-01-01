@@ -104,7 +104,7 @@ static CVar fl_utf8_char(VarClosure *cl, CVar args) {
     sb.init();
     for (int i = 0; i < n; ++i) {
         int64_t cp = fl_m_int(s, m->vars[i], "utf8.char");
-        if (cp < 0 || cp > 0x10FFFFLL) {
+        if (cp < 0 || cp > 0x10FFFFLL || (cp >= 0xD800LL && cp <= 0xDFFFLL)) {
             sb.destroy();
             FakeluaThrowError((State *) s, "bad argument to 'utf8.char' (value out of range)");
         }
@@ -151,12 +151,20 @@ static CVar fl_utf8_len(VarClosure *cl, CVar args) {
     return flcc_int(cnt);
 }
 
+static VarString *fl_utf8_check_str(FakeluaState *s, CVar v, const char *fn) {
+    if (v.type_ == VAR_INT || v.type_ == VAR_FLOAT) v = fl_value_to_string(s, v);
+    if (v.type_ != VAR_STRING || !cvar_s(v)) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "bad argument #1 to '%s' (string expected)", fn);
+        FakeluaThrowError((State *) s, msg);
+    }
+    return cvar_s(v);
+}
+
 static CVar fl_utf8_codepoint(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
-    if (!m || m->count < 1 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
-        FakeluaThrowError((State *) s, "bad argument #1 to 'utf8.codepoint' (string expected)");
-    }
-    VarString *vs = cvar_s(m->vars[0]);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'utf8.codepoint' (string expected)");
+    VarString *vs = fl_utf8_check_str(s, m->vars[0], "utf8.codepoint");
     int slen = vs->size_;
     int64_t i = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? fl_m_int(s, m->vars[1], "utf8.codepoint") : 1;
     int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? fl_m_int(s, m->vars[2], "utf8.codepoint") : i;
@@ -198,15 +206,16 @@ static bool fl_utf8_iscont(unsigned char c) {
 
 static CVar fl_utf8_offset(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
-    if (!m || m->count < 2 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
-        FakeluaThrowError((State *) s, "bad argument to 'utf8.offset'");
-    }
-    VarString *vs = cvar_s(m->vars[0]);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'utf8.offset'");
+    VarString *vs = fl_utf8_check_str(s, m->vars[0], "utf8.offset");
     int slen = vs->size_;
     int64_t n = fl_m_int(s, m->vars[1], "utf8.offset");
     int64_t posi = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? fl_m_int(s, m->vars[2], "utf8.offset") : (n >= 0 ? 1 : (int64_t) slen + 1);
-    if (posi < 0) posi = slen + posi + 1;
-    if (posi < 1 || posi > slen + 1) FakeluaThrowError((State *) s, "position out of bounds");
+    if (posi < 0) {
+        if (posi < -(int64_t) slen) FakeluaThrowError((State *) s, "position out of range");
+        posi = (int64_t) slen + posi + 1;
+    }
+    if (posi < 1 || posi > (int64_t) slen + 1) FakeluaThrowError((State *) s, "position out of range");
     int pos = (int) (posi - 1);
     if (n == 0) {
         while (pos > 0 && fl_utf8_iscont((unsigned char) vs->data_[pos])) pos--;
@@ -233,35 +242,36 @@ static CVar fl_utf8_offset(VarClosure *cl, CVar args) {
     }
 }
 
-static CVar fl_utf8_codes_iter(VarClosure *cl, CVar args) {
-    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+static CVar fl_utf8_codes_iter_ex(FakeluaState *s, VarMulti *m, bool lax) {
     if (!m || m->count < 2 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) return flcc_nil();
     VarString *vs = cvar_s(m->vars[0]);
     int pos = 0;
     if (m->vars[1].type_ == VAR_INT) {
         int prev = (int) cvar_i(m->vars[1]) - 1;
         uint32_t dummy = 0;
-        int adv = fl_utf8_decode(vs->data_, prev, vs->size_, &dummy, false);
+        int adv = fl_utf8_decode(vs->data_, prev, vs->size_, &dummy, lax);
         pos = prev + (adv > 0 ? adv : 1);
     }
     if (pos >= vs->size_) return flcc_nil();
     uint32_t cp = 0;
-    int adv = fl_utf8_decode(vs->data_, pos, vs->size_, &cp, false);
+    int adv = fl_utf8_decode(vs->data_, pos, vs->size_, &cp, lax);
     if (adv == 0) FakeluaThrowError((State *) s, "invalid UTF-8 code");
     CVar res = FakeluaAllocMultiCVar((State *) s, 2);
     cvar_m(res)->vars[0] = flcc_int((int64_t) pos + 1);
     cvar_m(res)->vars[1] = flcc_int((int64_t) cp);
     return res;
 }
+static CVar fl_utf8_codes_iter(VarClosure *cl, CVar args) { (void) cl; return fl_utf8_codes_iter_ex(g_active_state, cvar_m(args), false); }
+static CVar fl_utf8_codes_iter_lax(VarClosure *cl, CVar args) { (void) cl; return fl_utf8_codes_iter_ex(g_active_state, cvar_m(args), true); }
 
 static CVar fl_utf8_codes(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
-    if (!m || m->count < 1 || m->vars[0].type_ != VAR_STRING) {
-        FakeluaThrowError((State *) s, "bad argument #1 to 'utf8.codes' (string expected)");
-    }
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'utf8.codes' (string expected)");
+    VarString *vs = fl_utf8_check_str(s, m->vars[0], "utf8.codes");
+    bool lax = (m->count >= 2 && fl_is_truthy(m->vars[1]));
     CVar res = FakeluaAllocMultiCVar((State *) s, 3);
-    cvar_m(res)->vars[0] = fl_make_native_closure(s, fl_utf8_codes_iter);
-    cvar_m(res)->vars[1] = m->vars[0];
+    cvar_m(res)->vars[0] = fl_make_native_closure(s, lax ? fl_utf8_codes_iter_lax : fl_utf8_codes_iter);
+    cvar_m(res)->vars[1] = flcc_string(s, vs->data_, vs->size_);
     cvar_m(res)->vars[2] = flcc_nil();
     return res;
 }
