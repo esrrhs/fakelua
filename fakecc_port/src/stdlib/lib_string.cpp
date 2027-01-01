@@ -932,7 +932,8 @@ static CVar fl_str_packsize(VarClosure *cl, CVar args) {
             }
             continue;
         }
-        if (opt == 's' || opt == 'z') FakeluaThrowError((State *) s, "variable-length format in 'packsize'");
+        if (opt == 'z') FakeluaThrowError((State *) s, "variable-length format in 'packsize'");
+        if (opt == 's') return flcc_nil();
         if (opt == 'X') {
             if (p >= end) FakeluaThrowError((State *) s, "invalid 'X' in 'packsize'");
             char sub = *p++;

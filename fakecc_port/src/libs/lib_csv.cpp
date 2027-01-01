@@ -15,6 +15,13 @@ static CVar fl_csv_decode(VarClosure *cl, CVar args_multi) {
     CVar rows = fl_table_new(s);
     int64_t row_idx = 1;
     int pos = 0;
+    if (len >= 3 && (unsigned char) str[0] == 0xEF && (unsigned char) str[1] == 0xBB && (unsigned char) str[2] == 0xBF) pos = 3;
+    while (pos < len) {
+        int scan = pos;
+        while (scan < len && (str[scan] == ' ' || str[scan] == '\t' || str[scan] == '\r')) scan++;
+        if (scan < len && str[scan] == '\n') { pos = scan + 1; continue; }
+        break;
+    }
     while (pos < len) {
         CVar row = fl_table_new(s);
         int64_t col_idx = 1;
@@ -25,6 +32,7 @@ static CVar fl_csv_decode(VarClosure *cl, CVar args_multi) {
             if (pos < len && str[pos] == '"') {
                 pos++;
                 row_has_data = true;
+                bool closed = false;
                 while (pos < len) {
                     if (str[pos] == '"') {
                         if (pos + 1 < len && str[pos + 1] == '"') {
@@ -32,20 +40,26 @@ static CVar fl_csv_decode(VarClosure *cl, CVar args_multi) {
                             pos += 2;
                         } else {
                             pos++;
+                            closed = true;
                             break;
                         }
                     } else {
                         field.push_char(str[pos++]);
                     }
                 }
-                while (pos < len && str[pos] != sep && str[pos] != '\n' && str[pos] != '\r') pos++;
+                if (!closed) { field.destroy(); FakeluaThrowError((State *) s, "CSV parse error: unterminated quoted field"); }
+                while (pos < len && (str[pos] == ' ' || str[pos] == '\t')) pos++;
+                if (pos < len && str[pos] != sep && str[pos] != '\n' && str[pos] != '\r') {
+                    field.destroy();
+                    FakeluaThrowError((State *) s, "CSV parse error: unexpected character after closing quote");
+                }
             } else {
                 while (pos < len && str[pos] != sep && str[pos] != '\n' && str[pos] != '\r') {
                     field.push_char(str[pos++]);
                     row_has_data = true;
                 }
             }
-            CVar val = fl_parse_scalar_val(s, field.data, (int) field.len);
+            CVar val = flcc_string(s, field.data, (int) field.len);
             field.destroy();
             fl_table_rawset(s, cvar_t(row), flcc_int(col_idx++), val);
             if (pos < len && str[pos] == sep) {

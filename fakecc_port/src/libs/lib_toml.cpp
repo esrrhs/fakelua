@@ -437,7 +437,9 @@ static void fl_toml_encode_section(FakeluaState *s, VarTable *t, const char *pre
     FlKV *kvs = fl_collect_kvs(t, &n);
     fl_sort_kvs_by_key_str(s, kvs, n);
     for (int i = 0; i < n; ++i) {
+        if (kvs[i].key.type_ != VAR_STRING) continue;
         CVar v = kvs[i].val;
+        if (v.type_ == VAR_NIL || v.type_ == VAR_CLOSURE) continue;
         if (v.type_ == VAR_TABLE && cvar_t(v) && !fl_toml_is_array(cvar_t(v))) continue;
         int kl = 0;
         const char *ks = fl_cvar_str_ptr(s, kvs[i].key, &kl);
@@ -447,6 +449,7 @@ static void fl_toml_encode_section(FakeluaState *s, VarTable *t, const char *pre
         sb->push_char('\n');
     }
     for (int i = 0; i < n; ++i) {
+        if (kvs[i].key.type_ != VAR_STRING) continue;
         CVar v = kvs[i].val;
         if (v.type_ != VAR_TABLE || !cvar_t(v) || fl_toml_is_array(cvar_t(v))) continue;
         int kl = 0;
@@ -468,7 +471,7 @@ static CVar fl_toml_encode(VarClosure *cl, CVar args_multi) {
     (void) cl;
     FakeluaState *s = g_active_state;
     CVar a0 = flcc_arg(args_multi, 0);
-    if (a0.type_ != VAR_TABLE || !cvar_t(a0)) FakeluaThrowError((State *) s, "bad argument #1 to 'toml.encode' (table expected)");
+    if (a0.type_ != VAR_TABLE || !cvar_t(a0)) return flcc_string(s, "", 0);
     StrBuf sb;
     sb.init();
     VarTable *vis[70];

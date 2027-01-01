@@ -89,7 +89,7 @@ static CVar fl_rng_dice(VarClosure *cl, CVar args) {
     if (flcc_argc(args) < 3) FakeluaThrowError((State *) s, "bad argument #1 to 'rng:dice'");
     int64_t count = flcc_as_int(flcc_arg(args, 1));
     int64_t sides = flcc_as_int(flcc_arg(args, 2));
-    if (count <= 0 || sides <= 0 || count > 100000) FakeluaThrowError((State *) s, "bad argument to 'rng:dice'");
+    if (count <= 0 || sides <= 0 || count > 100000 || count > 9223372036854775807LL / sides) FakeluaThrowError((State *) s, "bad argument to 'rng:dice'");
     uint64_t range = (uint64_t) sides;
     uint64_t umax = 18446744073709551615ULL;
     uint64_t threshold = (umax / range) * range;

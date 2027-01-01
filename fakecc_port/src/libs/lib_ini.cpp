@@ -77,7 +77,15 @@ static CVar fl_ini_decode(VarClosure *cl, CVar args_multi) {
             fl_table_rawset(s, cvar_t(root), sec_key, sec_tbl);
         }
         CVar k_var = flcc_string(s, str + ks, ke - ks);
-        CVar v_var = fl_parse_scalar_val(s, str + vs, ve - vs);
+        int vlen = ve - vs;
+        CVar v_var;
+        if (vlen == 4 && memcmp(str + vs, "null", 4) == 0) {
+            v_var = flcc_nil();
+        } else if (vlen >= 2 && str[vs] == '0' && str[vs + 1] >= '0' && str[vs + 1] <= '9') {
+            v_var = flcc_string(s, str + vs, vlen);
+        } else {
+            v_var = fl_parse_scalar_val(s, str + vs, vlen);
+        }
         fl_table_rawset(s, cvar_t(sec_tbl), k_var, v_var);
     }
     return root;
@@ -96,6 +104,17 @@ static void fl_ini_append_val(FakeluaState *s, StrBuf *sb, CVar v) {
     int len = 0;
     const char *cs = fl_cvar_str_ptr(s, v, &len);
     sb->append_n(cs, (size_t) len);
+}
+
+static void fl_ini_append_sanitized(StrBuf *sb, const char *s, int len, bool is_section) {
+    for (int i = 0; i < len; ++i) {
+        char c = s[i];
+        if (c == '\0' || c == '\r' || c == '\n' || (is_section && (c == '[' || c == ']')) || (!is_section && (c == '=' || c == ':'))) {
+            sb->push_char('_');
+        } else {
+            sb->push_char(c);
+        }
+    }
 }
 
 static CVar fl_ini_encode(VarClosure *cl, CVar args_multi) {
@@ -117,7 +136,7 @@ static CVar fl_ini_encode(VarClosure *cl, CVar args_multi) {
             first_sec = false;
             if (slen > 0) {
                 sb.push_char('[');
-                sb.append_n(sname, (size_t) slen);
+                fl_ini_append_sanitized(&sb, sname, slen, true);
                 sb.append("]\n");
             }
             int sn = 0;
@@ -126,17 +145,24 @@ static CVar fl_ini_encode(VarClosure *cl, CVar args_multi) {
             for (int j = 0; j < sn; ++j) {
                 int klen = 0;
                 const char *kname = fl_cvar_str_ptr(s, skvs[j].key, &klen);
-                sb.append_n(kname, (size_t) klen);
+                fl_ini_append_sanitized(&sb, kname, klen, false);
                 sb.append(" = ");
                 if (skvs[j].val.type_ == VAR_TABLE && cvar_t(skvs[j].val)) {
                     int an = 0;
                     FlKV *akvs = fl_collect_kvs(cvar_t(skvs[j].val), &an);
-                    fl_sort_kvs_by_int(akvs, an);
+                    FlKV *ikvs = (FlKV *) malloc((size_t) (an + 1) * sizeof(FlKV));
+                    FlKV *okvs = (FlKV *) malloc((size_t) (an + 1) * sizeof(FlKV));
+                    int in_n = 0, on_n = 0;
                     for (int k = 0; k < an; ++k) {
-                        if (k > 0) sb.append(", ");
-                        fl_ini_append_val(s, &sb, akvs[k].val);
+                        if (akvs[k].key.type_ == VAR_INT) ikvs[in_n++] = akvs[k];
+                        else okvs[on_n++] = akvs[k];
                     }
-                    free(akvs);
+                    fl_sort_kvs_by_int(ikvs, in_n);
+                    fl_sort_kvs_by_key_str(s, okvs, on_n);
+                    int out_idx = 0;
+                    for (int k = 0; k < in_n; ++k) { if (out_idx++ > 0) sb.append(", "); fl_ini_append_val(s, &sb, ikvs[k].val); }
+                    for (int k = 0; k < on_n; ++k) { if (out_idx++ > 0) sb.append(", "); fl_ini_append_val(s, &sb, okvs[k].val); }
+                    free(ikvs); free(okvs); free(akvs);
                 } else {
                     fl_ini_append_val(s, &sb, skvs[j].val);
                 }

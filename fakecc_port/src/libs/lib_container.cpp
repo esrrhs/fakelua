@@ -161,11 +161,74 @@ static CVar fl_cnt_to_table(VarClosure *cl, CVar args) {
     return tbl;
 }
 
+static void fl_cnt_check_scalar_key(FakeluaState *s, CVar k) {
+    if (k.type_ == VAR_TABLE || k.type_ == VAR_CLOSURE) {
+        FakeluaThrowError((State *) s, "container key must be scalar");
+    }
+}
+
+static int fl_cnt_key_rank(CVar k) {
+    if (k.type_ == VAR_NIL) return 0;
+    if (k.type_ == VAR_BOOL) return 1;
+    if (k.type_ == VAR_INT) return 2;
+    if (k.type_ == VAR_FLOAT) {
+        double d = cvar_f(k);
+        return (d != d) ? 3 : 2;
+    }
+    if (k.type_ == VAR_STRING) return 4;
+    return 5;
+}
+
+static int fl_cnt_key_cmp(CVar a, CVar b) {
+    int ra = fl_cnt_key_rank(a);
+    int rb = fl_cnt_key_rank(b);
+    if (ra != rb) return ra < rb ? -1 : 1;
+    if (ra == 0 || ra == 3) return 0;
+    if (ra == 1) {
+        int ba = cvar_b(a) ? 1 : 0;
+        int bb = cvar_b(b) ? 1 : 0;
+        return ba < bb ? -1 : (ba > bb ? 1 : 0);
+    }
+    if (ra == 2) {
+        if (a.type_ == VAR_INT && b.type_ == VAR_INT) {
+            int64_t ia = cvar_i(a), ib = cvar_i(b);
+            return ia < ib ? -1 : (ia > ib ? 1 : 0);
+        }
+        double da = a.type_ == VAR_INT ? (double) cvar_i(a) : cvar_f(a);
+        double db = b.type_ == VAR_INT ? (double) cvar_i(b) : cvar_f(b);
+        return da < db ? -1 : (da > db ? 1 : 0);
+    }
+    if (ra == 4) {
+        VarString *sa = cvar_s(a), *sb = cvar_s(b);
+        if (!sa && !sb) return 0;
+        if (!sa) return -1;
+        if (!sb) return 1;
+        uint32_t mn = sa->size_ < sb->size_ ? sa->size_ : sb->size_;
+        int r = memcmp(sa->data_, sb->data_, mn);
+        if (r != 0) return r < 0 ? -1 : 1;
+        return sa->size_ < sb->size_ ? -1 : (sa->size_ > sb->size_ ? 1 : 0);
+    }
+    return fl_cvar_equal(a, b) ? 0 : -1;
+}
+
 static int fl_cnt_find_key(FlContainer *c, CVar k) {
     for (int i = 0; i < c->len; ++i) {
-        if (fl_cvar_equal(c->keys[i], k)) return i;
+        if (fl_cnt_key_cmp(c->keys[i], k) == 0) return i;
     }
     return -1;
+}
+
+static void fl_cnt_insert_sorted(FlContainer *c, CVar k, CVar v) {
+    fl_cnt_ensure(c, c->len + 1);
+    int pos = c->len;
+    while (pos > 0 && fl_cnt_key_cmp(k, c->keys[pos - 1]) < 0) {
+        c->keys[pos] = c->keys[pos - 1];
+        c->vals[pos] = c->vals[pos - 1];
+        pos--;
+    }
+    c->keys[pos] = k;
+    c->vals[pos] = v;
+    c->len++;
 }
 
 static CVar fl_cnt_map_set(VarClosure *cl, CVar args) {
@@ -174,12 +237,10 @@ static CVar fl_cnt_map_set(VarClosure *cl, CVar args) {
     FlContainer *c = fl_cnt_get(s, flcc_arg(args, 0));
     CVar k = flcc_arg(args, 1);
     CVar v = flcc_arg(args, 2);
+    fl_cnt_check_scalar_key(s, k);
     int idx = fl_cnt_find_key(c, k);
     if (idx >= 0) { c->vals[idx] = v; return flcc_nil(); }
-    fl_cnt_ensure(c, c->len + 1);
-    c->keys[c->len] = k;
-    c->vals[c->len] = v;
-    c->len++;
+    fl_cnt_insert_sorted(c, k, v);
     return flcc_nil();
 }
 

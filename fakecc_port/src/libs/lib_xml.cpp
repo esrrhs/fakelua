@@ -269,19 +269,7 @@ static void fl_xml_encode_elem(FakeluaState *s, const char *tag, int tlen, CVar 
             fl_xml_escape_append(sb, vs, vl);
             continue;
         }
-        if (kvs[i].val.type_ == VAR_TABLE && cvar_t(kvs[i].val) && fl_toml_is_array(cvar_t(kvs[i].val))) {
-            int an = 0;
-            FlKV *akvs = fl_collect_kvs(cvar_t(kvs[i].val), &an);
-            if (an > 0) {
-                fl_sort_kvs_by_int(akvs, an);
-                for (int j = 0; j < an; ++j) {
-                    fl_xml_encode_elem(s, ks, kl, akvs[j].val, sb, depth + 1, vis, vcnt + 1);
-                }
-                free(akvs);
-                continue;
-            }
-            free(akvs);
-        }
+
         fl_xml_encode_elem(s, ks, kl, kvs[i].val, sb, depth + 1, vis, vcnt + 1);
     }
     free(kvs);
