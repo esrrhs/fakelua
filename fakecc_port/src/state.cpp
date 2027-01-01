@@ -337,6 +337,7 @@ static void fl_table_rehash(FakeluaState *s, VarTable *tbl) {
 
 void fl_table_rawset(FakeluaState *s, VarTable *t, CVar k, CVar v) {
     if (!t || k.type_ == VAR_NIL) return;
+    if (k.type_ == VAR_FLOAT && cvar_f(k) != cvar_f(k)) FakeluaThrowError((State *) s, "table index is NaN");
     k = fl_norm_key(k);
     t->seq_len_valid_ = 0;
 
@@ -1529,13 +1530,24 @@ static CVar fl_table_insert(VarClosure *cl, CVar args_multi) {
     (void) cl;
     FakeluaState *s = g_active_state;
     VarMulti *m = cvar_m(args_multi);
-    if (!m || m->count < 2 || m->vars[0].type_ != VAR_TABLE) FakeluaThrowError((State *) s, "bad argument #1 to 'table.insert'");
+    if (!m || m->count < 1 || m->vars[0].type_ != VAR_TABLE || !cvar_t(m->vars[0])) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'table.insert' (table expected)");
+    }
+    if (m->count < 2 || m->count > 3) {
+        FakeluaThrowError((State *) s, "wrong number of arguments to 'insert'");
+    }
     VarTable *t = cvar_t(m->vars[0]);
     int64_t len = fl_table_rawlen(t);
     if (m->count == 2) {
         fl_table_rawset(s, t, flcc_int(len + 1), m->vars[1]);
     } else {
-        int64_t pos = m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1]);
+        int64_t pos = 0;
+        if (m->vars[1].type_ == VAR_INT) pos = cvar_i(m->vars[1]);
+        else if (m->vars[1].type_ == VAR_FLOAT && fl_double_fits_int64(cvar_f(m->vars[1]), &pos)) {}
+        else FakeluaThrowError((State *) s, "bad argument #2 to 'table.insert' (number has no integer representation)");
+        if (pos < 1 || pos > len + 1) {
+            FakeluaThrowError((State *) s, "bad argument #2 to 'table.insert' (position out of bounds)");
+        }
         for (int64_t i = len; i >= pos; --i) {
             fl_table_rawset(s, t, flcc_int(i + 1), fl_table_rawget(t, flcc_int(i)));
         }
@@ -1548,16 +1560,40 @@ static CVar fl_table_concat(VarClosure *cl, CVar args_multi) {
     (void) cl;
     FakeluaState *s = g_active_state;
     VarMulti *m = cvar_m(args_multi);
-    if (!m || m->count < 1 || m->vars[0].type_ != VAR_TABLE) FakeluaThrowError((State *) s, "bad argument #1 to 'table.concat'");
+    if (!m || m->count < 1 || m->vars[0].type_ != VAR_TABLE || !cvar_t(m->vars[0])) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'table.concat' (table expected)");
+    }
     VarTable *t = cvar_t(m->vars[0]);
     const char *sep = "";
     int sep_len = 0;
-    if (m->count >= 2 && m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1])) {
-        sep = cvar_s(m->vars[1])->data_;
-        sep_len = cvar_s(m->vars[1])->size_;
+    if (m->count >= 2 && m->vars[1].type_ != VAR_NIL) {
+        if (m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1])) {
+            sep = cvar_s(m->vars[1])->data_;
+            sep_len = cvar_s(m->vars[1])->size_;
+        } else if (m->vars[1].type_ == VAR_INT || m->vars[1].type_ == VAR_FLOAT) {
+            CVar sv = fl_value_to_string(s, m->vars[1]);
+            sep = cvar_s(sv)->data_;
+            sep_len = cvar_s(sv)->size_;
+        } else {
+            FakeluaThrowError((State *) s, "bad argument #2 to 'table.concat' (string expected)");
+        }
     }
-    int64_t start_i = (m->count >= 3 && m->vars[2].type_ == VAR_INT) ? cvar_i(m->vars[2]) : 1;
-    int64_t end_j = (m->count >= 4 && m->vars[3].type_ == VAR_INT) ? cvar_i(m->vars[3]) : fl_table_rawlen(t);
+    int64_t start_i = 1;
+    if (m->count >= 3 && m->vars[2].type_ != VAR_NIL) {
+        if (m->vars[2].type_ == VAR_INT) start_i = cvar_i(m->vars[2]);
+        else if (m->vars[2].type_ == VAR_FLOAT && fl_double_fits_int64(cvar_f(m->vars[2]), &start_i)) {}
+        else FakeluaThrowError((State *) s, "bad argument #3 to 'table.concat' (number has no integer representation)");
+    }
+    int64_t end_j = fl_table_rawlen(t);
+    if (m->count >= 4 && m->vars[3].type_ != VAR_NIL) {
+        if (m->vars[3].type_ == VAR_INT) end_j = cvar_i(m->vars[3]);
+        else if (m->vars[3].type_ == VAR_FLOAT && fl_double_fits_int64(cvar_f(m->vars[3]), &end_j)) {}
+        else FakeluaThrowError((State *) s, "bad argument #4 to 'table.concat' (number has no integer representation)");
+    }
+    if (start_i > end_j) return flcc_string(s, "", 0);
+    if ((uint64_t) end_j - (uint64_t) start_i > 1000000ULL) {
+        FakeluaThrowError((State *) s, "too many elements for 'table.concat'");
+    }
     StrBuf sb;
     sb.init();
     for (int64_t i = start_i; i <= end_j; ++i) {
@@ -1598,10 +1634,11 @@ static CVar fl_string_sub(VarClosure *cl, CVar args_multi) {
     (void) cl;
     FakeluaState *s = g_active_state;
     VarMulti *m = cvar_m(args_multi);
-    if (!m || m->count < 2 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
-        FakeluaThrowError((State *) s, "bad argument #1 to 'string.sub'");
-    }
-    VarString *vs = cvar_s(m->vars[0]);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument #1 to 'string.sub'");
+    CVar s0 = m->vars[0];
+    if (s0.type_ == VAR_INT || s0.type_ == VAR_FLOAT) s0 = fl_value_to_string(s, s0);
+    if (s0.type_ != VAR_STRING || !cvar_s(s0)) FakeluaThrowError((State *) s, "bad argument #1 to 'string.sub'");
+    VarString *vs = cvar_s(s0);
     int64_t len = vs->size_;
     int64_t i = 0;
     if (m->vars[1].type_ == VAR_INT) i = cvar_i(m->vars[1]);

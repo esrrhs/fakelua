@@ -3,18 +3,20 @@ package main;
 
 static CVar fl_table_remove(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
-    if (!m || m->count < 1 || m->vars[0].type_ != VAR_TABLE) {
+    if (!m || m->count < 1 || m->vars[0].type_ != VAR_TABLE || !cvar_t(m->vars[0])) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'table.remove' (table expected)");
     }
     VarTable *t = cvar_t(m->vars[0]);
     int64_t len = fl_table_rawlen(t);
-    int64_t pos = (m->count >= 2 && m->vars[1].type_ != VAR_NIL)
-                      ? (m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1]))
-                      : len;
-    if (pos == len && len == 0) return flcc_nil();
-    if (pos < 1 || pos > len + 1) {
-        FakeluaThrowError((State *) s, "bad argument #2 to 'table.remove' (position out of bounds)");
+    int64_t pos = len;
+    if (m->count >= 2 && m->vars[1].type_ != VAR_NIL) {
+        pos = fl_m_int(s, m->vars[1], "table.remove");
+        if (pos != len && (pos < 1 || pos > len + 1)) {
+            FakeluaThrowError((State *) s, "bad argument #2 to 'table.remove' (position out of bounds)");
+        }
     }
+    if (len == 0 && (pos == 0 || pos == 1)) return flcc_nil();
+    if (pos == len + 1) return flcc_nil();
     CVar removed = fl_table_rawget(t, flcc_int(pos));
     for (int64_t i = pos; i < len; ++i) {
         fl_table_rawset(s, t, flcc_int(i), fl_table_rawget(t, flcc_int(i + 1)));
@@ -73,7 +75,16 @@ static bool fl_sort_less(FakeluaState *s, CVar comp, CVar a, CVar b) {
     if ((a.type_ == VAR_INT || a.type_ == VAR_FLOAT) && (b.type_ == VAR_INT || b.type_ == VAR_FLOAT)) {
         double da = a.type_ == VAR_INT ? (double) cvar_i(a) : cvar_f(a);
         double db = b.type_ == VAR_INT ? (double) cvar_i(b) : cvar_f(b);
-        return da < db;
+        if (da != da || db != db) FakeluaThrowError((State *) s, "invalid order function for sorting (NaN)");
+        return fl_m_lt(s, a, b);
+    }
+    if (a.type_ == VAR_TABLE || b.type_ == VAR_TABLE) {
+        CVar mm = fl_get_mm(s, a, "__lt");
+        if (mm.type_ == VAR_NIL) mm = fl_get_mm(s, b, "__lt");
+        if (mm.type_ != VAR_NIL) {
+            CVar cargs[2]; cargs[0] = a; cargs[1] = b;
+            return fl_is_truthy(fl_unwrap_single(FakeluaCallClosureHost((State *) s, mm, 2, cargs)));
+        }
     }
     if (a.type_ == VAR_STRING && b.type_ == VAR_STRING && cvar_s(a) && cvar_s(b)) {
         VarString *sa = cvar_s(a);
@@ -141,7 +152,8 @@ static CVar fl_tbl_create(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'table.create' (number expected)");
     int64_t nseq = fl_m_int(s, m->vars[0], "table.create");
-    if (nseq < 0 || nseq > 10000000) FakeluaThrowError((State *) s, "bad argument #1 to 'table.create' (out of range)");
+    if (nseq > 10000000) FakeluaThrowError((State *) s, "bad argument #1 to 'table.create' (out of range)");
+    if (nseq <= 0) return fl_table_new(s);
     CVar tbl = fl_table_new(s);
     if (m->count >= 2 && m->vars[1].type_ != VAR_NIL) {
         VarTable *t = cvar_t(tbl);

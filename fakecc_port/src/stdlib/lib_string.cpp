@@ -27,12 +27,7 @@ static VarString *fl_check_str(FakeluaState *s, CVar v, const char *fn) {
 }
 
 static int64_t fl_check_int(FakeluaState *s, CVar v, const char *fn) {
-    if (v.type_ == VAR_INT) return cvar_i(v);
-    if (v.type_ == VAR_FLOAT) return (int64_t) cvar_f(v);
-    char msg[128];
-    snprintf(msg, sizeof(msg), "bad argument to 'string.%s' (number expected)", fn);
-    FakeluaThrowError((State *) s, msg);
-    return 0;
+    return fl_m_int(s, v, fn);
 }
 
 static int64_t fl_posrelat(int64_t pos, int64_t len) {
@@ -723,6 +718,7 @@ static void fl_fmt_append_s(FakeluaState *s, StrBuf *out, const char *spec, int 
     } else {
         char tmp[512];
         int n = snprintf(tmp, sizeof(tmp), spec, fl_arena_cstr(s, vs->data_, vs->size_));
+        if (n >= (int) sizeof(tmp)) n = (int) sizeof(tmp) - 1;
         if (n > 0) out->append_n(tmp, (size_t) n);
     }
 }
@@ -792,6 +788,13 @@ static CVar fl_str_format(VarClosure *cl, CVar args) {
         int si = 0;
         spec[si++] = '%';
         while (p < end && (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0') && si < 50) spec[si++] = *p++;
+        int w_digits = 0;
+        while (p < end && *p >= '0' && *p <= '9' && si < 50) { spec[si++] = *p++; w_digits++; if (w_digits > 2) { out.destroy(); FakeluaThrowError((State *) s, "invalid format (width or precision too long)"); } }
+        if (p < end && *p == '.') {
+            spec[si++] = *p++;
+            int p_digits = 0;
+            while (p < end && *p >= '0' && *p <= '9' && si < 50) { spec[si++] = *p++; p_digits++; if (p_digits > 2) { out.destroy(); FakeluaThrowError((State *) s, "invalid format (width or precision too long)"); } }
+        }
         while (p < end && fl_ch_digit((unsigned char) *p) && si < 50) spec[si++] = *p++;
         if (p < end && *p == '.') {
             spec[si++] = *p++;
