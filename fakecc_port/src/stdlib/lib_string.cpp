@@ -122,8 +122,8 @@ static CVar fl_str_byte(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'string.byte'");
     VarString *vs = fl_check_str(s, m->vars[0], "byte");
-    int64_t i = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? fl_check_int(s, m->vars[1], "byte") : 1;
-    int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? fl_check_int(s, m->vars[2], "byte") : i;
+    int64_t i = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? fl_m_int(s, m->vars[1], "string.byte") : 1;
+    int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? fl_m_int(s, m->vars[2], "string.byte") : i;
     i = fl_posrelat(i, vs->size_);
     j = fl_posrelat(j, vs->size_);
     if (i < 1) i = 1;

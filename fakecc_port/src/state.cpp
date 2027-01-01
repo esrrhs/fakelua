@@ -1013,7 +1013,17 @@ static CVar fl_bi_tonumber(VarClosure *cl, CVar args_multi) {
     if (!m || m->count == 0) FakeluaThrowError((State *) s, "bad argument #1 to 'tonumber' (value expected)");
     CVar v = m->vars[0];
     if (m->count >= 2 && m->vars[1].type_ != VAR_NIL) {
-        if (v.type_ != VAR_STRING || !cvar_s(v)) return flcc_nil();
+        if (v.type_ != VAR_STRING || !cvar_s(v)) {
+            char msg[128];
+            const char *tn = "value";
+            if (v.type_ == VAR_INT || v.type_ == VAR_FLOAT) tn = "number";
+            else if (v.type_ == VAR_BOOL) tn = "boolean";
+            else if (v.type_ == VAR_TABLE) tn = "table";
+            else if (v.type_ == VAR_CLOSURE) tn = "function";
+            else if (v.type_ == VAR_NIL) tn = "nil";
+            snprintf(msg, sizeof(msg), "bad argument #1 to 'tonumber' (string expected, got %s)", tn);
+            FakeluaThrowError((State *) s, msg);
+        }
         int base = -1;
         if (m->vars[1].type_ == VAR_INT) base = (int) cvar_i(m->vars[1]);
         else if (m->vars[1].type_ == VAR_FLOAT) {
@@ -1027,30 +1037,113 @@ static CVar fl_bi_tonumber(VarClosure *cl, CVar args_multi) {
         }
         if (base < 2 || base > 36) return flcc_nil();
         const char *cstr = fl_arena_cstr(s, cvar_s(v)->data_, cvar_s(v)->size_);
-        char *endp = (char *) 0;
-        long long iv = strtoll(cstr, &endp, base);
-        if (!endp || endp == cstr) return flcc_nil();
-        while (*endp == ' ' || *endp == '\t' || *endp == '\n' || *endp == '\r') endp++;
-        if (*endp != 0) return flcc_nil();
-        return flcc_int((int64_t) iv);
+        while (*cstr == ' ' || *cstr == '\t' || *cstr == '\n' || *cstr == '\r' || *cstr == '\f' || *cstr == '\v') cstr++;
+        if (*cstr == 0) return flcc_nil();
+        bool neg = false;
+        if (*cstr == '-') { neg = true; cstr++; }
+        else if (*cstr == '+') { cstr++; }
+        uint64_t acc = 0;
+        int digits = 0;
+        while (*cstr) {
+            int d = -1;
+            unsigned char ch = (unsigned char) *cstr;
+            if (ch >= '0' && ch <= '9') d = ch - '0';
+            else if (ch >= 'a' && ch <= 'z') d = ch - 'a' + 10;
+            else if (ch >= 'A' && ch <= 'Z') d = ch - 'A' + 10;
+            else break;
+            if (d >= base) break;
+            uint64_t limit = neg ? 9223372036854775808ULL : 9223372036854775807ULL;
+            if (acc > (limit - (uint64_t) d) / (uint64_t) base) return flcc_nil();
+            acc = acc * (uint64_t) base + (uint64_t) d;
+            digits++;
+            cstr++;
+        }
+        if (digits == 0) return flcc_nil();
+        while (*cstr == ' ' || *cstr == '\t' || *cstr == '\n' || *cstr == '\r' || *cstr == '\f' || *cstr == '\v') cstr++;
+        if (*cstr != 0) return flcc_nil();
+        int64_t iv = neg ? (int64_t) (0ULL - acc) : (int64_t) acc;
+        return flcc_int(iv);
     }
     if (v.type_ == VAR_INT || v.type_ == VAR_FLOAT) return v;
     if (v.type_ == VAR_STRING && cvar_s(v)) {
         const char *str = fl_arena_cstr(s, cvar_s(v)->data_, cvar_s(v)->size_);
-        while (*str == ' ' || *str == '\t' || *str == '\n' || *str == '\r') str++;
+        while (*str == ' ' || *str == '\t' || *str == '\n' || *str == '\r' || *str == '\f' || *str == '\v') str++;
         if (*str == 0) return flcc_nil();
-        char *end_i = (char *) 0;
-        long long iv = strtoll(str, &end_i, 0);
-        if (end_i && end_i != str) {
-            const char *p = end_i;
-            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-            if (*p == 0) return flcc_int((int64_t) iv);
+        const char *check = str;
+        bool neg = false;
+        if (*check == '-') { neg = true; check++; }
+        else if (*check == '+') { check++; }
+        // Reject inf/nan/infinity: first char after sign must be a digit or '.'
+        if (!((*check >= '0' && *check <= '9') || *check == '.')) return flcc_nil();
+        bool is_hex = (check[0] == '0' && (check[1] == 'x' || check[1] == 'X'));
+        if (is_hex) {
+            const char *hp = check + 2;
+            bool has_fp = false;
+            bool has_dig = false;
+            uint64_t acc = 0;
+            bool overflow = false;
+            while (*hp) {
+                unsigned char ch = (unsigned char) *hp;
+                int d = -1;
+                if (ch >= '0' && ch <= '9') d = ch - '0';
+                else if (ch >= 'a' && ch <= 'f') d = ch - 'a' + 10;
+                else if (ch >= 'A' && ch <= 'F') d = ch - 'A' + 10;
+                else {
+                    if (ch == '.' || ch == 'p' || ch == 'P') has_fp = true;
+                    break;
+                }
+                has_dig = true;
+                if (!overflow) {
+                    uint64_t limit = neg ? 9223372036854775808ULL : 9223372036854775807ULL;
+                    if (acc > (limit - (uint64_t) d) / 16ULL) overflow = true;
+                    else acc = acc * 16ULL + (uint64_t) d;
+                }
+                hp++;
+            }
+            if (has_dig && !has_fp) {
+                const char *tp = hp;
+                while (*tp == ' ' || *tp == '\t' || *tp == '\n' || *tp == '\r' || *tp == '\f' || *tp == '\v') tp++;
+                if (*tp == 0 && !overflow) {
+                    return flcc_int(neg ? (int64_t) (0ULL - acc) : (int64_t) acc);
+                }
+            }
+            // Fall through to strtod for hex floats or >63-bit hex integers
+            char *end_f = (char *) 0;
+            double fv = strtod(str, &end_f);
+            if (end_f && end_f != str) {
+                const char *p = end_f;
+                while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
+                if (*p == 0) return flcc_float(fv);
+            }
+            return flcc_nil();
+        }
+        // Decimal integer check (no octal!)
+        {
+            const char *dp = check;
+            uint64_t acc = 0;
+            int digits = 0;
+            bool overflow = false;
+            while (*dp >= '0' && *dp <= '9') {
+                int d = *dp - '0';
+                digits++;
+                if (!overflow) {
+                    uint64_t limit = neg ? 9223372036854775808ULL : 9223372036854775807ULL;
+                    if (acc > (limit - (uint64_t) d) / 10ULL) overflow = true;
+                    else acc = acc * 10ULL + (uint64_t) d;
+                }
+                dp++;
+            }
+            if (digits > 0 && !overflow) {
+                const char *tp = dp;
+                while (*tp == ' ' || *tp == '\t' || *tp == '\n' || *tp == '\r' || *tp == '\f' || *tp == '\v') tp++;
+                if (*tp == 0) return flcc_int(neg ? (int64_t) (0ULL - acc) : (int64_t) acc);
+            }
         }
         char *end_f = (char *) 0;
         double fv = strtod(str, &end_f);
         if (end_f && end_f != str) {
             const char *p = end_f;
-            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
             if (*p == 0) return flcc_float(fv);
         }
     }
@@ -1133,7 +1226,7 @@ static CVar fl_bi_collectgarbage(VarClosure *cl, CVar args_multi) {
         opt = fl_cvar_cstr(s, m->vars[0], (int *) 0);
     }
     if (strcmp(opt, "collect") == 0 || strcmp(opt, "stop") == 0 || strcmp(opt, "restart") == 0) return flcc_int(0);
-    if (strcmp(opt, "count") == 0) return flcc_float(0.0);
+    if (strcmp(opt, "count") == 0) return flcc_float(1024.0);
     if (strcmp(opt, "step") == 0) return flcc_bool(true);
     if (strcmp(opt, "isrunning") == 0) return flcc_bool(true);
     if (strcmp(opt, "incremental") == 0 || strcmp(opt, "generational") == 0) return fl_make_cstr(s, "incremental");
@@ -1202,8 +1295,14 @@ static CVar fl_bi_select(VarClosure *cl, CVar args_multi) {
     if (idx.type_ == VAR_STRING && cvar_s(idx) && cvar_s(idx)->size_ > 0 && cvar_s(idx)->data_[0] == '#') {
         return flcc_int((int64_t) total);
     }
-    int64_t i = idx.type_ == VAR_INT ? cvar_i(idx) : (int64_t) cvar_f(idx);
-    if (i < 0) i = total + i + 1;
+    int64_t i = 0;
+    if (idx.type_ == VAR_INT) i = cvar_i(idx);
+    else if (idx.type_ == VAR_FLOAT && fl_double_fits_int64(cvar_f(idx), &i)) {}
+    else FakeluaThrowError((State *) s, "bad argument #1 to 'select' (number has no integer representation)");
+    if (i < 0) {
+        if (i < -(int64_t) total) i = 0;
+        else i = total + i + 1;
+    }
     if (i < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'select' (index out of range)");
     if (i > total) return FakeluaAllocMultiCVar((State *) s, 0);
     int out_n = total - (int) i + 1;
@@ -1560,6 +1659,7 @@ FakeluaState *flcc_new_state(void) {
     flcc_register_cfunc(s, "tonumber", fl_bi_tonumber);
     flcc_register_cfunc(s, "next", fl_bi_next);
     flcc_register_cfunc(s, "pairs", fl_bi_pairs);
+    flcc_set_global(s, "_VERSION", fl_make_cstr(s, "Fakelua 5.4"));
     flcc_register_cfunc(s, "collectgarbage", fl_bi_collectgarbage);
     flcc_register_cfunc(s, "ipairs", fl_bi_ipairs);
     flcc_register_cfunc(s, "select", fl_bi_select);

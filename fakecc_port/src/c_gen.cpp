@@ -30,6 +30,7 @@ typedef struct CgFuncCtx {
     int lbl_ids[64];
     int lbl_depths[64];
     int lbl_count;
+    int repeat_cont_lbl;
     bool is_vararg;
     StrBuf body;
 } CgFuncCtx;
@@ -738,25 +739,32 @@ public:
             return;
         }
         if (st->kind == STMT_WHILE) {
+            int saved_rc = this->cur->repeat_cont_lbl; this->cur->repeat_cont_lbl = 0;
             b->append("while (1) {\n");
             char cv[32];
             this->emit_expr_single(st->expr, cv, sizeof(cv));
             b->append("if (!FlIsTrue("); b->append(cv); b->append(")) break;\n");
             this->emit_block(st->body, true);
+            this->cur->repeat_cont_lbl = saved_rc;
             b->append("}\n");
             return;
         }
         if (st->kind == STMT_REPEAT) {
+            int saved_rc = this->cur->repeat_cont_lbl;
+            int rlbl = this->alloc_lbl_id();
+            this->cur->repeat_cont_lbl = rlbl;
             b->append("while (1) {\n");
             int saved_locals = this->cur->local_count;
             this->cur->scope_depth++;
             for (int i = 0; i < st->body->count; ++i) {
                 this->emit_stmt(st->body->stmts[i], st->body, i);
             }
+            b->append("_R"); b->append_int(rlbl); b->append(": ;\n");
             char cv[32];
             this->emit_expr_single(st->expr, cv, sizeof(cv));
             this->cur->scope_depth--;
             this->cur->local_count = saved_locals;
+            this->cur->repeat_cont_lbl = saved_rc;
             b->append("if (FlIsTrue("); b->append(cv); b->append(")) break;\n}\n");
             return;
         }
@@ -841,9 +849,11 @@ public:
                 b->append(is_int_v); b->append(" ? (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = "); b->append(ci_v);
                 b->append("} : (CVar){.type_ = VAR_FLOAT, .flag_ = 0, .data_.f = "); b->append(cf_v); b->append("};\n");
             }
+            int saved_rc = this->cur->repeat_cont_lbl; this->cur->repeat_cont_lbl = 0;
             for (int i = 0; i < st->body->count; ++i) {
                 this->emit_stmt(st->body->stmts[i], st->body, i);
             }
+            this->cur->repeat_cont_lbl = saved_rc;
             this->cur->scope_depth--;
             this->cur->local_count = saved_locals;
             b->append("}\n}\n");
@@ -934,7 +944,8 @@ public:
             return;
         }
         if (st->kind == STMT_CONTINUE) {
-            b->append("continue;\n");
+            if (this->cur->repeat_cont_lbl > 0) { b->append("goto _R"); b->append_int(this->cur->repeat_cont_lbl); b->append(";\n"); }
+            else { b->append("continue;\n"); }
             return;
         }
         if (st->kind == STMT_GOTO) {

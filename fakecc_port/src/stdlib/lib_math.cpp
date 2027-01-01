@@ -100,10 +100,30 @@ static int64_t fl_m_int(FakeluaState *s, CVar v, const char *fn) {
 
 static bool fl_m_lt(FakeluaState *s, CVar a, CVar b) {
     if (a.type_ == VAR_INT && b.type_ == VAR_INT) return cvar_i(a) < cvar_i(b);
-    if ((a.type_ == VAR_INT || a.type_ == VAR_FLOAT) && (b.type_ == VAR_INT || b.type_ == VAR_FLOAT)) {
-        double da = a.type_ == VAR_INT ? (double) cvar_i(a) : cvar_f(a);
-        double db = b.type_ == VAR_INT ? (double) cvar_i(b) : cvar_f(b);
-        return da < db;
+    if (a.type_ == VAR_INT && b.type_ == VAR_FLOAT) {
+        int64_t i = cvar_i(a); double d = cvar_f(b);
+        if (d != d) return false;
+        if (d >= 9223372036854775808.0) return true;
+        if (d < -9223372036854775808.0) return false;
+        double fl = floor(d);
+        int64_t di = (int64_t) fl;
+        if (i < di) return true;
+        if (i > di) return false;
+        return d > fl;
+    }
+    if (a.type_ == VAR_FLOAT && b.type_ == VAR_INT) {
+        double d = cvar_f(a); int64_t i = cvar_i(b);
+        if (d != d) return false;
+        if (d >= 9223372036854775808.0) return false;
+        if (d < -9223372036854775808.0) return true;
+        double fl = floor(d);
+        int64_t di = (int64_t) fl;
+        if (di < i) return true;
+        if (di > i) return false;
+        return false;
+    }
+    if (a.type_ == VAR_FLOAT && b.type_ == VAR_FLOAT) {
+        return cvar_f(a) < cvar_f(b);
     }
     if (a.type_ == VAR_STRING && b.type_ == VAR_STRING && cvar_s(a) && cvar_s(b)) {
         VarString *sa = cvar_s(a);
@@ -239,6 +259,16 @@ static CVar fl_math_tointeger(VarClosure *cl, CVar args) {
         double ip = 0.0;
         if (d == d && modf(d, &ip) == 0.0 && ip >= -9223372036854775808.0 && ip < 9223372036854775808.0) {
             return flcc_int((int64_t) ip);
+        }
+    }
+    if (v.type_ == VAR_STRING) {
+        bool is_i = false; int64_t iv = 0; double fv = 0.0;
+        if (fl_m_try_str_num(s, v, &is_i, &iv, &fv)) {
+            if (is_i) return flcc_int(iv);
+            double ip = 0.0;
+            if (fv == fv && modf(fv, &ip) == 0.0 && ip >= -9223372036854775808.0 && ip < 9223372036854775808.0) {
+                return flcc_int((int64_t) ip);
+            }
         }
     }
     return flcc_nil();

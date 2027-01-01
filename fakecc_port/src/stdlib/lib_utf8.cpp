@@ -42,6 +42,27 @@ static int fl_utf8_decode(const char *s, int pos, int len, uint32_t *out_cp, boo
         *out_cp = cp;
         return 4;
     }
+    if (lax && (b0 & 0xFCu) == 0xF8u) {
+        if (pos + 4 >= len) return 0;
+        unsigned char b1 = (unsigned char) s[pos + 1], b2 = (unsigned char) s[pos + 2], b3 = (unsigned char) s[pos + 3], b4 = (unsigned char) s[pos + 4];
+        if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u || (b4 & 0xC0u) != 0x80u) return 0;
+        uint32_t cp = ((uint32_t) (b0 & 0x03u) << 24) | ((uint32_t) (b1 & 0x3Fu) << 18) |
+                      ((uint32_t) (b2 & 0x3Fu) << 12) | ((uint32_t) (b3 & 0x3Fu) << 6) | (uint32_t) (b4 & 0x3Fu);
+        if (cp < 0x200000u) return 0;
+        *out_cp = cp;
+        return 5;
+    }
+    if (lax && (b0 & 0xFEu) == 0xFCu) {
+        if (pos + 5 >= len) return 0;
+        unsigned char b1 = (unsigned char) s[pos + 1], b2 = (unsigned char) s[pos + 2], b3 = (unsigned char) s[pos + 3], b4 = (unsigned char) s[pos + 4], b5 = (unsigned char) s[pos + 5];
+        if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u || (b4 & 0xC0u) != 0x80u || (b5 & 0xC0u) != 0x80u) return 0;
+        uint32_t cp = ((uint32_t) (b0 & 0x01u) << 30) | ((uint32_t) (b1 & 0x3Fu) << 24) |
+                      ((uint32_t) (b2 & 0x3Fu) << 18) | ((uint32_t) (b3 & 0x3Fu) << 12) |
+                      ((uint32_t) (b4 & 0x3Fu) << 6) | (uint32_t) (b5 & 0x3Fu);
+        if (cp < 0x4000000u) return 0;
+        *out_cp = cp;
+        return 6;
+    }
     return 0;
 }
 
@@ -55,8 +76,21 @@ static void fl_utf8_encode(StrBuf *sb, uint32_t cp) {
         sb->push_char((char) (0xE0u | (cp >> 12)));
         sb->push_char((char) (0x80u | ((cp >> 6) & 0x3Fu)));
         sb->push_char((char) (0x80u | (cp & 0x3Fu)));
-    } else {
+    } else if (cp < 0x200000u) {
         sb->push_char((char) (0xF0u | (cp >> 18)));
+        sb->push_char((char) (0x80u | ((cp >> 12) & 0x3Fu)));
+        sb->push_char((char) (0x80u | ((cp >> 6) & 0x3Fu)));
+        sb->push_char((char) (0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x4000000u) {
+        sb->push_char((char) (0xF8u | (cp >> 24)));
+        sb->push_char((char) (0x80u | ((cp >> 18) & 0x3Fu)));
+        sb->push_char((char) (0x80u | ((cp >> 12) & 0x3Fu)));
+        sb->push_char((char) (0x80u | ((cp >> 6) & 0x3Fu)));
+        sb->push_char((char) (0x80u | (cp & 0x3Fu)));
+    } else {
+        sb->push_char((char) (0xFCu | (cp >> 30)));
+        sb->push_char((char) (0x80u | ((cp >> 24) & 0x3Fu)));
+        sb->push_char((char) (0x80u | ((cp >> 18) & 0x3Fu)));
         sb->push_char((char) (0x80u | ((cp >> 12) & 0x3Fu)));
         sb->push_char((char) (0x80u | ((cp >> 6) & 0x3Fu)));
         sb->push_char((char) (0x80u | (cp & 0x3Fu)));
@@ -69,8 +103,8 @@ static CVar fl_utf8_char(VarClosure *cl, CVar args) {
     StrBuf sb;
     sb.init();
     for (int i = 0; i < n; ++i) {
-        int64_t cp = m->vars[i].type_ == VAR_INT ? cvar_i(m->vars[i]) : (int64_t) cvar_f(m->vars[i]);
-        if (cp < 0 || cp > 0x10FFFFLL) {
+        int64_t cp = fl_m_int(s, m->vars[i], "utf8.char");
+        if (cp < 0 || cp > 0x7FFFFFFFLL) {
             sb.destroy();
             FakeluaThrowError((State *) s, "bad argument to 'utf8.char' (value out of range)");
         }
@@ -92,8 +126,8 @@ static CVar fl_utf8_len(VarClosure *cl, CVar args) {
     }
     VarString *vs = cvar_s(a0);
     int slen = vs->size_;
-    int64_t i = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? cvar_i(m->vars[1]) : 1;
-    int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? cvar_i(m->vars[2]) : slen;
+    int64_t i = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? fl_m_int(s, m->vars[1], "utf8.len") : 1;
+    int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? fl_m_int(s, m->vars[2], "utf8.len") : slen;
     bool lax = (m->count >= 4) ? fl_is_truthy(m->vars[3]) : false;
     if (i < 0) i = slen + i + 1;
     if (j < 0) j = slen + j + 1;
@@ -124,8 +158,8 @@ static CVar fl_utf8_codepoint(VarClosure *cl, CVar args) {
     }
     VarString *vs = cvar_s(m->vars[0]);
     int slen = vs->size_;
-    int64_t i = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? cvar_i(m->vars[1]) : 1;
-    int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? cvar_i(m->vars[2]) : i;
+    int64_t i = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? fl_m_int(s, m->vars[1], "utf8.codepoint") : 1;
+    int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? fl_m_int(s, m->vars[2], "utf8.codepoint") : i;
     bool lax = (m->count >= 4) ? fl_is_truthy(m->vars[3]) : false;
     if (i < 0) i = slen + i + 1;
     if (j < 0) j = slen + j + 1;
