@@ -93,6 +93,16 @@ static bool fl_sort_less(FakeluaState *s, CVar comp, CVar a, CVar b) {
             return fl_is_truthy(fl_unwrap_single(FakeluaCallClosureHost((State *) s, mm, 2, cargs)));
         }
     }
+    if (((a.type_ == VAR_INT || a.type_ == VAR_FLOAT) && b.type_ == VAR_STRING) ||
+        (a.type_ == VAR_STRING && (b.type_ == VAR_INT || b.type_ == VAR_FLOAT))) {
+        bool ai = false, bi = false; int64_t aiv = 0, biv = 0; double afv = 0.0, bfv = 0.0;
+        CVar na = a, nb = b;
+        if (a.type_ == VAR_STRING && fl_m_try_str_num(s, a, &ai, &aiv, &afv)) na = ai ? flcc_int(aiv) : flcc_float(afv);
+        if (b.type_ == VAR_STRING && fl_m_try_str_num(s, b, &bi, &biv, &bfv)) nb = bi ? flcc_int(biv) : flcc_float(bfv);
+        if ((na.type_ == VAR_INT || na.type_ == VAR_FLOAT) && (nb.type_ == VAR_INT || nb.type_ == VAR_FLOAT)) {
+            return fl_m_lt(s, na, nb);
+        }
+    }
     if (a.type_ == VAR_STRING && b.type_ == VAR_STRING && cvar_s(a) && cvar_s(b)) {
         VarString *sa = cvar_s(a);
         VarString *sb = cvar_s(b);

@@ -663,7 +663,11 @@ CVar FakeluaCallClosureHost(State *s_raw, CVar cl_var, int argc, const CVar *arg
 
     if (cl_var.type_ != VAR_CLOSURE || !cvar_cl(cl_var) || !cvar_cl(cl_var)->func_ptr) {
         g_active_state = prev_state;
-        FakeluaThrowError((State *) s, "attempt to call a non-function value");
+        FakeluaThrowError((State *) s, cl_var.type_ == VAR_NIL ? "attempt to call a nil value (function not found)" : "attempt to call a non-function value");
+    }
+    if (!cvar_cl(cl_var)->is_vararg && argc > 32) {
+        g_active_state = prev_state;
+        FakeluaThrowError((State *) s, "too many arguments in function call");
     }
 
     VarClosure *cl = cvar_cl(cl_var);
@@ -1212,42 +1216,44 @@ static CVar fl_bi_next(VarClosure *cl, CVar args_multi) {
     bool found_prev = (key.type_ == VAR_NIL);
     for (uint32_t i = 0; i < t->arr_size_; ++i) {
         CVar v = t->arr_[i];
-        if (v.type_ == VAR_NIL) continue;
         CVar k = flcc_int((int64_t) i + 1);
+        if (!found_prev && fl_cvar_equal(k, key)) { found_prev = true; continue; }
+        if (v.type_ == VAR_NIL) continue;
         if (found_prev) {
             CVar res = FakeluaAllocMultiCVar((State *) s, 2);
             cvar_m(res)->vars[0] = k;
             cvar_m(res)->vars[1] = v;
             return res;
         }
-        if (fl_cvar_equal(k, key)) found_prev = true;
     }
     if (t->bucket_count_ == 0) {
         for (uint32_t i = 0; i < t->count_; ++i) {
             CVar k = ((VarEntry *)&t->quick_data_[i])->key;
             CVar v = ((VarEntry *)&t->quick_data_[i])->val;
-            if (k.type_ == VAR_NIL || v.type_ == VAR_NIL) continue;
+            if (k.type_ == VAR_NIL) continue;
+            if (!found_prev && fl_cvar_equal(k, key)) { found_prev = true; continue; }
+            if (v.type_ == VAR_NIL) continue;
             if (found_prev) {
                 CVar res = FakeluaAllocMultiCVar((State *) s, 2);
                 cvar_m(res)->vars[0] = k;
                 cvar_m(res)->vars[1] = v;
                 return res;
             }
-            if (fl_cvar_equal(k, key)) found_prev = true;
         }
     } else {
         for (uint32_t i = 0; i < t->count_; ++i) {
             TableNode *node = &t->nodes_[t->active_list_[i]];
             CVar k = node->entry.key;
             CVar v = node->entry.val;
-            if (k.type_ == VAR_NIL || v.type_ == VAR_NIL) continue;
+            if (k.type_ == VAR_NIL) continue;
+            if (!found_prev && fl_cvar_equal(k, key)) { found_prev = true; continue; }
+            if (v.type_ == VAR_NIL) continue;
             if (found_prev) {
                 CVar res = FakeluaAllocMultiCVar((State *) s, 2);
                 cvar_m(res)->vars[0] = k;
                 cvar_m(res)->vars[1] = v;
                 return res;
             }
-            if (fl_cvar_equal(k, key)) found_prev = true;
         }
     }
     if (!found_prev) FakeluaThrowError((State *) s, "invalid key to 'next'");

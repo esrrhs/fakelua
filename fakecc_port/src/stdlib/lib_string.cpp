@@ -704,14 +704,22 @@ static void fl_fmt_append_c(FakeluaState *s, StrBuf *out, const char *spec, CVar
     if (n > 0) out->append_n(tmp, (size_t) n);
 }
 static void fl_fmt_append_i(FakeluaState *s, StrBuf *out, const char *spec, CVar v) {
+    long long iv = (long long) fl_check_int(s, v, "format");
     char tmp[256];
-    int n = snprintf(tmp, sizeof(tmp), spec, (long long) fl_check_int(s, v, "format"));
-    if (n > 0) out->append_n(tmp, (size_t) n);
+    int n = snprintf(tmp, sizeof(tmp), spec, iv);
+    if (n >= (int) sizeof(tmp)) {
+        char *buf = (char *) malloc((size_t) n + 1);
+        if (buf) { snprintf(buf, (size_t) n + 1, spec, iv); out->append_n(buf, (size_t) n); free(buf); }
+    } else if (n > 0) out->append_n(tmp, (size_t) n);
 }
 static void fl_fmt_append_u(FakeluaState *s, StrBuf *out, const char *spec, CVar v) {
+    unsigned long long uv = (unsigned long long) fl_check_int(s, v, "format");
     char tmp[256];
-    int n = snprintf(tmp, sizeof(tmp), spec, (unsigned long long) fl_check_int(s, v, "format"));
-    if (n > 0) out->append_n(tmp, (size_t) n);
+    int n = snprintf(tmp, sizeof(tmp), spec, uv);
+    if (n >= (int) sizeof(tmp)) {
+        char *buf = (char *) malloc((size_t) n + 1);
+        if (buf) { snprintf(buf, (size_t) n + 1, spec, uv); out->append_n(buf, (size_t) n); free(buf); }
+    } else if (n > 0) out->append_n(tmp, (size_t) n);
 }
 static void fl_fmt_append_f(FakeluaState *s, StrBuf *out, const char *spec, CVar v) {
     double dv = 0.0;
@@ -746,10 +754,13 @@ static void fl_fmt_append_s(FakeluaState *s, StrBuf *out, const char *spec, int 
                 FakeluaThrowError((State *) s, "bad argument to 'format' (string contains zeros)");
             }
         }
+        const char *cs = fl_arena_cstr(s, vs->data_, vs->size_);
         char tmp[512];
-        int n = snprintf(tmp, sizeof(tmp), spec, fl_arena_cstr(s, vs->data_, vs->size_));
-        if (n >= (int) sizeof(tmp)) n = (int) sizeof(tmp) - 1;
-        if (n > 0) out->append_n(tmp, (size_t) n);
+        int n = snprintf(tmp, sizeof(tmp), spec, cs);
+        if (n >= (int) sizeof(tmp)) {
+            char *buf = (char *) malloc((size_t) n + 1);
+            if (buf) { snprintf(buf, (size_t) n + 1, spec, cs); out->append_n(buf, (size_t) n); free(buf); }
+        } else if (n > 0) out->append_n(tmp, (size_t) n);
     }
 }
 static void fl_format_one(FakeluaState *s, StrBuf *out, char *spec, int si, char conv, const CVar *vp) {
@@ -834,11 +845,11 @@ static CVar fl_str_format(VarClosure *cl, CVar args) {
         spec[si++] = '%';
         while (p < end && (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0') && si < 50) spec[si++] = *p++;
         int w_digits = 0;
-        while (p < end && *p >= '0' && *p <= '9' && si < 50) { spec[si++] = *p++; w_digits++; if (w_digits > 2) { out.destroy(); FakeluaThrowError((State *) s, "invalid format (width or precision too long)"); } }
+        while (p < end && *p >= '0' && *p <= '9' && si < 50) { spec[si++] = *p++; w_digits++; if (w_digits > 5) { out.destroy(); FakeluaThrowError((State *) s, "invalid format (width or precision too long)"); } }
         if (p < end && *p == '.') {
             spec[si++] = *p++;
             int p_digits = 0;
-            while (p < end && *p >= '0' && *p <= '9' && si < 50) { spec[si++] = *p++; p_digits++; if (p_digits > 2) { out.destroy(); FakeluaThrowError((State *) s, "invalid format (width or precision too long)"); } }
+            while (p < end && *p >= '0' && *p <= '9' && si < 50) { spec[si++] = *p++; p_digits++; if (p_digits > 5) { out.destroy(); FakeluaThrowError((State *) s, "invalid format (width or precision too long)"); } }
         }
         if (p >= end) { out.destroy(); FakeluaThrowError((State *) s, "invalid conversion in 'format'"); }
         char conv = *p++;
@@ -1267,7 +1278,7 @@ static CVar fl_str_replace(VarClosure *cl, CVar args) {
     VarString *vs = fl_check_str(s, m->vars[0], "replace");
     VarString *oldv = fl_check_str(s, m->vars[1], "replace");
     VarString *newv = fl_check_str(s, m->vars[2], "replace");
-    if (oldv->size_ == 0) return flcc_string(s, vs->data_, vs->size_);
+    if (oldv->size_ == 0) FakeluaThrowError((State *) s, "bad argument #2 to 'string.replace' (from must not be empty)");
     StrBuf sb;
     sb.init();
     int pos = 0;
