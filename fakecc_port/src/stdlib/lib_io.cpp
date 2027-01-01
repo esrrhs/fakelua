@@ -50,7 +50,7 @@ static CVar fl_io_read_one(FakeluaState *s, FILE *fp, CVar fmt) {
             ungetc(c, fp);
             return flcc_string(s, "", 0);
         }
-        if (n < 0) return flcc_nil();
+        if (n < 0 || n > 67108864LL) FakeluaThrowError((State *) s, "bad argument to 'read' (count out of range)");
         char *buf = (char *) malloc((size_t) n);
         size_t got = fread(buf, 1, (size_t) n, fp);
         if (got == 0) { free(buf); return flcc_nil(); }
@@ -65,6 +65,10 @@ static CVar fl_io_read_one(FakeluaState *s, FILE *fp, CVar fmt) {
     const char *f = "l";
     if (fmt.type_ == VAR_STRING && cvar_s(fmt)) {
         f = fl_cvar_cstr(s, fmt, (int *) 0);
+        if ((f[0] >= '0' && f[0] <= '9') || f[0] == '-' || f[0] == '+') {
+            int64_t n = fl_m_int(s, fmt, "read");
+            return fl_io_read_one(s, fp, flcc_int(n));
+        }
         if (f[0] == '*') f++;
         if (f[0] != 'a' && f[0] != 'l' && f[0] != 'L' && f[0] != 'n') {
             FakeluaThrowError((State *) s, "invalid format in 'read'");
@@ -230,10 +234,27 @@ static CVar fl_file_seek(VarClosure *cl, CVar args) {
     return flcc_int((int64_t) ftell(fp));
 }
 
+static CVar fl_lines_iter(VarClosure *cl, CVar args);
+
+static CVar fl_make_lines_closure(FakeluaState *s, CVar fh) {
+    VarClosure *cl = (VarClosure *) FakeluaAlloc((State *) s, sizeof(VarClosure) + sizeof(void *), true);
+    cl->func_ptr = (void *) fl_lines_iter;
+    cl->upvalue_count = 1;
+    cl->expected_arg_count = 1;
+    cl->is_vararg = true;
+    cl->code_str = (const char *) 0;
+    CVar *box = (CVar *) FakeluaAlloc((State *) s, sizeof(CVar), true);
+    *box = fh;
+    cl->upvalues[0] = box;
+    return cvar_from_cl(cl);
+}
+
 static CVar fl_lines_iter(VarClosure *cl, CVar args) {
-    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
-    if (!m || m->count < 1) return flcc_nil();
-    CVar fh = m->vars[0];
+    FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    CVar fh = (cl && cl->upvalue_count >= 1 && cl->upvalues[0])
+                  ? *cl->upvalues[0]
+                  : ((m && m->count >= 1) ? m->vars[0] : flcc_nil());
+    if (fh.type_ != VAR_TABLE || !cvar_t(fh)) return flcc_nil();
     FILE *fp = fl_io_get_fp(s, fh, true);
     if (!fp) return flcc_nil();
     CVar line = fl_io_read_one(s, fp, fl_make_cstr(s, "l"));
@@ -274,11 +295,7 @@ static CVar fl_file_setvbuf(VarClosure *cl, CVar args) {
 static CVar fl_file_lines(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'lines'");
-    CVar res = FakeluaAllocMultiCVar((State *) s, 3);
-    cvar_m(res)->vars[0] = fl_make_native_closure(s, fl_lines_iter);
-    cvar_m(res)->vars[1] = m->vars[0];
-    cvar_m(res)->vars[2] = flcc_nil();
-    return res;
+    return fl_make_lines_closure(s, m->vars[0]);
 }
 
 static CVar fl_io_open(VarClosure *cl, CVar args) {
@@ -310,6 +327,12 @@ static CVar fl_io_popen(VarClosure *cl, CVar args) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'io.popen' (string expected)");
     }
     const char *cmd = fl_cvar_cstr(s, m->vars[0], (int *) 0);
+    if (cmd[0] == 0) {
+        CVar res = FakeluaAllocMultiCVar((State *) s, 2);
+        cvar_m(res)->vars[0] = flcc_nil();
+        cvar_m(res)->vars[1] = fl_make_cstr(s, "missing command");
+        return res;
+    }
     const char *mode = (m->count >= 2 && m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1]))
                            ? fl_cvar_cstr(s, m->vars[1], (int *) 0) : "r";
     FILE *fp = popen(cmd, mode);
@@ -398,11 +421,7 @@ static CVar fl_io_lines(VarClosure *cl, CVar args) {
         fh = fl_io_wrap_file(s, fp, false);
         fl_table_rawset(s, cvar_t(fh), fl_make_cstr(s, "__fl_autoclose"), flcc_bool(true));
     }
-    CVar res = FakeluaAllocMultiCVar((State *) s, 3);
-    cvar_m(res)->vars[0] = fl_make_native_closure(s, fl_lines_iter);
-    cvar_m(res)->vars[1] = fh;
-    cvar_m(res)->vars[2] = flcc_nil();
-    return res;
+    return fl_make_lines_closure(s, fh);
 }
 
 void fl_register_lib_io(FakeluaState *s) {

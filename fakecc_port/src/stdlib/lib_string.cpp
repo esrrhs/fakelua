@@ -711,12 +711,19 @@ static void fl_fmt_append_u(FakeluaState *s, StrBuf *out, const char *spec, CVar
     if (n > 0) out->append_n(tmp, (size_t) n);
 }
 static void fl_fmt_append_f(FakeluaState *s, StrBuf *out, const char *spec, CVar v) {
-    if (v.type_ != VAR_INT && v.type_ != VAR_FLOAT) {
-        out->destroy();
-        FakeluaThrowError((State *) s, "number expected in 'format'");
+    double dv = 0.0;
+    if (v.type_ == VAR_INT) dv = (double) cvar_i(v);
+    else if (v.type_ == VAR_FLOAT) dv = cvar_f(v);
+    else {
+        bool is_i = false; int64_t iv = 0;
+        if (fl_m_try_str_num(s, v, &is_i, &iv, &dv)) {
+            if (is_i) dv = (double) iv;
+        } else {
+            out->destroy();
+            FakeluaThrowError((State *) s, "bad argument to 'format' (number expected)");
+        }
     }
     char tmp[512];
-    double dv = (v.type_ == VAR_INT) ? (double) cvar_i(v) : cvar_f(v);
     int n = snprintf(tmp, sizeof(tmp), spec, dv);
     if (n > 0) out->append_n(tmp, (size_t) n);
 }
@@ -730,6 +737,12 @@ static void fl_fmt_append_s(FakeluaState *s, StrBuf *out, const char *spec, int 
     if (si == 1) {
         out->append_n(vs->data_, (size_t) vs->size_);
     } else {
+        for (int k = 0; k < vs->size_; ++k) {
+            if (vs->data_[k] == 0) {
+                out->destroy();
+                FakeluaThrowError((State *) s, "bad argument to 'format' (string contains zeros)");
+            }
+        }
         char tmp[512];
         int n = snprintf(tmp, sizeof(tmp), spec, fl_arena_cstr(s, vs->data_, vs->size_));
         if (n >= (int) sizeof(tmp)) n = (int) sizeof(tmp) - 1;
@@ -758,7 +771,11 @@ static void fl_format_one(FakeluaState *s, StrBuf *out, char *spec, int si, char
     if (conv == 'd' || conv == 'i') { spec[si++] = 'l'; spec[si++] = 'l'; spec[si++] = 'd'; spec[si] = 0; fl_fmt_append_i(s, out, spec, v); return; }
     if (conv == 'u' || conv == 'o' || conv == 'x' || conv == 'X') { spec[si++] = 'l'; spec[si++] = 'l'; spec[si++] = conv; spec[si] = 0; fl_fmt_append_u(s, out, spec, v); return; }
     if (conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G' || conv == 'a' || conv == 'A') { spec[si++] = conv; spec[si] = 0; fl_fmt_append_f(s, out, spec, v); return; }
-    if (conv == 'q') { fl_format_quoted(out, &v); return; }
+    if (conv == 'q') {
+        if (si > 1) { out->destroy(); FakeluaThrowError((State *) s, "specifier '%q' cannot have modifiers"); }
+        fl_format_quoted(out, &v);
+        return;
+    }
     if (conv == 'p') {
         char tmp[64];
         if (v.type_ == VAR_INT) {
@@ -820,13 +837,15 @@ static CVar fl_str_format(VarClosure *cl, CVar args) {
             int p_digits = 0;
             while (p < end && *p >= '0' && *p <= '9' && si < 50) { spec[si++] = *p++; p_digits++; if (p_digits > 2) { out.destroy(); FakeluaThrowError((State *) s, "invalid format (width or precision too long)"); } }
         }
-        while (p < end && fl_ch_digit((unsigned char) *p) && si < 50) spec[si++] = *p++;
-        if (p < end && *p == '.') {
-            spec[si++] = *p++;
-            while (p < end && fl_ch_digit((unsigned char) *p) && si < 50) spec[si++] = *p++;
-        }
         if (p >= end) { out.destroy(); FakeluaThrowError((State *) s, "invalid conversion in 'format'"); }
         char conv = *p++;
+        if (conv != 'c' && conv != 'd' && conv != 'i' && conv != 'u' && conv != 'o' &&
+            conv != 'x' && conv != 'X' && conv != 'f' && conv != 'e' && conv != 'E' &&
+            conv != 'g' && conv != 'G' && conv != 'a' && conv != 'A' && conv != 'q' &&
+            conv != 'p' && conv != 's') {
+            out.destroy();
+            FakeluaThrowError((State *) s, "invalid conversion in 'format'");
+        }
         if (arg_i >= (int) m->count) { out.destroy(); FakeluaThrowError((State *) s, "no value for format specifier"); }
         CVar v = m->vars[arg_i++];
         fl_format_one(s, &out, spec, si, conv, &v);
@@ -1128,6 +1147,192 @@ static CVar fl_str_le(VarClosure *cl, CVar args) { (void) cl; return flcc_bool(f
 static CVar fl_str_gt(VarClosure *cl, CVar args) { (void) cl; return flcc_bool(fl_str_cmp_pair(g_active_state, cvar_m(args), "gt") > 0); }
 static CVar fl_str_ge(VarClosure *cl, CVar args) { (void) cl; return flcc_bool(fl_str_cmp_pair(g_active_state, cvar_m(args), "ge") >= 0); }
 
+static bool fl_str_is_space(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+static unsigned char fl_str_tolower_ch(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') ? (unsigned char) (c + 32) : c;
+}
+static CVar fl_str_trim(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'string.trim' (string expected)");
+    VarString *vs = fl_check_str(s, m->vars[0], "trim");
+    int l = 0, r = vs->size_;
+    while (l < r && fl_str_is_space((unsigned char) vs->data_[l])) l++;
+    while (r > l && fl_str_is_space((unsigned char) vs->data_[r - 1])) r--;
+    return flcc_string(s, vs->data_ + l, r - l);
+}
+static CVar fl_str_trim_left(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'string.trim_left' (string expected)");
+    VarString *vs = fl_check_str(s, m->vars[0], "trim_left");
+    int l = 0, r = vs->size_;
+    while (l < r && fl_str_is_space((unsigned char) vs->data_[l])) l++;
+    return flcc_string(s, vs->data_ + l, r - l);
+}
+static CVar fl_str_trim_right(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'string.trim_right' (string expected)");
+    VarString *vs = fl_check_str(s, m->vars[0], "trim_right");
+    int r = vs->size_;
+    while (r > 0 && fl_str_is_space((unsigned char) vs->data_[r - 1])) r--;
+    return flcc_string(s, vs->data_, r);
+}
+static CVar fl_str_split(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'string.split' (string expected)");
+    VarString *vs = fl_check_str(s, m->vars[0], "split");
+    VarString *sep = fl_check_str(s, m->vars[1], "split");
+    CVar tbl = fl_table_new(s);
+    VarTable *t = cvar_t(tbl);
+    int64_t idx = 1;
+    if (sep->size_ == 0) {
+        for (int i = 0; i < vs->size_; ++i) fl_table_rawset(s, t, flcc_int(idx++), flcc_string(s, vs->data_ + i, 1));
+        return tbl;
+    }
+    int pos = 0;
+    while (pos <= vs->size_) {
+        int found = -1;
+        for (int i = pos; i <= vs->size_ - sep->size_; ++i) {
+            if (memcmp(vs->data_ + i, sep->data_, (size_t) sep->size_) == 0) { found = i; break; }
+        }
+        if (found < 0) {
+            fl_table_rawset(s, t, flcc_int(idx++), flcc_string(s, vs->data_ + pos, vs->size_ - pos));
+            break;
+        }
+        fl_table_rawset(s, t, flcc_int(idx++), flcc_string(s, vs->data_ + pos, found - pos));
+        pos = found + sep->size_;
+    }
+    return tbl;
+}
+static CVar fl_str_join(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1 || m->vars[0].type_ != VAR_TABLE || !cvar_t(m->vars[0])) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'string.join' (table expected)");
+    }
+    VarTable *t = cvar_t(m->vars[0]);
+    const char *sep = "";
+    int sep_len = 0;
+    if (m->count >= 2 && m->vars[1].type_ != VAR_NIL) {
+        VarString *sv = fl_check_str(s, m->vars[1], "join");
+        sep = sv->data_;
+        sep_len = sv->size_;
+    }
+    int64_t n = fl_table_rawlen(t);
+    StrBuf sb;
+    sb.init();
+    for (int64_t i = 1; i <= n; ++i) {
+        if (i > 1 && sep_len > 0) sb.append_n(sep, (size_t) sep_len);
+        CVar v = fl_table_rawget(t, flcc_int(i));
+        VarString *es = fl_check_str(s, v, "join");
+        sb.append_n(es->data_, (size_t) es->size_);
+    }
+    CVar res = flcc_string(s, sb.data, (int) sb.len);
+    sb.destroy();
+    return res;
+}
+static CVar fl_str_starts_with(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'string.starts_with'");
+    VarString *a = fl_check_str(s, m->vars[0], "starts_with");
+    VarString *b = fl_check_str(s, m->vars[1], "starts_with");
+    if (b->size_ > a->size_) return flcc_bool(false);
+    return flcc_bool(b->size_ == 0 || memcmp(a->data_, b->data_, (size_t) b->size_) == 0);
+}
+static CVar fl_str_ends_with(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'string.ends_with'");
+    VarString *a = fl_check_str(s, m->vars[0], "ends_with");
+    VarString *b = fl_check_str(s, m->vars[1], "ends_with");
+    if (b->size_ > a->size_) return flcc_bool(false);
+    return flcc_bool(b->size_ == 0 || memcmp(a->data_ + (a->size_ - b->size_), b->data_, (size_t) b->size_) == 0);
+}
+static CVar fl_str_contains(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'string.contains'");
+    VarString *a = fl_check_str(s, m->vars[0], "contains");
+    VarString *b = fl_check_str(s, m->vars[1], "contains");
+    if (b->size_ == 0) return flcc_bool(true);
+    if (b->size_ > a->size_) return flcc_bool(false);
+    for (int i = 0; i <= a->size_ - b->size_; ++i) {
+        if (memcmp(a->data_ + i, b->data_, (size_t) b->size_) == 0) return flcc_bool(true);
+    }
+    return flcc_bool(false);
+}
+static CVar fl_str_replace(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 3) FakeluaThrowError((State *) s, "bad argument to 'string.replace'");
+    VarString *vs = fl_check_str(s, m->vars[0], "replace");
+    VarString *oldv = fl_check_str(s, m->vars[1], "replace");
+    VarString *newv = fl_check_str(s, m->vars[2], "replace");
+    if (oldv->size_ == 0) return flcc_string(s, vs->data_, vs->size_);
+    StrBuf sb;
+    sb.init();
+    int pos = 0;
+    while (pos <= vs->size_ - oldv->size_) {
+        if (memcmp(vs->data_ + pos, oldv->data_, (size_t) oldv->size_) == 0) {
+            sb.append_n(newv->data_, (size_t) newv->size_);
+            pos += oldv->size_;
+        } else {
+            sb.push_char(vs->data_[pos++]);
+        }
+    }
+    if (pos < vs->size_) sb.append_n(vs->data_ + pos, (size_t) (vs->size_ - pos));
+    CVar res = flcc_string(s, sb.data, (int) sb.len);
+    sb.destroy();
+    return res;
+}
+static CVar fl_str_iequals(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'string.iequals'");
+    VarString *a = fl_check_str(s, m->vars[0], "iequals");
+    VarString *b = fl_check_str(s, m->vars[1], "iequals");
+    if (a->size_ != b->size_) return flcc_bool(false);
+    for (int i = 0; i < a->size_; ++i) {
+        if (fl_str_tolower_ch((unsigned char) a->data_[i]) != fl_str_tolower_ch((unsigned char) b->data_[i])) return flcc_bool(false);
+    }
+    return flcc_bool(true);
+}
+static CVar fl_str_istarts_with(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'string.istarts_with'");
+    VarString *a = fl_check_str(s, m->vars[0], "istarts_with");
+    VarString *b = fl_check_str(s, m->vars[1], "istarts_with");
+    if (b->size_ > a->size_) return flcc_bool(false);
+    for (int i = 0; i < b->size_; ++i) {
+        if (fl_str_tolower_ch((unsigned char) a->data_[i]) != fl_str_tolower_ch((unsigned char) b->data_[i])) return flcc_bool(false);
+    }
+    return flcc_bool(true);
+}
+static CVar fl_str_iends_with(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'string.iends_with'");
+    VarString *a = fl_check_str(s, m->vars[0], "iends_with");
+    VarString *b = fl_check_str(s, m->vars[1], "iends_with");
+    if (b->size_ > a->size_) return flcc_bool(false);
+    int off = a->size_ - b->size_;
+    for (int i = 0; i < b->size_; ++i) {
+        if (fl_str_tolower_ch((unsigned char) a->data_[off + i]) != fl_str_tolower_ch((unsigned char) b->data_[i])) return flcc_bool(false);
+    }
+    return flcc_bool(true);
+}
+static CVar fl_str_icontains(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'string.icontains'");
+    VarString *a = fl_check_str(s, m->vars[0], "icontains");
+    VarString *b = fl_check_str(s, m->vars[1], "icontains");
+    if (b->size_ == 0) return flcc_bool(true);
+    if (b->size_ > a->size_) return flcc_bool(false);
+    for (int i = 0; i <= a->size_ - b->size_; ++i) {
+        bool ok = true;
+        for (int j = 0; j < b->size_; ++j) {
+            if (fl_str_tolower_ch((unsigned char) a->data_[i + j]) != fl_str_tolower_ch((unsigned char) b->data_[j])) { ok = false; break; }
+        }
+        if (ok) return flcc_bool(true);
+    }
+    return flcc_bool(false);
+}
+
 void fl_register_lib_string(FakeluaState *s) {
     CVar t = flcc_get_global(s, "string");
     if (t.type_ != VAR_TABLE) t = fl_table_new(s);
@@ -1153,5 +1358,18 @@ void fl_register_lib_string(FakeluaState *s) {
     fl_table_rawset(s, st, fl_make_cstr(s, "gt"), fl_make_native_closure(s, fl_str_gt));
     fl_table_rawset(s, st, fl_make_cstr(s, "ge"), fl_make_native_closure(s, fl_str_ge));
     fl_table_rawset(s, st, fl_make_cstr(s, "charpattern"), flcc_string(s, "[\x00-\x7f\xc2-\xf4][\x80-\xbf]*", 14));
+    fl_table_rawset(s, st, fl_make_cstr(s, "trim"), fl_make_native_closure(s, fl_str_trim));
+    fl_table_rawset(s, st, fl_make_cstr(s, "trim_left"), fl_make_native_closure(s, fl_str_trim_left));
+    fl_table_rawset(s, st, fl_make_cstr(s, "trim_right"), fl_make_native_closure(s, fl_str_trim_right));
+    fl_table_rawset(s, st, fl_make_cstr(s, "split"), fl_make_native_closure(s, fl_str_split));
+    fl_table_rawset(s, st, fl_make_cstr(s, "join"), fl_make_native_closure(s, fl_str_join));
+    fl_table_rawset(s, st, fl_make_cstr(s, "starts_with"), fl_make_native_closure(s, fl_str_starts_with));
+    fl_table_rawset(s, st, fl_make_cstr(s, "ends_with"), fl_make_native_closure(s, fl_str_ends_with));
+    fl_table_rawset(s, st, fl_make_cstr(s, "contains"), fl_make_native_closure(s, fl_str_contains));
+    fl_table_rawset(s, st, fl_make_cstr(s, "replace"), fl_make_native_closure(s, fl_str_replace));
+    fl_table_rawset(s, st, fl_make_cstr(s, "iequals"), fl_make_native_closure(s, fl_str_iequals));
+    fl_table_rawset(s, st, fl_make_cstr(s, "icontains"), fl_make_native_closure(s, fl_str_icontains));
+    fl_table_rawset(s, st, fl_make_cstr(s, "istarts_with"), fl_make_native_closure(s, fl_str_istarts_with));
+    fl_table_rawset(s, st, fl_make_cstr(s, "iends_with"), fl_make_native_closure(s, fl_str_iends_with));
     flcc_set_global(s, "string", t);
 }

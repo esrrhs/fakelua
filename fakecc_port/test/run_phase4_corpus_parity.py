@@ -24,6 +24,7 @@ INIT_RE = re.compile(r"(?m)^function\s+init\s*\(\s*\)")
 
 # Directories whose tests rely on C++ gtest host fixtures / live external daemons
 CPP_HOST_ONLY_DIRS = {"native"}
+CPP_HOST_ONLY_FILES = {"http/test_http_chunked_framing.lua"}
 
 
 def build_wrapper(rel_path: str, src: str, work_dir: str, idx: int):
@@ -127,7 +128,7 @@ def test_one(item):
     idx, rel_path, full_src_path, work_dir, timeout = item
     top_dir = rel_path.split(os.sep)[0] if os.sep in rel_path else "(root)"
 
-    if top_dir in CPP_HOST_ONLY_DIRS:
+    if top_dir in CPP_HOST_ONLY_DIRS or rel_path in CPP_HOST_ONLY_FILES:
         return (rel_path, top_dir, "skip_cpp_only", "C++ gtest multi-backend/host fixture", "")
 
     with open(full_src_path, "r", encoding="utf-8", errors="replace") as f:
