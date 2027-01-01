@@ -64,7 +64,8 @@ static CVar fl_log_set_file(VarClosure *cl, CVar args) {
     (void) cl;
     FakeluaState *s = g_active_state;
     int len = 0;
-    const char *path = fl_check_str_arg(s, args, 0, "log.set_file", &len);
+    const char *path_raw = fl_check_str_arg(s, args, 0, "log.set_file", &len);
+    const char *path = fl_arena_cstr(s, path_raw, len);
     if (g_fl_log_fp) { fclose(g_fl_log_fp); g_fl_log_fp = (FILE *) 0; }
     if (len > 0) {
         g_fl_log_fp = fopen(path, "a");

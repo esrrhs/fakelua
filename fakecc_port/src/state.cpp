@@ -133,6 +133,30 @@ CVar fl_make_cstr(FakeluaState *s, const char *str) {
     return flcc_string(s, str, (int) strlen(str));
 }
 
+const char *fl_arena_cstr(FakeluaState *s, const char *p, int len) {
+    if (!p || len <= 0) return "";
+    char *buf = (char *) FakeluaAlloc((State *) s, (size_t) len + 1, false);
+    memcpy(buf, p, (size_t) len);
+    buf[len] = 0;
+    return buf;
+}
+
+const char *fl_cvar_cstr(FakeluaState *s, CVar v, int *out_len) {
+    if (v.type_ == VAR_STRING && cvar_s(v)) {
+        VarString *vs = cvar_s(v);
+        if (out_len) *out_len = (int) vs->size_;
+        return fl_arena_cstr(s, vs->data_, (int) vs->size_);
+    }
+    CVar sv = fl_value_to_string(s, v);
+    if (sv.type_ == VAR_STRING && cvar_s(sv)) {
+        VarString *vs = cvar_s(sv);
+        if (out_len) *out_len = (int) vs->size_;
+        return fl_arena_cstr(s, vs->data_, (int) vs->size_);
+    }
+    if (out_len) *out_len = 0;
+    return "";
+}
+
 CVar fl_table_new(FakeluaState *s) {
     VarTable *t = (VarTable *) FakeluaAlloc((State *) s, sizeof(VarTable), false);
     memset(t, 0, sizeof(VarTable));
@@ -992,16 +1016,17 @@ static CVar fl_bi_tonumber(VarClosure *cl, CVar args_multi) {
         if (v.type_ != VAR_STRING || !cvar_s(v)) return flcc_nil();
         int base = (int) (m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1]));
         if (base < 2 || base > 36) FakeluaThrowError((State *) s, "bad argument #2 to 'tonumber' (base out of range)");
+        const char *cstr = fl_arena_cstr(s, cvar_s(v)->data_, cvar_s(v)->size_);
         char *endp = (char *) 0;
-        long long iv = strtoll(cvar_s(v)->data_, &endp, base);
-        if (!endp || endp == cvar_s(v)->data_) return flcc_nil();
+        long long iv = strtoll(cstr, &endp, base);
+        if (!endp || endp == cstr) return flcc_nil();
         while (*endp == ' ' || *endp == '\t' || *endp == '\n' || *endp == '\r') endp++;
         if (*endp != 0) return flcc_nil();
         return flcc_int((int64_t) iv);
     }
     if (v.type_ == VAR_INT || v.type_ == VAR_FLOAT) return v;
     if (v.type_ == VAR_STRING && cvar_s(v)) {
-        const char *str = cvar_s(v)->data_;
+        const char *str = fl_arena_cstr(s, cvar_s(v)->data_, cvar_s(v)->size_);
         while (*str == ' ' || *str == '\t' || *str == '\n' || *str == '\r') str++;
         if (*str == 0) return flcc_nil();
         char *end_i = (char *) 0;

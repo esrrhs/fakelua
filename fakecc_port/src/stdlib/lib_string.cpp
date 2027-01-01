@@ -706,7 +706,7 @@ static void fl_fmt_append_s(FakeluaState *s, StrBuf *out, const char *spec, int 
         out->append_n(vs->data_, (size_t) vs->size_);
     } else {
         char tmp[512];
-        int n = snprintf(tmp, sizeof(tmp), spec, vs->data_);
+        int n = snprintf(tmp, sizeof(tmp), spec, fl_arena_cstr(s, vs->data_, vs->size_));
         if (n > 0) out->append_n(tmp, (size_t) n);
     }
 }

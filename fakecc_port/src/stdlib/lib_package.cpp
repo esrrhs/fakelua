@@ -18,9 +18,9 @@ static CVar fl_bi_load(VarClosure *cl, CVar args) {
     if (!m || m->count < 1 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'load' (string expected)");
     }
-    const char *code = cvar_s(m->vars[0])->data_;
+    const char *code = fl_cvar_cstr(s, m->vars[0], (int *) 0);
     const char *name = (m->count >= 2 && m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1]))
-                           ? cvar_s(m->vars[1])->data_ : "=(load)";
+                           ? fl_cvar_cstr(s, m->vars[1], (int *) 0) : "=(load)";
     void *saved_entry = s->entry_fn;
     int rc = flcc_compile_string(s, code, name, false);
     void *new_entry = s->entry_fn;
@@ -39,7 +39,7 @@ static CVar fl_bi_loadfile(VarClosure *cl, CVar args) {
     if (!m || m->count < 1 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'loadfile' (string expected)");
     }
-    const char *path = cvar_s(m->vars[0])->data_;
+    const char *path = fl_cvar_cstr(s, m->vars[0], (int *) 0);
     void *saved_entry = s->entry_fn;
     int rc = flcc_compile_file(s, path, false);
     void *new_entry = s->entry_fn;
@@ -68,8 +68,8 @@ static CVar fl_pkg_searchpath(VarClosure *cl, CVar args) {
     if (!m || m->count < 2 || m->vars[0].type_ != VAR_STRING || m->vars[1].type_ != VAR_STRING) {
         FakeluaThrowError((State *) s, "bad argument to 'package.searchpath'");
     }
-    const char *mod = cvar_s(m->vars[0])->data_;
-    const char *path = cvar_s(m->vars[1])->data_;
+    const char *mod = fl_cvar_cstr(s, m->vars[0], (int *) 0);
+    const char *path = fl_cvar_cstr(s, m->vars[1], (int *) 0);
     char sep = (m->count >= 3 && m->vars[2].type_ == VAR_STRING && cvar_s(m->vars[2])->size_ > 0)
                    ? cvar_s(m->vars[2])->data_[0] : '.';
     char rep = (m->count >= 4 && m->vars[3].type_ == VAR_STRING && cvar_s(m->vars[3])->size_ > 0)
@@ -141,7 +141,7 @@ static CVar fl_bi_require(VarClosure *cl, CVar args) {
     }
     if (loader.type_ == VAR_NIL) {
         char msg[256];
-        snprintf(msg, sizeof(msg), "module '%s' not found", cvar_s(name_v)->data_);
+        snprintf(msg, sizeof(msg), "module '%s' not found", fl_cvar_cstr(s, name_v, (int *) 0));
         FakeluaThrowError((State *) s, msg);
     }
     CVar call_a[2];

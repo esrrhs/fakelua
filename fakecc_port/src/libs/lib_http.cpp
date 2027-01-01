@@ -256,14 +256,16 @@ static CVar fl_http_do_req(FakeluaState *s, const char *method, const char *url_
 static CVar fl_http_get(VarClosure *cl, CVar args) {
     (void) cl;
     FakeluaState *s = g_active_state;
-    int ul = 0; const char *u = fl_check_str_arg(s, args, 0, "http.get", &ul);
+    int ul = 0; const char *u_raw = fl_check_str_arg(s, args, 0, "http.get", &ul);
+    const char *u = fl_arena_cstr(s, u_raw, ul);
     return fl_http_do_req(s, "GET", u, "", 0);
 }
 
 static CVar fl_http_post(VarClosure *cl, CVar args) {
     (void) cl;
     FakeluaState *s = g_active_state;
-    int ul = 0; const char *u = fl_check_str_arg(s, args, 0, "http.post", &ul);
+    int ul = 0; const char *u_raw = fl_check_str_arg(s, args, 0, "http.post", &ul);
+    const char *u = fl_arena_cstr(s, u_raw, ul);
     int bl = 0; const char *b = flcc_argc(args) >= 2 ? fl_cvar_str_ptr(s, flcc_arg(args, 1), &bl) : "";
     return fl_http_do_req(s, "POST", u, b, bl);
 }

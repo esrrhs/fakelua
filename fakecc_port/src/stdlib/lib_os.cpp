@@ -22,7 +22,7 @@ static CVar fl_os_getenv(VarClosure *cl, CVar args) {
     if (!m || m->count < 1 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'os.getenv' (string expected)");
     }
-    const char *v = getenv(cvar_s(m->vars[0])->data_);
+    const char *v = getenv(fl_cvar_cstr(s, m->vars[0], (int *) 0));
     if (!v) return flcc_nil();
     return fl_make_cstr(s, v);
 }
@@ -32,7 +32,7 @@ static CVar fl_os_remove(VarClosure *cl, CVar args) {
     if (!m || m->count < 1 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'os.remove' (string expected)");
     }
-    if (remove(cvar_s(m->vars[0])->data_) == 0) return flcc_bool(true);
+    if (remove(fl_cvar_cstr(s, m->vars[0], (int *) 0)) == 0) return flcc_bool(true);
     CVar res = FakeluaAllocMultiCVar((State *) s, 2);
     cvar_m(res)->vars[0] = flcc_nil();
     cvar_m(res)->vars[1] = fl_make_cstr(s, "cannot remove file");
@@ -44,7 +44,7 @@ static CVar fl_os_rename(VarClosure *cl, CVar args) {
     if (!m || m->count < 2 || m->vars[0].type_ != VAR_STRING || m->vars[1].type_ != VAR_STRING) {
         FakeluaThrowError((State *) s, "bad argument to 'os.rename' (string expected)");
     }
-    if (rename(cvar_s(m->vars[0])->data_, cvar_s(m->vars[1])->data_) == 0) return flcc_bool(true);
+    if (rename(fl_cvar_cstr(s, m->vars[0], (int *) 0), fl_cvar_cstr(s, m->vars[1], (int *) 0)) == 0) return flcc_bool(true);
     CVar res = FakeluaAllocMultiCVar((State *) s, 2);
     cvar_m(res)->vars[0] = flcc_nil();
     cvar_m(res)->vars[1] = fl_make_cstr(s, "cannot rename file");
@@ -69,7 +69,7 @@ static CVar fl_os_execute(VarClosure *cl, CVar args) {
     if (m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'os.execute' (string expected)");
     }
-    int st = system(cvar_s(m->vars[0])->data_);
+    int st = system(fl_cvar_cstr(s, m->vars[0], (int *) 0));
     CVar res = FakeluaAllocMultiCVar((State *) s, 3);
     if (st == 0) {
         cvar_m(res)->vars[0] = flcc_bool(true);
@@ -139,7 +139,7 @@ static CVar fl_os_date(VarClosure *cl, CVar args) {
         if (m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
             FakeluaThrowError((State *) s, "bad argument #1 to 'os.date' (string expected)");
         }
-        fmt = cvar_s(m->vars[0])->data_;
+        fmt = fl_cvar_cstr(s, m->vars[0], (int *) 0);
     }
     time_t tval = (m && m->count >= 2 && m->vars[1].type_ != VAR_NIL)
                       ? (time_t) (m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1]))

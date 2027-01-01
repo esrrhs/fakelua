@@ -192,7 +192,8 @@ static CVar fl_sq_db_exec(VarClosure *cl, CVar args) {
     FakeluaState *s = g_active_state;
     void *db = fl_sq_get_db(s, flcc_arg(args, 0));
     int len = 0;
-    const char *sql = fl_check_str_arg(s, args, 1, "db:exec", &len);
+    const char *sql_raw = fl_check_str_arg(s, args, 1, "db:exec", &len);
+    const char *sql = fl_arena_cstr(s, sql_raw, len);
     const char *p = sql;
     const char *end = sql + len;
     CVar last_tbl = flcc_nil();
@@ -250,7 +251,8 @@ static CVar fl_sq_db_prepare(VarClosure *cl, CVar args) {
     FakeluaState *s = g_active_state;
     void *db = fl_sq_get_db(s, flcc_arg(args, 0));
     int len = 0;
-    const char *sql = fl_check_str_arg(s, args, 1, "db:prepare", &len);
+    const char *sql_raw = fl_check_str_arg(s, args, 1, "db:prepare", &len);
+    const char *sql = fl_arena_cstr(s, sql_raw, len);
     void *stmt = (void *) 0;
     int rc = g_sq_prep(db, sql, len, &stmt, (const char **) 0);
     if (rc != 0) {

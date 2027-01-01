@@ -60,7 +60,7 @@ static CVar fl_io_read_one(FakeluaState *s, FILE *fp, CVar fmt) {
     }
     const char *f = "l";
     if (fmt.type_ == VAR_STRING && cvar_s(fmt)) {
-        f = cvar_s(fmt)->data_;
+        f = fl_cvar_cstr(s, fmt, (int *) 0);
         if (f[0] == '*') f++;
     }
     if (f[0] == 'a') {
@@ -188,7 +188,7 @@ static CVar fl_file_seek(VarClosure *cl, CVar args) {
     FILE *fp = fl_io_get_fp(s, m->vars[0], false);
     int whence = FL_SEEK_CUR;
     if (m->count >= 2 && m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1])) {
-        const char *w = cvar_s(m->vars[1])->data_;
+        const char *w = fl_cvar_cstr(s, m->vars[1], (int *) 0);
         if (strcmp(w, "set") == 0) whence = FL_SEEK_SET;
         else if (strcmp(w, "cur") == 0) whence = FL_SEEK_CUR;
         else if (strcmp(w, "end") == 0) whence = FL_SEEK_END;
@@ -234,9 +234,9 @@ static CVar fl_io_open(VarClosure *cl, CVar args) {
     if (!m || m->count < 1 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'io.open' (string expected)");
     }
-    const char *path = cvar_s(m->vars[0])->data_;
+    const char *path = fl_cvar_cstr(s, m->vars[0], (int *) 0);
     const char *mode = (m->count >= 2 && m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1]))
-                           ? cvar_s(m->vars[1])->data_ : "r";
+                           ? fl_cvar_cstr(s, m->vars[1], (int *) 0) : "r";
     FILE *fp = fopen(path, mode);
     if (!fp) {
         CVar res = FakeluaAllocMultiCVar((State *) s, 2);
@@ -290,7 +290,7 @@ static CVar fl_io_input(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count == 0 || m->vars[0].type_ == VAR_NIL) return g_default_in;
     if (m->vars[0].type_ == VAR_STRING && cvar_s(m->vars[0])) {
-        FILE *fp = fopen(cvar_s(m->vars[0])->data_, "r");
+        FILE *fp = fopen(fl_cvar_cstr(s, m->vars[0], (int *) 0), "r");
         if (!fp) FakeluaThrowError((State *) s, "cannot open input file");
         g_default_in = fl_io_wrap_file(s, fp, false);
     } else {
@@ -303,7 +303,7 @@ static CVar fl_io_output(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count == 0 || m->vars[0].type_ == VAR_NIL) return g_default_out;
     if (m->vars[0].type_ == VAR_STRING && cvar_s(m->vars[0])) {
-        FILE *fp = fopen(cvar_s(m->vars[0])->data_, "w");
+        FILE *fp = fopen(fl_cvar_cstr(s, m->vars[0], (int *) 0), "w");
         if (!fp) FakeluaThrowError((State *) s, "cannot open output file");
         g_default_out = fl_io_wrap_file(s, fp, false);
     } else {
@@ -316,7 +316,7 @@ static CVar fl_io_lines(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     CVar fh = g_default_in;
     if (m && m->count >= 1 && m->vars[0].type_ == VAR_STRING && cvar_s(m->vars[0])) {
-        FILE *fp = fopen(cvar_s(m->vars[0])->data_, "r");
+        FILE *fp = fopen(fl_cvar_cstr(s, m->vars[0], (int *) 0), "r");
         if (!fp) FakeluaThrowError((State *) s, "cannot open file in io.lines");
         fh = fl_io_wrap_file(s, fp, false);
         fl_table_rawset(s, cvar_t(fh), fl_make_cstr(s, "__fl_autoclose"), flcc_bool(true));

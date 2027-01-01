@@ -90,18 +90,19 @@ CVar fl_table_get_cstr(FakeluaState *s, CVar tbl, const char *key) {
 }
 
 const char *fl_cvar_str_ptr(FakeluaState *s, CVar v, int *out_len) {
+    if (!out_len) return fl_cvar_cstr(s, v, (int *) 0);
     if (v.type_ == VAR_STRING && cvar_s(v)) {
         VarString *vs = cvar_s(v);
-        if (out_len) *out_len = (int) vs->size_;
+        *out_len = (int) vs->size_;
         return vs->data_;
     }
     CVar sv = fl_value_to_string(s, v);
     if (sv.type_ == VAR_STRING && cvar_s(sv)) {
         VarString *vs = cvar_s(sv);
-        if (out_len) *out_len = (int) vs->size_;
+        *out_len = (int) vs->size_;
         return vs->data_;
     }
-    if (out_len) *out_len = 0;
+    *out_len = 0;
     return "";
 }
 

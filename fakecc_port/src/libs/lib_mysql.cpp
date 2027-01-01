@@ -60,7 +60,8 @@ static CVar fl_my_m_query(VarClosure *cl, CVar args) {
     (void) cl;
     FakeluaState *s = g_active_state;
     void *conn = fl_my_unwrap(s, flcc_arg(args, 0));
-    int sl = 0; const char *sql = fl_check_str_arg(s, args, 1, "mysql:query", &sl);
+    int sl = 0; const char *sql_raw = fl_check_str_arg(s, args, 1, "mysql:query", &sl);
+    const char *sql = fl_arena_cstr(s, sql_raw, sl);
     if (g_my_query(conn, sql) != 0) {
         const char *em = (const char *) g_my_error(conn);
         FakeluaThrowError((State *) s, em ? em : "mysql: query failed");
@@ -113,7 +114,8 @@ static CVar fl_my_m_stmt_prepare(VarClosure *cl, CVar args) {
     (void) cl;
     FakeluaState *s = g_active_state;
     fl_my_unwrap(s, flcc_arg(args, 0));
-    int sl = 0; const char *sql = fl_check_str_arg(s, args, 1, "mysql:stmt_prepare", &sl);
+    int sl = 0; const char *sql_raw = fl_check_str_arg(s, args, 1, "mysql:stmt_prepare", &sl);
+    const char *sql = fl_arena_cstr(s, sql_raw, sl);
     CVar st = fl_table_new(s);
     fl_table_set_str(s, st, "__sql", sql, sl);
     return st;
