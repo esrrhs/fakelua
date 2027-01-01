@@ -103,7 +103,7 @@ static CVar fl_str_rep(VarClosure *cl, CVar args) {
         sep = sv->data_;
         sep_len = sv->size_;
     }
-    if (n <= 0) return flcc_string(s, "", 0);
+    if (n <= 0 || (vs->size_ == 0 && sep_len == 0)) return flcc_string(s, "", 0);
     if ((vs->size_ > 0 || sep_len > 0) && (n > 67108864LL || (int64_t) vs->size_ * n + (int64_t) sep_len * (n - 1) > 67108864LL)) {
         FakeluaThrowError((State *) s, "resulting string too large");
     }
@@ -706,6 +706,10 @@ static void fl_fmt_append_f(FakeluaState *s, StrBuf *out, const char *spec, CVar
     if (n > 0) out->append_n(tmp, (size_t) n);
 }
 static void fl_fmt_append_s(FakeluaState *s, StrBuf *out, const char *spec, int si, CVar v) {
+    if ((v.type_ == VAR_TABLE && fl_get_mm(s, v, "__tostring").type_ == VAR_NIL) || v.type_ == VAR_CLOSURE) {
+        out->destroy();
+        FakeluaThrowError((State *) s, "bad argument to 'format' (string expected)");
+    }
     CVar sv = fl_value_to_string(s, v);
     VarString *vs = cvar_s(sv);
     if (si == 1) {
@@ -717,6 +721,22 @@ static void fl_fmt_append_s(FakeluaState *s, StrBuf *out, const char *spec, int 
     }
 }
 static void fl_format_one(FakeluaState *s, StrBuf *out, char *spec, int si, char conv, const CVar *vp) {
+    // Validate flags vs conversion specifier (Lua 5.4 strictness)
+    bool f_plus = false, f_space = false, f_hash = false, f_zero = false;
+    for (int k = 1; k < si; ++k) {
+        if (spec[k] == '+') f_plus = true;
+        else if (spec[k] == ' ') f_space = true;
+        else if (spec[k] == '#') f_hash = true;
+        else if (spec[k] == '0' && k > 0 && (spec[k-1] == '%' || spec[k-1] == '-' || spec[k-1] == '+' || spec[k-1] == ' ' || spec[k-1] == '#')) f_zero = true;
+        else break;
+    }
+    if ((conv == 's' && (f_plus || f_space || f_hash || f_zero)) ||
+        ((conv == 'd' || conv == 'i') && f_hash) ||
+        (conv == 'u' && (f_plus || f_space || f_hash)) ||
+        ((conv == 'x' || conv == 'X' || conv == 'o') && (f_plus || f_space))) {
+        out->destroy();
+        FakeluaThrowError((State *) s, "invalid conversion in 'format'");
+    }
     CVar v = *vp;
     if (conv == 'c') { spec[si++] = 'c'; spec[si] = 0; fl_fmt_append_c(s, out, spec, v); return; }
     if (conv == 'd' || conv == 'i') { spec[si++] = 'l'; spec[si++] = 'l'; spec[si++] = 'd'; spec[si] = 0; fl_fmt_append_i(s, out, spec, v); return; }

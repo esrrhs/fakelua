@@ -12,8 +12,8 @@ static CVar fl_os_clock(VarClosure *cl, CVar args) {
 static CVar fl_os_difftime(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 2) FakeluaThrowError((State *) s, "bad argument to 'os.difftime'");
-    time_t t1 = (time_t) (m->vars[0].type_ == VAR_INT ? cvar_i(m->vars[0]) : (int64_t) cvar_f(m->vars[0]));
-    time_t t0 = (time_t) (m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1]));
+    time_t t1 = (time_t) fl_m_num(s, m->vars[0], "os.difftime");
+    time_t t0 = (time_t) fl_m_num(s, m->vars[1], "os.difftime");
     return flcc_float(difftime(t1, t0));
 }
 
@@ -181,6 +181,31 @@ static CVar fl_os_sleep(VarClosure *cl, CVar args) {
     return flcc_nil();
 }
 
+static CVar fl_os_setlocale(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    const char *loc = (const char *) 0;
+    if (m && m->count >= 1 && m->vars[0].type_ != VAR_NIL) {
+        if (m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
+            FakeluaThrowError((State *) s, "bad argument #1 to 'os.setlocale' (string expected)");
+        }
+        loc = fl_cvar_cstr(s, m->vars[0], (int *) 0);
+    }
+    int cat = 6; // LC_ALL=6 on Linux glibc
+    if (m && m->count >= 2 && m->vars[1].type_ != VAR_NIL) {
+        const char *cs = fl_cvar_cstr(s, m->vars[1], (int *) 0);
+        if (strcmp(cs, "all") == 0) cat = 6;
+        else if (strcmp(cs, "collate") == 0) cat = 3;
+        else if (strcmp(cs, "ctype") == 0) cat = 0;
+        else if (strcmp(cs, "monetary") == 0) cat = 4;
+        else if (strcmp(cs, "numeric") == 0) cat = 1;
+        else if (strcmp(cs, "time") == 0) cat = 2;
+        else FakeluaThrowError((State *) s, "invalid category in 'os.setlocale'");
+    }
+    char *res = setlocale(cat, loc);
+    if (!res) return flcc_nil();
+    return fl_make_cstr(s, res);
+}
+
 void fl_register_lib_os(FakeluaState *s) {
     CVar t = fl_table_new(s);
     VarTable *ot = cvar_t(t);
@@ -195,5 +220,6 @@ void fl_register_lib_os(FakeluaState *s) {
     fl_table_rawset(s, ot, fl_make_cstr(s, "time"), fl_make_native_closure(s, fl_os_time));
     fl_table_rawset(s, ot, fl_make_cstr(s, "tmpname"), fl_make_native_closure(s, fl_os_tmpname));
     fl_table_rawset(s, ot, fl_make_cstr(s, "sleep"), fl_make_native_closure(s, fl_os_sleep));
+    fl_table_rawset(s, ot, fl_make_cstr(s, "setlocale"), fl_make_native_closure(s, fl_os_setlocale));
     flcc_set_global(s, "os", t);
 }

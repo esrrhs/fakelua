@@ -662,7 +662,7 @@ public:
                 char elem[48];
                 snprintf(elem, sizeof(elem), "%s[%d]", rhs_arr, i);
                 if (n_lhs > 1 && n_lhs <= 32 && (st->lhs[i]->kind == EXPR_INDEX || st->lhs[i]->kind == EXPR_FIELD)) {
-                    b->append("FlSetTable(_S, "); b->append(lhs_tbl[i]);
+                    b->append("FlPSet("); b->append(lhs_tbl[i]);
                     b->append(", "); b->append(lhs_key[i]);
                     b->append(", "); b->append(elem); b->append(");\n");
                 } else {
@@ -931,6 +931,10 @@ public:
         }
         if (st->kind == STMT_BREAK) {
             b->append("break;\n");
+            return;
+        }
+        if (st->kind == STMT_CONTINUE) {
+            b->append("continue;\n");
             return;
         }
         if (st->kind == STMT_GOTO) {

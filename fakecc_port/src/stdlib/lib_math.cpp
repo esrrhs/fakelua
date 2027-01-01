@@ -230,6 +230,9 @@ static CVar fl_math_tointeger(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'math.tointeger'");
     CVar v = m->vars[0];
+    if (v.type_ == VAR_BOOL || v.type_ == VAR_TABLE || v.type_ == VAR_CLOSURE) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'math.tointeger' (number expected)");
+    }
     if (v.type_ == VAR_INT) return v;
     if (v.type_ == VAR_FLOAT) {
         double d = cvar_f(v);

@@ -34,6 +34,7 @@ const int STMT_GOTO = 12;
 const int STMT_LABEL = 13;
 const int STMT_FUNC = 14;      // [local] function name(...) body end
 const int STMT_PACKAGE = 15;   // package "main"
+const int STMT_CONTINUE = 16;
 
 // Binary / unary operator tags
 const int OP_ADD = 1;

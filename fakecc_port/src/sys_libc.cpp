@@ -132,6 +132,7 @@ extern double erfc(double x);
 extern double tgamma(double x);
 extern double lgamma(double x);
 extern int setvbuf(FILE *stream, char *buf, int mode, size_t size);
+extern char *setlocale(int category, const char *locale);
 extern int rand(void);
 extern void srand(unsigned int seed);
 extern time_t time(time_t *tloc);

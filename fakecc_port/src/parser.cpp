@@ -652,6 +652,15 @@ public:
         if (this->match(TK_BREAK)) {
             return ast_new_stmt(this->pool, STMT_BREAK, line);
         }
+        if (this->cur.kind == TK_IDENT && this->cur.text_len == 8 && memcmp(this->cur.text, "continue", 8) == 0) {
+            int nk = this->peek_next().kind;
+            if (nk != TK_CHAR_BASE + '=' && nk != TK_CHAR_BASE + ',' && nk != TK_CHAR_BASE + '(' &&
+                nk != TK_CHAR_BASE + '.' && nk != TK_CHAR_BASE + ':' && nk != TK_CHAR_BASE + '[' &&
+                nk != TK_CHAR_BASE + '{' && nk != TK_STRING) {
+                this->advance();
+                return ast_new_stmt(this->pool, STMT_CONTINUE, line);
+            }
+        }
         if (this->match(TK_GOTO)) {
             AstStmt *st = ast_new_stmt(this->pool, STMT_GOTO, line);
             st->str = this->expect_ident("label name");

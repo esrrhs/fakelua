@@ -1014,8 +1014,18 @@ static CVar fl_bi_tonumber(VarClosure *cl, CVar args_multi) {
     CVar v = m->vars[0];
     if (m->count >= 2 && m->vars[1].type_ != VAR_NIL) {
         if (v.type_ != VAR_STRING || !cvar_s(v)) return flcc_nil();
-        int base = (int) (m->vars[1].type_ == VAR_INT ? cvar_i(m->vars[1]) : (int64_t) cvar_f(m->vars[1]));
-        if (base < 2 || base > 36) FakeluaThrowError((State *) s, "bad argument #2 to 'tonumber' (base out of range)");
+        int base = -1;
+        if (m->vars[1].type_ == VAR_INT) base = (int) cvar_i(m->vars[1]);
+        else if (m->vars[1].type_ == VAR_FLOAT) {
+            int64_t bi = 0;
+            if (fl_double_fits_int64(cvar_f(m->vars[1]), &bi)) base = (int) bi;
+        } else if (m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1])) {
+            const char *bs = fl_arena_cstr(s, cvar_s(m->vars[1])->data_, cvar_s(m->vars[1])->size_);
+            char *be = (char *) 0;
+            long long bv = strtoll(bs, &be, 10);
+            if (be && be != bs && *be == 0) base = (int) bv;
+        }
+        if (base < 2 || base > 36) return flcc_nil();
         const char *cstr = fl_arena_cstr(s, cvar_s(v)->data_, cvar_s(v)->size_);
         char *endp = (char *) 0;
         long long iv = strtoll(cstr, &endp, base);
@@ -1173,7 +1183,9 @@ static CVar fl_bi_ipairs(VarClosure *cl, CVar args_multi) {
     (void) cl;
     FakeluaState *s = g_active_state;
     VarMulti *m = cvar_m(args_multi);
-    if (!m || m->count == 0) FakeluaThrowError((State *) s, "bad argument #1 to 'ipairs' (value expected)");
+    if (!m || m->count == 0 || m->vars[0].type_ != VAR_TABLE || !cvar_t(m->vars[0])) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'ipairs' (table expected)");
+    }
     CVar res = FakeluaAllocMultiCVar((State *) s, 3);
     cvar_m(res)->vars[0] = fl_make_native_closure(s, fl_bi_ipairs_aux);
     cvar_m(res)->vars[1] = m->vars[0];
