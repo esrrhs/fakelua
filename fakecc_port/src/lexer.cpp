@@ -316,8 +316,21 @@ public:
                             sb.push_char((char) (0xE0u | (cp >> 12)));
                             sb.push_char((char) (0x80u | ((cp >> 6) & 0x3Fu)));
                             sb.push_char((char) (0x80u | (cp & 0x3Fu)));
-                        } else {
+                        } else if (cp < 0x200000u) {
                             sb.push_char((char) (0xF0u | (cp >> 18)));
+                            sb.push_char((char) (0x80u | ((cp >> 12) & 0x3Fu)));
+                            sb.push_char((char) (0x80u | ((cp >> 6) & 0x3Fu)));
+                            sb.push_char((char) (0x80u | (cp & 0x3Fu)));
+                        } else if (cp < 0x4000000u) {
+                            sb.push_char((char) (0xF8u | (cp >> 24)));
+                            sb.push_char((char) (0x80u | ((cp >> 18) & 0x3Fu)));
+                            sb.push_char((char) (0x80u | ((cp >> 12) & 0x3Fu)));
+                            sb.push_char((char) (0x80u | ((cp >> 6) & 0x3Fu)));
+                            sb.push_char((char) (0x80u | (cp & 0x3Fu)));
+                        } else {
+                            sb.push_char((char) (0xFCu | ((cp >> 30) & 0x01u)));
+                            sb.push_char((char) (0x80u | ((cp >> 24) & 0x3Fu)));
+                            sb.push_char((char) (0x80u | ((cp >> 18) & 0x3Fu)));
                             sb.push_char((char) (0x80u | ((cp >> 12) & 0x3Fu)));
                             sb.push_char((char) (0x80u | ((cp >> 6) & 0x3Fu)));
                             sb.push_char((char) (0x80u | (cp & 0x3Fu)));

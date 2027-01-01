@@ -1025,18 +1025,19 @@ static CVar fl_bi_tonumber(VarClosure *cl, CVar args_multi) {
             snprintf(msg, sizeof(msg), "bad argument #1 to 'tonumber' (string expected, got %s)", tn);
             FakeluaThrowError((State *) s, msg);
         }
-        int base = -1;
-        if (m->vars[1].type_ == VAR_INT) base = (int) cvar_i(m->vars[1]);
+        int64_t base64 = -1;
+        if (m->vars[1].type_ == VAR_INT) base64 = cvar_i(m->vars[1]);
         else if (m->vars[1].type_ == VAR_FLOAT) {
             int64_t bi = 0;
-            if (fl_double_fits_int64(cvar_f(m->vars[1]), &bi)) base = (int) bi;
+            if (fl_double_fits_int64(cvar_f(m->vars[1]), &bi)) base64 = bi;
         } else if (m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1])) {
             const char *bs = fl_arena_cstr(s, cvar_s(m->vars[1])->data_, cvar_s(m->vars[1])->size_);
             char *be = (char *) 0;
             long long bv = strtoll(bs, &be, 10);
-            if (be && be != bs && *be == 0) base = (int) bv;
+            if (be && be != bs && *be == 0) base64 = (int64_t) bv;
         }
-        if (base < 2 || base > 36) return flcc_nil();
+        if (base64 < 2 || base64 > 36) return flcc_nil();
+        int base = (int) base64;
         const char *cstr = fl_arena_cstr(s, cvar_s(v)->data_, cvar_s(v)->size_);
         while (*cstr == ' ' || *cstr == '\t' || *cstr == '\n' || *cstr == '\r' || *cstr == '\f' || *cstr == '\v') cstr++;
         if (*cstr == 0) return flcc_nil();
@@ -1204,6 +1205,7 @@ static CVar fl_bi_next(VarClosure *cl, CVar args_multi) {
             if (fl_cvar_equal(k, key)) found_prev = true;
         }
     }
+    if (!found_prev) FakeluaThrowError((State *) s, "invalid key to 'next'");
     return flcc_nil();
 }
 
@@ -1219,10 +1221,10 @@ CVar fl_make_native_closure(FakeluaState *s, FakeluaCFunc fn) {
 
 static CVar fl_bi_collectgarbage(VarClosure *cl, CVar args_multi) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args_multi);
-    const char *opt = "collect";
+    const char *opt = "count";
     if (m && m->count >= 1 && m->vars[0].type_ != VAR_NIL) {
         if (m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
-            FakeluaThrowError((State *) s, "bad argument #1 to 'collectgarbage' (string expected)");
+            return flcc_nil();
         }
         opt = fl_cvar_cstr(s, m->vars[0], (int *) 0);
     }
@@ -1578,18 +1580,8 @@ static CVar fl_table_concat(VarClosure *cl, CVar args_multi) {
             FakeluaThrowError((State *) s, "bad argument #2 to 'table.concat' (string expected)");
         }
     }
-    int64_t start_i = 1;
-    if (m->count >= 3 && m->vars[2].type_ != VAR_NIL) {
-        if (m->vars[2].type_ == VAR_INT) start_i = cvar_i(m->vars[2]);
-        else if (m->vars[2].type_ == VAR_FLOAT && fl_double_fits_int64(cvar_f(m->vars[2]), &start_i)) {}
-        else FakeluaThrowError((State *) s, "bad argument #3 to 'table.concat' (number has no integer representation)");
-    }
-    int64_t end_j = fl_table_rawlen(t);
-    if (m->count >= 4 && m->vars[3].type_ != VAR_NIL) {
-        if (m->vars[3].type_ == VAR_INT) end_j = cvar_i(m->vars[3]);
-        else if (m->vars[3].type_ == VAR_FLOAT && fl_double_fits_int64(cvar_f(m->vars[3]), &end_j)) {}
-        else FakeluaThrowError((State *) s, "bad argument #4 to 'table.concat' (number has no integer representation)");
-    }
+    int64_t start_i = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? fl_m_int(s, m->vars[2], "table.concat") : 1;
+    int64_t end_j = (m->count >= 4 && m->vars[3].type_ != VAR_NIL) ? fl_m_int(s, m->vars[3], "table.concat") : fl_table_rawlen(t);
     if (start_i > end_j) return flcc_string(s, "", 0);
     if ((uint64_t) end_j - (uint64_t) start_i > 1000000ULL) {
         FakeluaThrowError((State *) s, "too many elements for 'table.concat'");
@@ -1619,8 +1611,8 @@ static CVar fl_table_unpack(VarClosure *cl, CVar args_multi) {
     VarMulti *m = cvar_m(args_multi);
     if (!m || m->count < 1 || m->vars[0].type_ != VAR_TABLE) FakeluaThrowError((State *) s, "bad argument #1 to 'table.unpack'");
     VarTable *t = cvar_t(m->vars[0]);
-    int64_t i = (m->count >= 2 && m->vars[1].type_ == VAR_INT) ? cvar_i(m->vars[1]) : 1;
-    int64_t j = (m->count >= 3 && m->vars[2].type_ == VAR_INT) ? cvar_i(m->vars[2]) : fl_table_rawlen(t);
+    int64_t i = (m->count >= 2 && m->vars[1].type_ != VAR_NIL) ? fl_m_int(s, m->vars[1], "table.unpack") : 1;
+    int64_t j = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? fl_m_int(s, m->vars[2], "table.unpack") : fl_table_rawlen(t);
     if (j >= i && (j - i) > 1000000LL) FakeluaThrowError((State *) s, "too many results to unpack");
     int64_t cnt = j >= i ? (j - i + 1) : 0;
     CVar res = FakeluaAllocMultiCVar((State *) s, (int) cnt);
