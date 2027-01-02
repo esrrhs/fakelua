@@ -47,6 +47,95 @@ static void fl_state_track_so(FakeluaState *s, void *handle, const char *so_path
     s->so_count++;
 }
 
+
+// Port-only runtime tweak: keep deleted hash keys as tombstones (key retained, value nil)
+// instead of swap-removing them, so next(t, k) on a key deleted during pairs() traversal
+// stays a valid cursor (matches C++ fakelua / Lua behaviour).
+static char *fl_find_n(char *hay, size_t hay_len, const char *needle, size_t needle_len) {
+    if (needle_len == 0 || hay_len < needle_len) return (char *) 0;
+    for (size_t i = 0; i + needle_len <= hay_len; ++i) {
+        if (hay[i] == needle[0] && memcmp(hay + i, needle, needle_len) == 0) return hay + i;
+    }
+    return (char *) 0;
+}
+
+// Replace [from, to) in u with rep.
+static void fl_buf_replace(StrBuf *u, size_t from, size_t to, const char *rep) {
+    size_t rep_len = strlen(rep);
+    size_t new_len = u->len - (to - from) + rep_len;
+    if (new_len + 1 > u->cap) {
+        while (u->cap < new_len + 1) u->cap *= 2;
+        u->data = (char *) realloc(u->data, u->cap);
+    }
+    memmove(u->data + from + rep_len, u->data + to, u->len - to);
+    memcpy(u->data + from, rep, rep_len);
+    u->len = new_len;
+    u->data[u->len] = 0;
+}
+
+static void fl_keep_hash_tombstones(StrBuf *u) {
+    char *start = strstr(u->data, "static inline void FlHashSet(");
+    if (!start) return;
+    char *end = strstr(start, "\n}\n");
+    if (!end) return;
+    size_t s_off = (size_t) (start - u->data);
+    size_t e_off = (size_t) (end - u->data);
+    char pat[256];
+    char rep[128];
+    for (int i = 0; i < 7; ++i) {
+        snprintf(pat, sizeof(pat), "if (tbl->count_ > %d) {\n                        tbl->quick_data_[%d] = tbl->quick_data_[tbl->count_ - 1];\n                    }\n                    tbl->count_--;", i + 1, i);
+        snprintf(rep, sizeof(rep), "tbl->quick_data_[%d].val = (CVar){VAR_NIL};", i);
+        char *base = u->data + s_off;
+        char *f = fl_find_n(base, e_off - s_off, pat, strlen(pat));
+        if (f) {
+            size_t from = (size_t) (f - u->data);
+            size_t plen = strlen(pat);
+            size_t rlen = strlen(rep);
+            fl_buf_replace(u, from, from + plen, rep);
+            e_off = e_off - plen + rlen;
+        }
+    }
+    {
+        const char *p7 = "if (__eq) {\n                    tbl->count_--;";
+        char *f = fl_find_n(u->data + s_off, e_off - s_off, p7, strlen(p7));
+        if (f) {
+            const char *r7 = "if (__eq) {\n                    tbl->quick_data_[7].val = (CVar){VAR_NIL};";
+            size_t from = (size_t) (f - u->data);
+            size_t plen = strlen(p7);
+            fl_buf_replace(u, from, from + plen, r7);
+            e_off = e_off - plen + strlen(r7);
+        }
+    }
+    {
+        const char *a_start = "if (curr->next != 0xFFFFFFFF) {";
+        const char *a_end = "tbl->count_--;\n                    return;";
+        char *f1 = fl_find_n(u->data + s_off, e_off - s_off, a_start, strlen(a_start));
+        if (f1) {
+            size_t o1 = (size_t) (f1 - u->data);
+            char *f2 = fl_find_n(f1, e_off - o1, a_end, strlen(a_end));
+            if (f2) {
+                const char *ra = "curr->entry.val = (CVar){VAR_NIL};\n                    return;";
+                size_t to = (size_t) (f2 - u->data) + strlen(a_end);
+                fl_buf_replace(u, o1, to, ra);
+                e_off = e_off - (to - o1) + strlen(ra);
+            }
+        }
+        const char *b_start = "uint32_t pos = node->active_pos;";
+        const char *b_end = "tbl->count_--;\n                        return;";
+        char *g1 = fl_find_n(u->data + s_off, e_off - s_off, b_start, strlen(b_start));
+        if (g1) {
+            size_t o1 = (size_t) (g1 - u->data);
+            char *g2 = fl_find_n(g1, e_off - o1, b_end, strlen(b_end));
+            if (g2) {
+                const char *rb = "node->entry.val = (CVar){VAR_NIL};\n                        return;";
+                size_t to = (size_t) (g2 - u->data) + strlen(b_end);
+                fl_buf_replace(u, o1, to, rb);
+                e_off = e_off - (to - o1) + strlen(rb);
+            }
+        }
+    }
+}
+
 int flcc_compile_string(FakeluaState *s, const char *code, const char *chunk_name, bool dump_c) {
     if (!s || !code) return -1;
     if (!chunk_name) chunk_name = "<string>";
@@ -80,6 +169,7 @@ int flcc_compile_string(FakeluaState *s, const char *code, const char *chunk_nam
     StrBuf c_unit;
     c_unit.init_cap(262144);
     cg.generate_c_unit(root, &c_unit);
+    fl_keep_hash_tombstones(&c_unit);
     if (cg.has_err) {
         snprintf(s->last_error, sizeof(s->last_error), "compile error (%s): %s", chunk_name, cg.err_msg);
         c_unit.destroy();

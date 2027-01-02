@@ -703,6 +703,18 @@ public:
             st->lhs = lhs;
             st->lhs_count = cnt;
             st->rhs = this->parse_expr_list(&st->rhs_count);
+            if (!this->has_err && cnt != st->rhs_count) {
+                bool last_multi = false;
+                if (st->rhs_count > 0) {
+                    int lk = st->rhs[st->rhs_count - 1]->kind;
+                    last_multi = (lk == EXPR_CALL || lk == EXPR_METHOD || lk == EXPR_VARARG);
+                }
+                if (!(last_multi && cnt > st->rhs_count)) {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "assign stmt var count %d not match exp count %d", cnt, st->rhs_count);
+                    this->set_error(msg);
+                }
+            }
             return st;
         }
 

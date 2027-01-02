@@ -590,6 +590,16 @@ void FakeluaSetGlobal(State *s_raw, const char *name, CVar val) {
 }
 
 
+
+// Package tables live under a hidden key so that a user global with the same name as the
+// package (e.g. a function named main in package "main") never collides with the package table.
+static CVar fl_pkg_table_key(FakeluaState *s, const char *pkg) {
+    char buf[160];
+    buf[0] = '\x01';
+    snprintf(buf + 1, sizeof(buf) - 1, "pkg:%s", pkg);
+    return flcc_string(s, buf, (int) strlen(buf));
+}
+
 void FakeluaSetPkgFunc(State *s_raw, const char *pkg, const char *name, CVar val) {
     FakeluaState *s = (FakeluaState *) s_raw;
     if (!s || !name) return;
@@ -598,13 +608,21 @@ void FakeluaSetPkgFunc(State *s_raw, const char *pkg, const char *name, CVar val
         FakeluaSetGlobal(s_raw, name, val);
         return;
     }
-    CVar pk = fl_make_cstr(s, pkg);
+    CVar pk = fl_pkg_table_key(s, pkg);
     CVar ptbl = fl_table_rawget(cvar_t(s->globals), pk);
     if (ptbl.type_ != VAR_TABLE) {
         ptbl = fl_table_new(s);
         fl_table_rawset(s, cvar_t(s->globals), pk, ptbl);
     }
     fl_table_rawset(s, cvar_t(ptbl), fl_make_cstr(s, name), val);
+    // Other packages are reached as the global named after the package (MyMath.add_off).
+    // Publish the package table there unless a user global already occupies that name.
+    if (strcmp(pkg, "main") != 0) {
+        CVar vis = fl_table_rawget(cvar_t(s->globals), fl_make_cstr(s, pkg));
+        if (vis.type_ == VAR_NIL || (vis.type_ == VAR_TABLE && cvar_t(vis) == cvar_t(ptbl))) {
+            fl_table_rawset(s, cvar_t(s->globals), fl_make_cstr(s, pkg), ptbl);
+        }
+    }
     if (strcmp(pkg, "main") == 0) {
         fl_table_rawset(s, cvar_t(s->globals), fl_make_cstr(s, name), val);
     }
@@ -614,7 +632,7 @@ CVar FakeluaGetPkgOrGlobal(State *s_raw, const char *pkg, const char *name) {
     FakeluaState *s = (FakeluaState *) s_raw;
     if (!s || !name) return flcc_nil();
     if (pkg && pkg[0] != 0) {
-        CVar ptbl = fl_table_rawget(cvar_t(s->globals), fl_make_cstr(s, pkg));
+        CVar ptbl = fl_table_rawget(cvar_t(s->globals), fl_pkg_table_key(s, pkg));
         if (ptbl.type_ == VAR_TABLE && cvar_t(ptbl)) {
             CVar v = fl_table_rawget(cvar_t(ptbl), fl_make_cstr(s, name));
             if (v.type_ != VAR_NIL) return v;
@@ -1012,7 +1030,12 @@ static CVar fl_bi_print(VarClosure *cl, CVar args_multi) {
         if (i > 0) fputc('\t', stdout);
         CVar sv = fl_value_to_string(s, m->vars[i]);
         if (sv.type_ == VAR_STRING && cvar_s(sv)) {
-            fwrite(cvar_s(sv)->data_, 1, (size_t) cvar_s(sv)->size_, stdout);
+            // C++ fakelua prints via printf("%s"), which stops at the first NUL byte.
+            const char *pd = cvar_s(sv)->data_;
+            int pn = cvar_s(sv)->size_;
+            int pl = 0;
+            while (pl < pn && pd[pl] != 0) pl++;
+            fwrite(pd, 1, (size_t) pl, stdout);
         }
     }
     fputc('\n', stdout);
@@ -1217,6 +1240,7 @@ static CVar fl_bi_next(VarClosure *cl, CVar args_multi) {
     for (uint32_t i = 0; i < t->arr_size_; ++i) {
         CVar v = t->arr_[i];
         CVar k = flcc_int((int64_t) i + 1);
+        // A key deleted during traversal (value now nil) is still a valid cursor.
         if (!found_prev && fl_cvar_equal(k, key)) { found_prev = true; continue; }
         if (v.type_ == VAR_NIL) continue;
         if (found_prev) {

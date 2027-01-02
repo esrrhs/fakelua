@@ -117,7 +117,8 @@ static CVar fl_io_read_one(FakeluaState *s, FILE *fp, CVar fmt) {
         bool is_float = false;
         while (c != -1 && ni < 120) {
             if ((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == 'x' || c == 'X' ||
-                (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+                (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') ||
+                c == 'i' || c == 'n' || c == 'I' || c == 'N') {
                 if (c == '.' || c == 'e' || c == 'E') is_float = true;
                 numbuf[ni++] = (char) c;
                 c = fgetc(fp);

@@ -25,6 +25,10 @@ typedef struct FlPbField {
     int kind;
     int number;
     bool repeated;
+    bool is_map;
+    int map_key_kind;
+    int map_value_kind;
+    char map_value_type[64];
 } FlPbField;
 
 typedef struct FlPbMessage {
@@ -56,6 +60,28 @@ static FlPbMessage *fl_pb_add_msg(FakeluaState *s, const char *name) {
     m->owner = s;
     snprintf(m->name, sizeof(m->name), "%s", name);
     return m;
+}
+
+
+static char g_fl_pb_enums[64][64];
+static FakeluaState *g_fl_pb_enum_owner[64];
+static int g_fl_pb_enum_cnt = 0;
+
+static void fl_pb_add_enum(FakeluaState *s, const char *name) {
+    if (!name || !name[0] || g_fl_pb_enum_cnt >= 64) return;
+    for (int i = 0; i < g_fl_pb_enum_cnt; ++i) {
+        if (g_fl_pb_enum_owner[i] == s && strcmp(g_fl_pb_enums[i], name) == 0) return;
+    }
+    g_fl_pb_enum_owner[g_fl_pb_enum_cnt] = s;
+    snprintf(g_fl_pb_enums[g_fl_pb_enum_cnt], 64, "%s", name);
+    g_fl_pb_enum_cnt++;
+}
+
+static bool fl_pb_is_enum(FakeluaState *s, const char *name) {
+    for (int i = 0; i < g_fl_pb_enum_cnt; ++i) {
+        if (g_fl_pb_enum_owner[i] == s && strcmp(g_fl_pb_enums[i], name) == 0) return true;
+    }
+    return false;
 }
 
 static int fl_pb_type_kind(const char *t) {
@@ -134,6 +160,7 @@ static void fl_pb_parse_message_body(FakeluaState *s, const char *src, int len, 
         if (strcmp(tok, "enum") == 0 || strcmp(tok, "oneof") == 0) {
             char ign[64];
             fl_pb_read_ident(src, len, pos, ign, sizeof(ign));
+            if (strcmp(tok, "enum") == 0) fl_pb_add_enum(s, ign);
             fl_pb_skip_ws(src, len, pos);
             if (*pos < len && src[*pos] == '{') {
                 int d = 1; (*pos)++;
@@ -150,9 +177,29 @@ static void fl_pb_parse_message_body(FakeluaState *s, const char *src, int len, 
             if (*pos < len) (*pos)++;
             continue;
         }
+        bool is_map = false;
+        int map_key_kind = 0;
+        int map_value_kind = 0;
+        char map_value_type[64];
+        map_value_type[0] = 0;
         bool rep = false;
         char tname[64];
-        if (strcmp(tok, "repeated") == 0) {
+        if (strcmp(tok, "map") == 0) {
+            is_map = true;
+            rep = true;
+            fl_pb_skip_ws(src, len, pos);
+            if (*pos < len && src[*pos] == '<') (*pos)++;
+            char ktype[64];
+            fl_pb_read_ident(src, len, pos, ktype, sizeof(ktype));
+            fl_pb_skip_ws(src, len, pos);
+            if (*pos < len && src[*pos] == ',') (*pos)++;
+            fl_pb_read_ident(src, len, pos, map_value_type, sizeof(map_value_type));
+            fl_pb_skip_ws(src, len, pos);
+            if (*pos < len && src[*pos] == '>') (*pos)++;
+            map_key_kind = fl_pb_type_kind(ktype);
+            map_value_kind = fl_pb_type_kind(map_value_type);
+            strcpy(tname, "map");
+        } else if (strcmp(tok, "repeated") == 0) {
             rep = true;
             fl_pb_read_ident(src, len, pos, tname, sizeof(tname));
         } else if (strcmp(tok, "optional") == 0 || strcmp(tok, "required") == 0) {
@@ -178,8 +225,14 @@ static void fl_pb_parse_message_body(FakeluaState *s, const char *src, int len, 
             snprintf(f->name, sizeof(f->name), "%s", fname);
             snprintf(f->type_name, sizeof(f->type_name), "%s", tname);
             f->kind = fl_pb_type_kind(tname);
+            if (!is_map && f->kind == FL_PB_MESSAGE && fl_pb_is_enum(s, tname)) f->kind = FL_PB_ENUM;
+            if (is_map && map_value_kind == FL_PB_MESSAGE && fl_pb_is_enum(s, map_value_type)) map_value_kind = FL_PB_ENUM;
             f->number = fnum;
             f->repeated = rep;
+            f->is_map = is_map;
+            f->map_key_kind = map_key_kind;
+            f->map_value_kind = map_value_kind;
+            snprintf(f->map_value_type, sizeof(f->map_value_type), "%s", map_value_type);
         }
     }
 }
@@ -222,6 +275,7 @@ static CVar fl_pb_load(VarClosure *cl, CVar args) {
         if (strcmp(tok, "enum") == 0) {
             char ign[64];
             fl_pb_read_ident(src, len, &pos, ign, sizeof(ign));
+            fl_pb_add_enum(s, ign);
             fl_pb_skip_ws(src, len, &pos);
             if (pos < len && src[pos] == '{') {
                 int d = 1; pos++;
@@ -233,72 +287,258 @@ static CVar fl_pb_load(VarClosure *cl, CVar args) {
     return fl_make_cstr(s, "ok");
 }
 
-static void fl_pb_encode_msg_buf(FakeluaState *s, FlPbMessage *msg, CVar tbl, StrBuf *sb);
+static void fl_pb_encode_msg_buf(FakeluaState *s, FlPbMessage *msg, CVar tbl, StrBuf *sb, int depth);
 
-static void fl_pb_encode_field_val(FakeluaState *s, FlPbField *f, CVar v, StrBuf *sb) {
-    if (v.type_ == VAR_NIL) return;
-    int k = f->kind;
+static bool fl_pb_is_array(VarTable *t, int64_t *out_len) {
+    if (!t) { *out_len = 0; return false; }
+    int64_t seq = fl_table_rawlen(t);
+    if (seq <= 0) { *out_len = 0; return false; }
+    int64_t kv = 0;
+    bool ok = true;
+    for (uint32_t i = 0; i < t->arr_size_; ++i) {
+        if (t->arr_[i].type_ == VAR_NIL) continue;
+        kv++;
+        if ((int64_t) i + 1 > seq) ok = false;
+    }
+    if (t->bucket_count_ == 0) {
+        for (uint32_t i = 0; i < t->count_; ++i) {
+            CVar k = ((VarEntry *)&t->quick_data_[i])->key;
+            CVar v = ((VarEntry *)&t->quick_data_[i])->val;
+            if (k.type_ == VAR_NIL || v.type_ == VAR_NIL) continue;
+            kv++;
+            if (k.type_ != VAR_INT || cvar_i(k) < 1 || cvar_i(k) > seq) ok = false;
+        }
+    } else {
+        for (uint32_t i = 0; i < t->count_; ++i) {
+            TableNode *node = &t->nodes_[t->active_list_[i]];
+            CVar k = node->entry.key;
+            CVar v = node->entry.val;
+            if (k.type_ == VAR_NIL || v.type_ == VAR_NIL) continue;
+            kv++;
+            if (k.type_ != VAR_INT || cvar_i(k) < 1 || cvar_i(k) > seq) ok = false;
+        }
+    }
+    if (!ok || kv != seq) { *out_len = 0; return false; }
+    *out_len = seq;
+    return true;
+}
+
+static bool fl_pb_table_empty(VarTable *t) {
+    int64_t n = 0;
+    if (!t) return true;
+    for (uint32_t i = 0; i < t->arr_size_; ++i) if (t->arr_[i].type_ != VAR_NIL) n++;
+    if (t->bucket_count_ == 0) {
+        for (uint32_t i = 0; i < t->count_; ++i) {
+            CVar k = ((VarEntry *)&t->quick_data_[i])->key;
+            CVar v = ((VarEntry *)&t->quick_data_[i])->val;
+            if (k.type_ != VAR_NIL && v.type_ != VAR_NIL) n++;
+        }
+    } else {
+        for (uint32_t i = 0; i < t->count_; ++i) {
+            TableNode *node = &t->nodes_[t->active_list_[i]];
+            if (node->entry.key.type_ != VAR_NIL && node->entry.val.type_ != VAR_NIL) n++;
+        }
+    }
+    return n == 0;
+}
+
+static void fl_pb_encode_scalar_payload(FakeluaState *s, int k, CVar v, StrBuf *sb) {
     if (k == FL_PB_INT32 || k == FL_PB_INT64 || k == FL_PB_UINT32 || k == FL_PB_UINT64 || k == FL_PB_ENUM) {
-        fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | 0));
         fl_ser_write_varint(sb, (uint64_t) flcc_as_int(v));
     } else if (k == FL_PB_SINT32 || k == FL_PB_SINT64) {
-        fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | 0));
         fl_ser_write_varint(sb, fl_ser_zigzag_enc(flcc_as_int(v)));
     } else if (k == FL_PB_BOOL) {
-        fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | 0));
         fl_ser_write_varint(sb, fl_is_truthy(v) ? 1ULL : 0ULL);
     } else if (k == FL_PB_FIXED64 || k == FL_PB_SFIXED64) {
-        fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | 1));
         uint64_t u = (uint64_t) flcc_as_int(v);
         char b[8]; memcpy(b, &u, 8); sb->append_n(b, 8);
     } else if (k == FL_PB_DOUBLE) {
-        fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | 1));
         double d = flcc_as_float(v);
         char b[8]; memcpy(b, &d, 8); sb->append_n(b, 8);
     } else if (k == FL_PB_FIXED32 || k == FL_PB_SFIXED32) {
-        fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | 5));
         uint32_t u = (uint32_t) flcc_as_int(v);
         char b[4]; memcpy(b, &u, 4); sb->append_n(b, 4);
     } else if (k == FL_PB_FLOAT) {
-        fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | 5));
         float fv = (float) flcc_as_float(v);
         char b[4]; memcpy(b, &fv, 4); sb->append_n(b, 4);
     } else if (k == FL_PB_STRING || k == FL_PB_BYTES) {
         int sl = 0; const char *sp = fl_cvar_str_ptr(s, v, &sl);
-        fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | 2));
         fl_ser_write_varint(sb, (uint64_t) sl);
         sb->append_n(sp, (size_t) sl);
-    } else if (k == FL_PB_MESSAGE && v.type_ == VAR_TABLE && cvar_t(v)) {
+    }
+}
+
+static int fl_pb_wire_of(int k) {
+    if (k == FL_PB_FIXED64 || k == FL_PB_SFIXED64 || k == FL_PB_DOUBLE) return 1;
+    if (k == FL_PB_FIXED32 || k == FL_PB_SFIXED32 || k == FL_PB_FLOAT) return 5;
+    if (k == FL_PB_STRING || k == FL_PB_BYTES || k == FL_PB_MESSAGE) return 2;
+    return 0;
+}
+
+static void fl_pb_encode_field_val(FakeluaState *s, FlPbField *f, CVar v, StrBuf *sb, int depth) {
+    if (v.type_ == VAR_NIL) return;
+    int k = f->kind;
+    if (k == FL_PB_MESSAGE && v.type_ == VAR_TABLE && cvar_t(v)) {
         FlPbMessage *sub = fl_pb_find_msg(s, f->type_name);
         if (!sub) return;
         StrBuf sub_sb;
         sub_sb.init();
-        fl_pb_encode_msg_buf(s, sub, v, &sub_sb);
+        fl_pb_encode_msg_buf(s, sub, v, &sub_sb, depth + 1);
         fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | 2));
         fl_ser_write_varint(sb, (uint64_t) sub_sb.len);
         sb->append_n(sub_sb.data, sub_sb.len);
         sub_sb.destroy();
+        return;
+    }
+    fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | fl_pb_wire_of(k)));
+    fl_pb_encode_scalar_payload(s, k, v, sb);
+}
+
+static void fl_pb_encode_map(FakeluaState *s, FlPbField *f, CVar val, StrBuf *sb, int depth) {
+    if (val.type_ != VAR_TABLE || !cvar_t(val)) return;
+    VarTable *t = cvar_t(val);
+    for (uint32_t i = 0; i < t->arr_size_; ++i) {
+        if (t->arr_[i].type_ == VAR_NIL) continue;
+        CVar key = flcc_int((int64_t) i + 1);
+        CVar mv = t->arr_[i];
+        StrBuf entry;
+        entry.init();
+        fl_ser_write_varint(&entry, (uint64_t) ((1 << 3) | fl_pb_wire_of(f->map_key_kind)));
+        fl_pb_encode_scalar_payload(s, f->map_key_kind, key, &entry);
+        if (f->map_value_kind == FL_PB_MESSAGE) {
+            FlPbMessage *sub = fl_pb_find_msg(s, f->map_value_type);
+            StrBuf sub_sb;
+            sub_sb.init();
+            if (sub) fl_pb_encode_msg_buf(s, sub, mv, &sub_sb, depth + 1);
+            fl_ser_write_varint(&entry, (uint64_t) ((2 << 3) | 2));
+            fl_ser_write_varint(&entry, (uint64_t) sub_sb.len);
+            entry.append_n(sub_sb.data, sub_sb.len);
+            sub_sb.destroy();
+        } else {
+            fl_ser_write_varint(&entry, (uint64_t) ((2 << 3) | fl_pb_wire_of(f->map_value_kind)));
+            fl_pb_encode_scalar_payload(s, f->map_value_kind, mv, &entry);
+        }
+        fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | 2));
+        fl_ser_write_varint(sb, (uint64_t) entry.len);
+        sb->append_n(entry.data, entry.len);
+        entry.destroy();
+    }
+    uint32_t hc = t->count_;
+    for (uint32_t i = 0; i < hc; ++i) {
+        CVar key;
+        CVar mv;
+        if (t->bucket_count_ == 0) {
+            key = ((VarEntry *)&t->quick_data_[i])->key;
+            mv = ((VarEntry *)&t->quick_data_[i])->val;
+        } else {
+            TableNode *node = &t->nodes_[t->active_list_[i]];
+            key = node->entry.key;
+            mv = node->entry.val;
+        }
+        if (key.type_ == VAR_NIL || mv.type_ == VAR_NIL) continue;
+        StrBuf entry;
+        entry.init();
+        fl_ser_write_varint(&entry, (uint64_t) ((1 << 3) | fl_pb_wire_of(f->map_key_kind)));
+        fl_pb_encode_scalar_payload(s, f->map_key_kind, key, &entry);
+        if (f->map_value_kind == FL_PB_MESSAGE) {
+            FlPbMessage *sub = fl_pb_find_msg(s, f->map_value_type);
+            StrBuf sub_sb;
+            sub_sb.init();
+            if (sub) fl_pb_encode_msg_buf(s, sub, mv, &sub_sb, depth + 1);
+            fl_ser_write_varint(&entry, (uint64_t) ((2 << 3) | 2));
+            fl_ser_write_varint(&entry, (uint64_t) sub_sb.len);
+            entry.append_n(sub_sb.data, sub_sb.len);
+            sub_sb.destroy();
+        } else {
+            fl_ser_write_varint(&entry, (uint64_t) ((2 << 3) | fl_pb_wire_of(f->map_value_kind)));
+            fl_pb_encode_scalar_payload(s, f->map_value_kind, mv, &entry);
+        }
+        fl_ser_write_varint(sb, (uint64_t) ((f->number << 3) | 2));
+        fl_ser_write_varint(sb, (uint64_t) entry.len);
+        sb->append_n(entry.data, entry.len);
+        entry.destroy();
     }
 }
 
-static void fl_pb_encode_msg_buf(FakeluaState *s, FlPbMessage *msg, CVar tbl, StrBuf *sb) {
+static void fl_pb_encode_msg_buf(FakeluaState *s, FlPbMessage *msg, CVar tbl, StrBuf *sb, int depth) {
+    if (depth > 64) FakeluaThrowError((State *) s, "protobuf.encode: nesting too deep");
     if (tbl.type_ != VAR_TABLE || !cvar_t(tbl)) return;
     for (int i = 0; i < msg->field_cnt; ++i) {
         FlPbField *f = &msg->fields[i];
         CVar val = fl_table_get_cstr(s, tbl, f->name);
         if (val.type_ == VAR_NIL) continue;
+        if (f->is_map) {
+            if (val.type_ == VAR_TABLE && fl_pb_table_empty(cvar_t(val))) continue;
+            fl_pb_encode_map(s, f, val, sb, depth);
+            continue;
+        }
         if (f->repeated && val.type_ == VAR_TABLE && cvar_t(val)) {
-            int64_t alen = fl_table_rawlen(cvar_t(val));
-            for (int64_t j = 1; j <= alen; ++j) {
-                fl_pb_encode_field_val(s, f, fl_table_rawget(cvar_t(val), flcc_int(j)), sb);
+            int64_t alen = 0;
+            if (fl_pb_is_array(cvar_t(val), &alen)) {
+                for (int64_t j = 1; j <= alen; ++j) {
+                    fl_pb_encode_field_val(s, f, fl_table_rawget(cvar_t(val), flcc_int(j)), sb, depth);
+                }
+            } else if (!fl_pb_table_empty(cvar_t(val))) {
+                fl_pb_encode_field_val(s, f, val, sb, depth);
             }
+        } else if (f->repeated) {
+            fl_pb_encode_field_val(s, f, val, sb, depth);
         } else {
-            fl_pb_encode_field_val(s, f, val, sb);
+            fl_pb_encode_field_val(s, f, val, sb, depth);
         }
     }
 }
 
-static CVar fl_pb_decode_msg_buf(FakeluaState *s, FlPbMessage *msg, const uint8_t *buf, int len) {
+static CVar fl_pb_decode_msg_buf(FakeluaState *s, FlPbMessage *msg, const uint8_t *buf, int len, int depth);
+
+static CVar fl_pb_decode_scalar_at(FakeluaState *s, int kind, const uint8_t *buf, int len, int *pos, int wtype) {
+    if (wtype == 0) {
+        uint64_t u = fl_ser_read_varint(s, buf, len, pos);
+        if (kind == FL_PB_BOOL) return flcc_bool(u != 0);
+        if (kind == FL_PB_SINT32 || kind == FL_PB_SINT64) return flcc_int(fl_ser_zigzag_dec(u));
+        return flcc_int((int64_t) u);
+    }
+    if (wtype == 1) {
+        if (*pos + 8 > len) FakeluaThrowError((State *) s, "protobuf.decode: truncated 64-bit");
+        CVar val = flcc_nil();
+        if (kind == FL_PB_DOUBLE) { double d = 0.0; memcpy(&d, buf + *pos, 8); val = flcc_float(d); }
+        else { int64_t iv = 0; memcpy(&iv, buf + *pos, 8); val = flcc_int(iv); }
+        *pos += 8;
+        return val;
+    }
+    if (wtype == 5) {
+        if (*pos + 4 > len) FakeluaThrowError((State *) s, "protobuf.decode: truncated 32-bit");
+        CVar val = flcc_nil();
+        if (kind == FL_PB_FLOAT) { float fv = 0.0f; memcpy(&fv, buf + *pos, 4); val = flcc_float((double) fv); }
+        else { int32_t iv = 0; memcpy(&iv, buf + *pos, 4); val = flcc_int((int64_t) iv); }
+        *pos += 4;
+        return val;
+    }
+    if (wtype == 2) {
+        uint64_t blen = fl_ser_read_varint(s, buf, len, pos);
+        if (blen > (uint64_t) (len - *pos)) FakeluaThrowError((State *) s, "protobuf.decode: truncated length-delimited");
+        CVar val = flcc_string(s, (const char *) (buf + *pos), (int) blen);
+        *pos += (int) blen;
+        return val;
+    }
+    FakeluaThrowError((State *) s, "protobuf.decode: unsupported wire type");
+    return flcc_nil();
+}
+
+static void fl_pb_skip_value(FakeluaState *s, const uint8_t *buf, int len, int *pos, int wtype) {
+    if (wtype == 0) { fl_ser_read_varint(s, buf, len, pos); return; }
+    if (wtype == 1) { *pos += 8; return; }
+    if (wtype == 5) { *pos += 4; return; }
+    if (wtype == 2) {
+        uint64_t blen = fl_ser_read_varint(s, buf, len, pos);
+        *pos += (int) blen;
+        return;
+    }
+    FakeluaThrowError((State *) s, "protobuf.decode: unsupported wire type");
+}
+
+static CVar fl_pb_decode_msg_buf(FakeluaState *s, FlPbMessage *msg, const uint8_t *buf, int len, int depth) {
+    if (depth > 64) FakeluaThrowError((State *) s, "protobuf.decode: nesting too deep");
     CVar tbl = fl_table_new(s);
     int pos = 0;
     while (pos < len) {
@@ -309,50 +549,88 @@ static CVar fl_pb_decode_msg_buf(FakeluaState *s, FlPbMessage *msg, const uint8_
         for (int i = 0; i < msg->field_cnt; ++i) {
             if (msg->fields[i].number == fnum) { f = &msg->fields[i]; break; }
         }
-        CVar val = flcc_nil();
-        if (wtype == 0) {
-            uint64_t u = fl_ser_read_varint(s, buf, len, &pos);
-            if (f) {
-                if (f->kind == FL_PB_BOOL) val = flcc_bool(u != 0);
-                else if (f->kind == FL_PB_SINT32 || f->kind == FL_PB_SINT64) val = flcc_int(fl_ser_zigzag_dec(u));
-                else val = flcc_int((int64_t) u);
-            }
-        } else if (wtype == 1) {
-            if (pos + 8 > len) FakeluaThrowError((State *) s, "protobuf.decode: truncated 64-bit");
-            if (f && f->kind == FL_PB_DOUBLE) { double d = 0.0; memcpy(&d, buf + pos, 8); val = flcc_float(d); }
-            else { int64_t iv = 0; memcpy(&iv, buf + pos, 8); val = flcc_int(iv); }
-            pos += 8;
-        } else if (wtype == 5) {
-            if (pos + 4 > len) FakeluaThrowError((State *) s, "protobuf.decode: truncated 32-bit");
-            if (f && f->kind == FL_PB_FLOAT) { float fv = 0.0f; memcpy(&fv, buf + pos, 4); val = flcc_float((double) fv); }
-            else { int32_t iv = 0; memcpy(&iv, buf + pos, 4); val = flcc_int((int64_t) iv); }
-            pos += 4;
-        } else if (wtype == 2) {
+        if (!f) { fl_pb_skip_value(s, buf, len, &pos, wtype); continue; }
+        if (f->is_map) {
+            if (wtype != 2) { fl_pb_skip_value(s, buf, len, &pos, wtype); continue; }
             uint64_t blen = fl_ser_read_varint(s, buf, len, &pos);
             if (blen > (uint64_t) (len - pos)) FakeluaThrowError((State *) s, "protobuf.decode: truncated length-delimited");
-            if (f && f->kind == FL_PB_MESSAGE) {
-                FlPbMessage *sub = fl_pb_find_msg(s, f->type_name);
-                if (sub) val = fl_pb_decode_msg_buf(s, sub, buf + pos, (int) blen);
-                else val = flcc_string(s, (const char *) (buf + pos), (int) blen);
-            } else {
-                val = flcc_string(s, (const char *) (buf + pos), (int) blen);
+            const uint8_t *eb = buf + pos;
+            int elen = (int) blen;
+            pos += elen;
+            CVar map_tbl = fl_table_get_cstr(s, tbl, f->name);
+            if (map_tbl.type_ != VAR_TABLE) {
+                map_tbl = fl_table_new(s);
+                fl_table_rawset(s, cvar_t(tbl), fl_make_cstr(s, f->name), map_tbl);
             }
-            pos += (int) blen;
-        } else {
-            FakeluaThrowError((State *) s, "protobuf.decode: unsupported wire type");
-        }
-        if (f) {
-            if (f->repeated) {
-                CVar arr = fl_table_get_cstr(s, tbl, f->name);
-                if (arr.type_ != VAR_TABLE) {
-                    arr = fl_table_new(s);
-                    fl_table_rawset(s, cvar_t(tbl), fl_make_cstr(s, f->name), arr);
+            int epos = 0;
+            CVar key = flcc_nil();
+            CVar mv = flcc_nil();
+            bool has_key = false, has_val = false;
+            while (epos < elen) {
+                uint64_t etag = fl_ser_read_varint(s, eb, elen, &epos);
+                int ef = (int) (etag >> 3);
+                int ew = (int) (etag & 7);
+                if (ef == 1) {
+                    if (ew != fl_pb_wire_of(f->map_key_kind)) { fl_pb_skip_value(s, eb, elen, &epos, ew); continue; }
+                    key = fl_pb_decode_scalar_at(s, f->map_key_kind, eb, elen, &epos, ew);
+                    has_key = true;
+                } else if (ef == 2) {
+                    int expected = f->map_value_kind == FL_PB_MESSAGE ? 2 : fl_pb_wire_of(f->map_value_kind);
+                    if (ew != expected) { fl_pb_skip_value(s, eb, elen, &epos, ew); continue; }
+                    if (f->map_value_kind == FL_PB_MESSAGE) {
+                        uint64_t sl = fl_ser_read_varint(s, eb, elen, &epos);
+                        FlPbMessage *sub = fl_pb_find_msg(s, f->map_value_type);
+                        if (sub) mv = fl_pb_decode_msg_buf(s, sub, eb + epos, (int) sl, depth + 1);
+                        else mv = flcc_string(s, (const char *) (eb + epos), (int) sl);
+                        epos += (int) sl;
+                    } else {
+                        mv = fl_pb_decode_scalar_at(s, f->map_value_kind, eb, elen, &epos, ew);
+                    }
+                    has_val = true;
+                } else {
+                    fl_pb_skip_value(s, eb, elen, &epos, ew);
                 }
-                int64_t alen = fl_table_rawlen(cvar_t(arr));
-                fl_table_rawset(s, cvar_t(arr), flcc_int(alen + 1), val);
-            } else {
-                fl_table_rawset(s, cvar_t(tbl), fl_make_cstr(s, f->name), val);
             }
+            if (has_key && has_val) fl_table_rawset(s, cvar_t(map_tbl), key, mv);
+            continue;
+        }
+        CVar val = flcc_nil();
+        if (wtype == 2 && f->kind == FL_PB_MESSAGE) {
+            uint64_t blen = fl_ser_read_varint(s, buf, len, &pos);
+            if (blen > (uint64_t) (len - pos)) FakeluaThrowError((State *) s, "protobuf.decode: truncated length-delimited");
+            FlPbMessage *sub = fl_pb_find_msg(s, f->type_name);
+            if (sub) val = fl_pb_decode_msg_buf(s, sub, buf + pos, (int) blen, depth + 1);
+            else val = flcc_string(s, (const char *) (buf + pos), (int) blen);
+            pos += (int) blen;
+        } else if (wtype == 2 && f->repeated && f->kind != FL_PB_STRING && f->kind != FL_PB_BYTES && f->kind != FL_PB_MESSAGE) {
+            uint64_t blen = fl_ser_read_varint(s, buf, len, &pos);
+            if (blen > (uint64_t) (len - pos)) FakeluaThrowError((State *) s, "protobuf.decode: truncated length-delimited");
+            int pend = pos + (int) blen;
+            CVar arr = fl_table_get_cstr(s, tbl, f->name);
+            if (arr.type_ != VAR_TABLE) {
+                arr = fl_table_new(s);
+                fl_table_rawset(s, cvar_t(tbl), fl_make_cstr(s, f->name), arr);
+            }
+            while (pos < pend) {
+                int pw = fl_pb_wire_of(f->kind);
+                CVar elem = fl_pb_decode_scalar_at(s, f->kind, buf, pend, &pos, pw);
+                int64_t alen = fl_table_rawlen(cvar_t(arr));
+                fl_table_rawset(s, cvar_t(arr), flcc_int(alen + 1), elem);
+            }
+            continue;
+        } else {
+            val = fl_pb_decode_scalar_at(s, f->kind, buf, len, &pos, wtype);
+        }
+        if (f->repeated) {
+            CVar arr = fl_table_get_cstr(s, tbl, f->name);
+            if (arr.type_ != VAR_TABLE) {
+                arr = fl_table_new(s);
+                fl_table_rawset(s, cvar_t(tbl), fl_make_cstr(s, f->name), arr);
+            }
+            int64_t alen = fl_table_rawlen(cvar_t(arr));
+            fl_table_rawset(s, cvar_t(arr), flcc_int(alen + 1), val);
+        } else {
+            fl_table_rawset(s, cvar_t(tbl), fl_make_cstr(s, f->name), val);
         }
     }
     return tbl;
@@ -366,7 +644,7 @@ static CVar fl_pb_encode(VarClosure *cl, CVar args) {
     if (!msg) FakeluaThrowError((State *) s, "protobuf.encode: unknown message type");
     StrBuf sb;
     sb.init();
-    fl_pb_encode_msg_buf(s, msg, flcc_arg(args, 1), &sb);
+    fl_pb_encode_msg_buf(s, msg, flcc_arg(args, 1), &sb, 0);
     CVar res = flcc_string(s, sb.data, (int) sb.len);
     sb.destroy();
     return res;
@@ -379,7 +657,7 @@ static CVar fl_pb_decode(VarClosure *cl, CVar args) {
     int bl = 0; const char *bin = fl_check_str_arg(s, args, 1, "protobuf.decode", &bl);
     FlPbMessage *msg = fl_pb_find_msg(s, mname);
     if (!msg) FakeluaThrowError((State *) s, "protobuf.decode: unknown message type");
-    return fl_pb_decode_msg_buf(s, msg, (const uint8_t *) bin, bl);
+    return fl_pb_decode_msg_buf(s, msg, (const uint8_t *) bin, bl, 0);
 }
 
 static CVar fl_pb_types(VarClosure *cl, CVar args) {
@@ -405,7 +683,17 @@ static CVar fl_pb_fields(VarClosure *cl, CVar args) {
     for (int i = 0; i < msg->field_cnt; ++i) {
         CVar ft = fl_table_new(s);
         fl_table_set_cstr(s, ft, "name", msg->fields[i].name);
-        fl_table_set_cstr(s, ft, "type", msg->fields[i].type_name);
+        if (msg->fields[i].is_map) {
+            fl_table_set_cstr(s, ft, "type", "map");
+        } else if (msg->fields[i].kind == FL_PB_ENUM) {
+            fl_table_set_cstr(s, ft, "type", "enum");
+            fl_table_set_cstr(s, ft, "type_name", msg->fields[i].type_name);
+        } else if (msg->fields[i].kind == FL_PB_MESSAGE) {
+            fl_table_set_cstr(s, ft, "type", "message");
+            fl_table_set_cstr(s, ft, "type_name", msg->fields[i].type_name);
+        } else {
+            fl_table_set_cstr(s, ft, "type", msg->fields[i].type_name);
+        }
         fl_table_set_int(s, ft, "number", msg->fields[i].number);
         fl_table_rawset(s, cvar_t(ft), fl_make_cstr(s, "repeated"), flcc_bool(msg->fields[i].repeated));
         fl_table_rawset(s, cvar_t(tbl), flcc_int(i + 1), ft);

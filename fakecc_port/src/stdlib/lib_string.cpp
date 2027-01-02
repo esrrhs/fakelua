@@ -914,6 +914,36 @@ static int fl_pack_item_size(char opt, const char **p) {
     return 0;
 }
 
+
+static bool fl_pack_to_number(CVar v, double *out) {
+    if (v.type_ == VAR_INT) { *out = (double) cvar_i(v); return true; }
+    if (v.type_ == VAR_FLOAT) { *out = cvar_f(v); return true; }
+    if (v.type_ == VAR_STRING && cvar_s(v)) {
+        VarString *vs = cvar_s(v);
+        char tmp[128];
+        if (vs->size_ <= 0 || vs->size_ >= (int) sizeof(tmp)) return false;
+        memcpy(tmp, vs->data_, (size_t) vs->size_);
+        tmp[vs->size_] = 0;
+        char *st = tmp;
+        while (*st == ' ' || *st == '\t' || *st == '\n' || *st == '\r' || *st == '\f' || *st == '\v') st++;
+        if (*st == 0) return false;
+        char *endp = (char *) 0;
+        double d = strtod(st, &endp);
+        if (endp == st) return false;
+        while (*endp == ' ' || *endp == '\t' || *endp == '\n' || *endp == '\r' || *endp == '\f' || *endp == '\v') endp++;
+        if (*endp != 0) return false;
+        *out = d;
+        return true;
+    }
+    return false;
+}
+
+static bool fl_pack_valid_x_next(char sub) {
+    return sub == 'b' || sub == 'B' || sub == 'h' || sub == 'H' || sub == 'l' || sub == 'L' ||
+           sub == 'j' || sub == 'J' || sub == 'T' || sub == 'i' || sub == 'I' ||
+           sub == 'f' || sub == 'd' || sub == 'n' || sub == 'c' || sub == 'z' || sub == 's' || sub == 'x';
+}
+
 static CVar fl_str_packsize(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
     if (!m || m->count < 1) FakeluaThrowError((State *) s, "bad argument #1 to 'string.packsize'");
@@ -928,14 +958,14 @@ static CVar fl_str_packsize(VarClosure *cl, CVar args) {
         if (opt == '!') {
             max_align = fl_pack_get_num(&p, 8);
             if (max_align < 1 || max_align > 16 || (max_align & (max_align - 1)) != 0) {
-                FakeluaThrowError((State *) s, "integral size out of limits in 'string.pack'");
+                FakeluaThrowError((State *) s, "format asks for non-power-of-two alignment");
             }
             continue;
         }
         if (opt == 'z') FakeluaThrowError((State *) s, "variable-length format in 'packsize'");
         if (opt == 's') return flcc_nil();
         if (opt == 'X') {
-            if (p >= end) FakeluaThrowError((State *) s, "invalid 'X' in 'packsize'");
+            if (p >= end || !fl_pack_valid_x_next(*p)) FakeluaThrowError((State *) s, "invalid next option for option 'X'");
             char sub = *p++;
             int al = fl_pack_item_size(sub, &p);
             if (al > max_align) al = max_align;
@@ -973,13 +1003,14 @@ static CVar fl_str_pack(VarClosure *cl, CVar args) {
             max_align = fl_pack_get_num(&p, 8);
             if (max_align < 1 || max_align > 16 || (max_align & (max_align - 1)) != 0) {
                 sb.destroy();
-                FakeluaThrowError((State *) s, "integral size out of limits in 'string.pack'");
+                FakeluaThrowError((State *) s, "format asks for non-power-of-two alignment");
             }
             continue;
         }
         if (opt == 'x') { sb.push_char(0); continue; }
         if (opt == 'X') {
-            if (p < end) {
+            if (p >= end || !fl_pack_valid_x_next(*p)) { sb.destroy(); FakeluaThrowError((State *) s, "invalid next option for option 'X'"); }
+            {
                 char sub = *p++;
                 int al = fl_pack_item_size(sub, &p);
                 if (al > max_align) al = max_align;
@@ -1017,7 +1048,9 @@ static CVar fl_str_pack(VarClosure *cl, CVar args) {
         } else if (opt == 'f') {
             int al = 4 > max_align ? max_align : 4;
             if (al > 1) { while ((int) sb.len % al != 0) sb.push_char(0); }
-            float fv = (float) (v.type_ == VAR_INT ? (double) cvar_i(v) : cvar_f(v));
+            double fvd = 0.0;
+            if (!fl_pack_to_number(v, &fvd)) { sb.destroy(); FakeluaThrowError((State *) s, "bad argument to 'string.pack' (number expected)"); }
+            float fv = (float) fvd;
             unsigned char b4[4];
             memcpy(b4, &fv, 4);
             if (!little) { unsigned char t0 = b4[0]; b4[0] = b4[3]; b4[3] = t0; t0 = b4[1]; b4[1] = b4[2]; b4[2] = t0; }
@@ -1025,7 +1058,8 @@ static CVar fl_str_pack(VarClosure *cl, CVar args) {
         } else if (opt == 'd' || opt == 'n') {
             int al = 8 > max_align ? max_align : 8;
             if (al > 1) { while ((int) sb.len % al != 0) sb.push_char(0); }
-            double dv = (v.type_ == VAR_INT ? (double) cvar_i(v) : cvar_f(v));
+            double dv = 0.0;
+            if (!fl_pack_to_number(v, &dv)) { sb.destroy(); FakeluaThrowError((State *) s, "bad argument to 'string.pack' (number expected)"); }
             unsigned char b8[8];
             memcpy(b8, &dv, 8);
             if (!little) { for (int k = 0; k < 4; ++k) { unsigned char t0 = b8[k]; b8[k] = b8[7 - k]; b8[7 - k] = t0; } }
@@ -1033,6 +1067,7 @@ static CVar fl_str_pack(VarClosure *cl, CVar args) {
         } else if (opt == 'c') {
             int sz = fl_pack_get_num(&p, 0);
             VarString *sv = fl_check_str(s, v, "pack");
+            if (sv->size_ > sz) { sb.destroy(); FakeluaThrowError((State *) s, "string longer than given size"); }
             int copy_n = sv->size_ < sz ? sv->size_ : sz;
             sb.append_n(sv->data_, (size_t) copy_n);
             for (int k = copy_n; k < sz; ++k) sb.push_char(0);
@@ -1065,7 +1100,7 @@ static CVar fl_str_unpack(VarClosure *cl, CVar args) {
     VarString *data = fl_check_str(s, m->vars[1], "unpack");
     int64_t pos = (m->count >= 3 && m->vars[2].type_ != VAR_NIL) ? fl_check_int(s, m->vars[2], "unpack") : 1;
     pos = fl_posrelat(pos, data->size_);
-    if (pos < 1 || pos > data->size_ + 1) FakeluaThrowError((State *) s, "initial position out of string");
+    if (pos < 1 || pos > data->size_ + 1) return flcc_nil();
 
     const char *p = fl_arena_cstr(s, fmt->data_, fmt->size_);
     const char *end = p + fmt->size_;
@@ -1081,10 +1116,21 @@ static CVar fl_str_unpack(VarClosure *cl, CVar args) {
         if (opt == ' ') continue;
         if (opt == '<' || opt == '=') { little = true; continue; }
         if (opt == '>') { little = false; continue; }
-        if (opt == '!') { max_align = fl_pack_get_num(&p, 8); continue; }
-        if (opt == 'x') { idx += 1; continue; }
+        if (opt == '!') {
+            max_align = fl_pack_get_num(&p, 8);
+            if (max_align < 1 || max_align > 16 || (max_align & (max_align - 1)) != 0) {
+                FakeluaThrowError((State *) s, "format asks for non-power-of-two alignment");
+            }
+            continue;
+        }
+        if (opt == 'x') {
+            if (idx + 1 > data->size_) FakeluaThrowError((State *) s, "data string too short");
+            idx += 1;
+            continue;
+        }
         if (opt == 'X') {
-            if (p < end) {
+            if (p >= end || !fl_pack_valid_x_next(*p)) FakeluaThrowError((State *) s, "invalid next option for option 'X'");
+            {
                 char sub = *p++;
                 int al = fl_pack_item_size(sub, &p);
                 if (al > max_align) al = max_align;

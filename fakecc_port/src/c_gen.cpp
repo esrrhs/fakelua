@@ -262,7 +262,14 @@ public:
             if (this->cur->is_vararg) {
                 b->append(" = __fl_vararg;\n");
             } else {
-                b->append(" = (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
+                int vui = this->resolve_upval(this->cur, "...");
+                if (vui >= 0) {
+                    b->append(" = FlLoadUpvalueBox(__cl->upvalues[");
+                    b->append_int(vui);
+                    b->append("]);\n");
+                } else {
+                    b->append(" = (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
+                }
             }
             return;
         }
@@ -386,6 +393,20 @@ public:
                 this->emit_expr_single(e->left, fnv, sizeof(fnv));
             }
             int total_args = e->arg_count + (is_meth ? 1 : 0);
+            if (total_args > 32) {
+                // raw_arg_arr in FlCallClosureArr has 32 slots; C++ fakelua raises here.
+                char arg_names_big[33][32];
+                int bi = 0;
+                if (is_meth) strcpy(arg_names_big[bi++], selfv);
+                for (int i = 0; i < e->arg_count; ++i) {
+                    if (i == e->arg_count - 1) this->emit_expr_raw(e->args[i], arg_names_big[bi], 32);
+                    else this->emit_expr_single(e->args[i], arg_names_big[bi], 32);
+                    bi++;
+                }
+                b->append("FlRaise(_S, \"too many arguments\", &fl_spec_hint);\n");
+                b->append("CVar "); b->append(out_var); b->append(" = (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
+                return;
+            }
             char arg_names[32][32];
             int ai = 0;
             if (is_meth) {
@@ -483,6 +504,13 @@ public:
                 child->body.append("CVar "); child->body.append(child->locals[li].c_name);
                 child->body.append(" = __arg_"); child->body.append_int(i); child->body.append(";\n");
             }
+        }
+        if (fn->is_vararg) {
+            // Box the vararg pack so nested non-vararg functions can capture the outer '...'.
+            int vli = this->add_local(child, "...", true);
+            child->body.append("CVar *"); child->body.append(child->locals[vli].c_name);
+            child->body.append(" = FlAllocUpvalueBox(_S, false); FlStoreUpvalueBox(_S, ");
+            child->body.append(child->locals[vli].c_name); child->body.append(", __fl_vararg);\n");
         }
         this->emit_block(fn->body, false);
         child->body.append("return (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
@@ -1079,7 +1107,6 @@ public:
             "    if (lua_frames) fl_lua_frames = (FlLuaFrame *)lua_frames;\n"
             "    if (lua_depth) fl_lua_depth = lua_depth;\n"
             "    if (const_alloc) fl_const_alloc = (const bool *)const_alloc;\n"
-            "    __fakelua_init_flag__ = true;\n"
             "    return (void *)0;\n"
             "}\n\n"
         );
@@ -1091,6 +1118,7 @@ public:
         snprintf(chunk->c_func_name, sizeof(chunk->c_func_name), "%s_chunk_main", this->fn_prefix);
         this->cur = chunk;
         this->emit_block(root, false);
+        chunk->body.append("__fakelua_init_flag__ = true;\n");
         chunk->body.append("return (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
         this->cur = (CgFuncCtx *) 0;
         if (this->protos.len > 0) out_protos->append_n(this->protos.data, this->protos.len);
@@ -1185,6 +1213,7 @@ public:
         strcpy(chunk->c_func_name, "__flcc_chunk_entry");
         this->cur = chunk;
         this->emit_block(root, false);
+        chunk->body.append("__fakelua_init_flag__ = true;\n");
         chunk->body.append("return (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
         this->cur = (CgFuncCtx *) 0;
 
@@ -1197,7 +1226,6 @@ public:
             "    if (lua_frames) fl_lua_frames = (FlLuaFrame *)lua_frames;\n"
             "    if (lua_depth) fl_lua_depth = lua_depth;\n"
             "    if (const_alloc) fl_const_alloc = (const bool *)const_alloc;\n"
-            "    __fakelua_init_flag__ = true;\n"
             "    return (void *)0;\n"
             "}\n\n"
         );

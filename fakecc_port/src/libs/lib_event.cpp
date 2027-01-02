@@ -87,6 +87,12 @@ CVar fl_event_resolve_cb(FakeluaState *s, const char *name) {
         memcpy(pkg, name, pl);
         pkg[pl] = 0;
         CVar pt = flcc_get_global(s, pkg);
+        if (pt.type_ != VAR_TABLE) {
+            char hbuf[160];
+            hbuf[0] = '\x01';
+            snprintf(hbuf + 1, sizeof(hbuf) - 1, "pkg:%s", pkg);
+            pt = fl_table_rawget(cvar_t(s->globals), flcc_string(s, hbuf, (int) strlen(hbuf)));
+        }
         if (pt.type_ == VAR_TABLE && cvar_t(pt)) {
             CVar fn = fl_table_get_cstr(s, pt, dot + 1);
             if (fn.type_ == VAR_CLOSURE) return fn;
