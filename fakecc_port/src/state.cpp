@@ -75,7 +75,20 @@ typedef struct FakeluaState {
     void *fini_fn;
     char current_package[128];
     int eval_load_counter;
+
+    // Interpreter backend (JIT_INTERP = 2) state
+    void **interp_protos;
+    int interp_proto_count;
+    int interp_proto_cap;
+    CVar entry_interp_cl;
+    void *tbc_head;
 } FakeluaState;
+
+// Forward declarations for interpreter backend (defined in src/interpreter.cpp)
+int fl_interp_compile_string(FakeluaState *s, const char *code, const char *chunk_name);
+CVar fl_interp_call_closure(FakeluaState *s, VarClosure *cl, int argc, const CVar *argv);
+void fl_interp_unwind_tbc(FakeluaState *s, int target_err_depth);
+void fl_interp_free_all(FakeluaState *s);
 
 // Active state pointer for native callbacks (VarClosure doesn't carry State*)
 FakeluaState *g_active_state = (FakeluaState *) 0;
@@ -465,6 +478,9 @@ void fl_throw_val(FakeluaState *s, CVar val, const char *fallback_msg) {
         snprintf(s->last_error, sizeof(s->last_error), "(error object)");
     }
     if (s->err_depth > 0) {
+        if (s->tbc_head) {
+            fl_interp_unwind_tbc(s, s->err_depth);
+        }
         ErrorFrame *ef = &s->err_stack[s->err_depth - 1];
         s->lua_depth = ef->saved_lua_depth;
         s->active_loc = ef->saved_loc;
@@ -590,14 +606,17 @@ CVar FlEvalLoadClosure(State *s_raw, VarClosure *cl, int arg_num, const CVar *ar
     full_code.append("\nend\n");
 
     void *saved_entry = s->entry_fn;
+    CVar saved_interp_cl = s->entry_interp_cl;
     int rc = flcc_compile_string(s, full_code.data, "=(load)", false);
     full_code.destroy();
-    if (rc != 0 || !s->entry_fn) {
+    if (rc != 0 || (s->jit_ctx == 2 ? (s->entry_interp_cl.type_ != VAR_CLOSURE) : !s->entry_fn)) {
         s->entry_fn = saved_entry;
+        s->entry_interp_cl = saved_interp_cl;
         return flcc_nil();
     }
     int rrc = flcc_run_chunk(s, (CVar *) 0);
     s->entry_fn = saved_entry;
+    s->entry_interp_cl = saved_interp_cl;
     if (rrc != 0) {
         return flcc_nil();
     }
@@ -625,10 +644,13 @@ CVar FlEvalLoadClosure(State *s_raw, VarClosure *cl, int arg_num, const CVar *ar
     }
 }
 
-CVar FakeluaInterpCall(State *s, VarClosure *cl, int arg_num, const CVar *args) {
-    (void) cl; (void) arg_num; (void) args;
-    FakeluaThrowError(s, "cross-backend interpreter call is not allowed");
-    return flcc_nil();
+CVar FakeluaInterpCall(State *s_raw, VarClosure *cl, int arg_num, const CVar *args) {
+    FakeluaState *s = (FakeluaState *) s_raw;
+    if (!s) s = g_active_state;
+    if (!s || s->jit_ctx != 2 || !cl || cl->code_str != (const char *) (uintptr_t) 1) {
+        FakeluaThrowError(s_raw, "cross-backend closure call is not allowed");
+    }
+    return fl_interp_call_closure(s, cl, arg_num, args);
 }
 
 static void fl_check_persist_val(FakeluaState *s, CVar val, void **visited, int *vcount, int vmax) {
@@ -868,6 +890,25 @@ CVar FakeluaCallClosureHost(State *s_raw, CVar cl_var, int argc, const CVar *arg
     }
 
     VarClosure *cl = cvar_cl(cl_var);
+    const char *tag = cl->code_str;
+    bool is_native = (tag == (const char *) 0);
+    bool is_interp = (tag == (const char *) (uintptr_t) 1);
+    bool is_gcc = (tag == (const char *) (uintptr_t) 2);
+    if (!is_native) {
+        if (s->jit_ctx == 1 && !is_gcc) {
+            g_active_state = prev_state;
+            FakeluaThrowError((State *) s, "cross-backend closure call is not allowed");
+        }
+        if (s->jit_ctx == 2 && !is_interp) {
+            g_active_state = prev_state;
+            FakeluaThrowError((State *) s, "cross-backend closure call is not allowed");
+        }
+    }
+    if (is_interp) {
+        CVar r = fl_interp_call_closure(s, cl, argc, argv);
+        g_active_state = prev_state;
+        return r;
+    }
     void *addr = cl->func_ptr;
 
     // Flatten VAR_MULTI in last arg
@@ -1940,6 +1981,15 @@ const char *flcc_last_error(FakeluaState *s) {
     return s ? s->last_error : "";
 }
 
+void flcc_set_jit_type(FakeluaState *s, int jit_type) {
+    if (!s) return;
+    if (jit_type == 1 || jit_type == 2) s->jit_ctx = jit_type;
+}
+
+int flcc_get_jit_type(FakeluaState *s) {
+    return s ? s->jit_ctx : 1;
+}
+
 FakeluaState *flcc_new_state(void) {
     FakeluaState *s = (FakeluaState *) calloc(1, sizeof(FakeluaState));
     s->vm_version = 1;
@@ -2009,6 +2059,7 @@ FakeluaState *flcc_new_state(void) {
 
 void flcc_close_state(FakeluaState *s) {
     if (!s) return;
+    fl_interp_free_all(s);
     for (int i = 0; i < s->so_count; ++i) {
         if (s->so_handles[i]) dlclose(s->so_handles[i]);
         if (s->so_paths[i]) {

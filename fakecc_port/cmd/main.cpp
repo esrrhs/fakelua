@@ -8,7 +8,7 @@ static void print_usage(void) {
     printf("  -e <code>         execute inline Lua code\n");
     printf("  --once            run package \"main\" init() + fini() lifecycle once\n");
     printf("  --aot_out=<exe>   AOT compile scripts into a standalone executable\n");
-    printf("  --jit_type=1      accepted for C++ flua CLI compatibility (GCC JIT)\n");
+    printf("  --jit_type=n      1=GCC JIT (default), 2=Interpreter (matches C++ flua)\n");
     printf("  --dump-c          print generated C99 code and exit\n");
     printf("  -v, --version     print version\n");
     printf("  -h, --help        print this help\n");
@@ -75,6 +75,7 @@ int main(int argc, char **argv) {
     const char *aot_out = (const char *) 0;
     bool dump_c = false;
     bool once_mode = false;
+    int jit_type = 1;
 
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
@@ -83,12 +84,20 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(a, "-v") == 0 || strcmp(a, "--version") == 0) {
-            printf("flua (fakecc_port, GCC JIT backend, Lua 5.4)\n");
+            printf("flua (fakecc_port, GCC JIT + Interpreter backends, Lua 5.4)\n");
             return 0;
         }
         if (strcmp(a, "--dump-c") == 0) { dump_c = true; continue; }
         if (strcmp(a, "--once") == 0) { once_mode = true; continue; }
-        if (strncmp(a, "--jit_type=", 11) == 0 || strncmp(a, "--log_level=", 12) == 0) continue;
+        if (strncmp(a, "--jit_type=", 11) == 0) {
+            jit_type = (int) strtoll(a + 11, (char **) 0, 10);
+            if (jit_type != 1 && jit_type != 2) {
+                fprintf(stderr, "flua: invalid or unavailable --jit_type=%d (supported: 1=GCC JIT, 2=Interpreter)\n", jit_type);
+                return 1;
+            }
+            continue;
+        }
+        if (strncmp(a, "--log_level=", 12) == 0) continue;
         if (strncmp(a, "--aot_out=", 10) == 0) { aot_out = a + 10; continue; }
         if (strcmp(a, "--aot_out") == 0 && i + 1 < argc) { aot_out = argv[++i]; continue; }
         if (strcmp(a, "-e") == 0) {
@@ -123,6 +132,7 @@ int main(int argc, char **argv) {
     }
 
     FakeluaState *s = flcc_new_state();
+    flcc_set_jit_type(s, jit_type);
     bool saw_pkg_main = false;
 
     if (eval_code) {
