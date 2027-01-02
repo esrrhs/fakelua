@@ -39,7 +39,7 @@ function fini()
 end
 EOF
     local cpp_out port_out
-    cpp_out="$("$CPP_FLUA" "$script" --once --jit_type=1 2>&1)" || {
+    cpp_out="$("$CPP_FLUA" "$script" --once --jit_type=$JIT_TYPE 2>&1)" || {
         echo "FAIL [$name]: C++ flua failed: $cpp_out"
         FAIL=$((FAIL + 1))
         return
@@ -60,7 +60,7 @@ EOF
     fi
 }
 
-echo "=== Section 1: Lua 5.4 Standard Library Parity vs C++ flua (--jit_type=1) ==="
+echo "=== Section 1: Lua 5.4 Standard Library Parity vs C++ flua (--jit_type=$JIT_TYPE) ==="
 
 run_parity "stdlib_string_basic_and_metatable" '
     local s = "Hello, Lua 5.4!"
