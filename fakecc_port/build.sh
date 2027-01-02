@@ -4,7 +4,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_DIR="$SCRIPT_DIR/build"
-FAKECC="${FAKECC:-/workspace/github/fakecc/.worktrees/fix-o2-iotype-miscompile/build/fakecc}"
+if [ -z "${FAKECC:-}" ]; then
+    if [ -x /workspace/github/fakecc/.worktrees/fix-o2-iotype-miscompile/build/fakecc ]; then
+        FAKECC=/workspace/github/fakecc/.worktrees/fix-o2-iotype-miscompile/build/fakecc
+    elif FAKECC_PATH="$(command -v fakecc 2>/dev/null)"; then
+        FAKECC="$FAKECC_PATH"
+    else
+        FAKECC=/workspace/github/fakecc/build/fakecc
+    fi
+fi
 
 if [ ! -x "$FAKECC" ]; then
     echo "error: FAKECC binary not found or not executable: $FAKECC" >&2
