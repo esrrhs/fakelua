@@ -657,6 +657,14 @@ FakeLua 内置完整的纯 Lua 自举编译前端与编译驱动（`selfhost/src
 
 命令行用法、打包目录结构与洁净室验证详见 [selfhost/README.zh.md](selfhost/README.zh.md)。
 
+## FakeCC 移植版
+
+[`fakecc_port/`](fakecc_port/README.md) 是使用与 [FakeCC](https://github.com/esrrhs/fakecc) 兼容的 `.cpp` 方言编写的 FakeLua 移植版。它复用 FakeLua 的 C 运行时源码，并通过 GCC JIT 后端将 Lua 脚本编译为原生代码。
+
+- **库支持**：完整的 Lua 5.4 标准库，以及 `fakecc_port/src/libs/` 中的全部 23 个扩展模块，可选的系统库按需加载。
+- **使用接口**：`fakecc_port/build/flua` 命令行宿主、提前编译（`--aot_out`），以及提供 C 嵌入 API 的 `libfakelua_cc.a` 静态库。
+- **构建与测试**：FakeCC 版本要求、构建与使用说明、嵌入方式，以及与 C++ 实现的对拍测试，详见 [fakecc_port/README.md](fakecc_port/README.md)。
+
 ## 性能基准
 
 对比 Lua 5.4、FakeLua TCC、FakeLua GCC，覆盖 Fibonacci、GCD、快速幂、线性求和、冒泡排序、筛质数等 11 类算法（Release `-O3` 模式）：

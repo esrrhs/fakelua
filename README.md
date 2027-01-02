@@ -679,6 +679,14 @@ FakeLua includes a complete pure-Lua self-hosted compiler and `flua` script host
 
 See [selfhost/README.md](selfhost/README.md) for CLI options, packaging layout, and clean-room verification details.
 
+## FakeCC Port
+
+[`fakecc_port/`](fakecc_port/README.md) is a port of FakeLua written in the [FakeCC](https://github.com/esrrhs/fakecc)-compatible `.cpp` dialect. It reuses FakeLua's C runtime sources and compiles Lua scripts to native code through a GCC JIT backend.
+
+- **Libraries**: full Lua 5.4 standard library plus all 23 extension modules in `fakecc_port/src/libs/`, with optional system libraries loaded on demand.
+- **Interfaces**: the `fakecc_port/build/flua` command-line host, ahead-of-time compilation (`--aot_out`), and the `libfakelua_cc.a` static library with a C embedding API.
+- **Build and test**: see [fakecc_port/README.md](fakecc_port/README.md) for FakeCC requirements, build and usage instructions, embedding, and parity tests against the C++ implementation.
+
 ## Performance Benchmarks
 
 Comparing Lua 5.4, FakeLua TCC, FakeLua GCC across 11 algorithms (Release `-O3` mode):
