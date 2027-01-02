@@ -15,23 +15,102 @@ static CVar fl_make_chunk_closure(FakeluaState *s, void *entry_ptr) {
 
 static CVar fl_bi_load(VarClosure *cl, CVar args) {
     (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
-    if (!m || m->count < 1 || m->vars[0].type_ != VAR_STRING || !cvar_s(m->vars[0])) {
+    if (!m || m->count < 1) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'load' (string expected)");
     }
-    const char *code = fl_cvar_cstr(s, m->vars[0], (int *) 0);
-    const char *name = (m->count >= 2 && m->vars[1].type_ == VAR_STRING && cvar_s(m->vars[1]))
-                           ? fl_cvar_cstr(s, m->vars[1], (int *) 0) : "=(load)";
-    void *saved_entry = s->entry_fn;
-    int rc = flcc_compile_string(s, code, name, false);
-    void *new_entry = s->entry_fn;
-    s->entry_fn = saved_entry;
-    if (rc != 0 || !new_entry) {
-        CVar res = FakeluaAllocMultiCVar((State *) s, 2);
-        cvar_m(res)->vars[0] = flcc_nil();
-        cvar_m(res)->vars[1] = fl_make_cstr(s, s->last_error);
-        return res;
+    CVar v0 = m->vars[0];
+    if (v0.type_ == VAR_INT || v0.type_ == VAR_FLOAT) {
+        v0 = fl_value_to_string(s, v0);
     }
-    return fl_make_chunk_closure(s, new_entry);
+    if (v0.type_ != VAR_STRING || !cvar_s(v0)) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'load' (string expected)");
+    }
+    VarString *vs = cvar_s(v0);
+    const char *data = vs->data_;
+    int len = vs->size_;
+    if (len <= 0) return flcc_nil();
+
+    int upval_cnt = 0;
+    int exp_arg_cnt = 0;
+    bool is_varg = true;
+    CVar saved_uvs[64];
+    int saved_uv_n = 0;
+    int code_off = 0;
+
+    if (len >= 4 && memcmp(data, "\x1bLua", 4) == 0) {
+        int idx = 4;
+        if (idx + 3 <= len) {
+            upval_cnt = (int) (unsigned char) data[idx++];
+            exp_arg_cnt = (int) (unsigned char) data[idx++];
+            is_varg = (data[idx++] != 0);
+            for (int i = 0; i < upval_cnt && idx < len; ++i) {
+                int t = (int) (unsigned char) data[idx++];
+                CVar uv = flcc_nil();
+                if (t == VAR_INT && idx + 8 <= len) {
+                    int64_t iv = 0;
+                    memcpy(&iv, data + idx, 8);
+                    idx += 8;
+                    uv = flcc_int(iv);
+                } else if (t == VAR_FLOAT && idx + 8 <= len) {
+                    double dv = 0.0;
+                    memcpy(&dv, data + idx, 8);
+                    idx += 8;
+                    uv = flcc_float(dv);
+                } else if (t == VAR_BOOL && idx < len) {
+                    uv = flcc_bool(data[idx++] != 0);
+                } else if (t == VAR_STRING && idx + 4 <= len) {
+                    uint32_t slen = 0;
+                    memcpy(&slen, data + idx, 4);
+                    idx += 4;
+                    if ((int64_t) slen <= (int64_t) (len - idx)) {
+                        VarString *sv = (VarString *) FakeluaAlloc((State *) s, sizeof(VarString) + (size_t) slen, true);
+                        sv->size_ = (int) slen;
+                        sv->hash_ = 0;
+                        if (slen > 0) memcpy(sv->data_, data + idx, (size_t) slen);
+                        uv = cvar_from_s(sv);
+                        idx += (int) slen;
+                    }
+                }
+                if (saved_uv_n < 64) saved_uvs[saved_uv_n++] = uv;
+            }
+        }
+        code_off = idx;
+    }
+
+    int code_len = len - code_off;
+    StrBuf code_buf;
+    code_buf.init_cap((size_t) code_len + 16);
+    if (code_len > 0) {
+        code_buf.append_n(data + code_off, (size_t) code_len);
+    }
+
+    StrBuf wrap_buf;
+    wrap_buf.init_cap(code_buf.len + 16);
+    if (code_buf.len > 0) {
+        if (!strstr(code_buf.data, "function") && !strstr(code_buf.data, "return")) {
+            wrap_buf.append("return ");
+        }
+        wrap_buf.append_n(code_buf.data, code_buf.len);
+    }
+    code_buf.destroy();
+
+    char *saved_code = (char *) FakeluaAlloc((State *) s, wrap_buf.len + 1, true);
+    if (wrap_buf.len > 0) memcpy(saved_code, wrap_buf.data, wrap_buf.len);
+    saved_code[wrap_buf.len] = 0;
+    wrap_buf.destroy();
+
+    VarClosure *out_cl = (VarClosure *) FakeluaAlloc((State *) s, sizeof(VarClosure) + (size_t) upval_cnt * sizeof(CVar *), true);
+    out_cl->func_ptr = (void *) 0;
+    out_cl->upvalue_count = upval_cnt;
+    out_cl->expected_arg_count = exp_arg_cnt;
+    out_cl->is_vararg = is_varg;
+    out_cl->code_str = saved_code;
+    for (int i = 0; i < upval_cnt; ++i) {
+        CVar *u = (CVar *) FakeluaAlloc((State *) s, sizeof(CVar), true);
+        *u = (i < saved_uv_n) ? saved_uvs[i] : flcc_nil();
+        out_cl->upvalues[i] = u;
+    }
+    return cvar_from_cl(out_cl);
 }
 
 static CVar fl_bi_loadfile(VarClosure *cl, CVar args) {
@@ -177,6 +256,7 @@ void fl_register_lib_package(FakeluaState *s) {
     flcc_set_global(s, "package", pkg);
     flcc_register_cfunc(s, "require", fl_bi_require);
     flcc_register_cfunc(s, "load", fl_bi_load);
+    flcc_register_cfunc(s, "loadstring", fl_bi_load);
     flcc_register_cfunc(s, "loadfile", fl_bi_loadfile);
     flcc_register_cfunc(s, "dofile", fl_bi_dofile);
 }

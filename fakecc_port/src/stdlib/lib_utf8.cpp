@@ -270,7 +270,7 @@ static CVar fl_utf8_codes(VarClosure *cl, CVar args) {
     VarString *vs = fl_utf8_check_str(s, m->vars[0], "utf8.codes");
     bool lax = (m->count >= 2 && fl_is_truthy(m->vars[1]));
     CVar res = FakeluaAllocMultiCVar((State *) s, 3);
-    cvar_m(res)->vars[0] = fl_make_native_closure(s, lax ? fl_utf8_codes_iter_lax : fl_utf8_codes_iter);
+    cvar_m(res)->vars[0] = fl_make_native_iter_closure(s, lax ? fl_utf8_codes_iter_lax : fl_utf8_codes_iter);
     cvar_m(res)->vars[1] = flcc_string(s, vs->data_, vs->size_);
     cvar_m(res)->vars[2] = flcc_nil();
     return res;

@@ -543,7 +543,7 @@ static CVar fl_str_gmatch(VarClosure *cl, CVar args) {
     fl_table_rawset(s, cvar_t(st), flcc_int(4), flcc_int(-1));
 
     CVar res = FakeluaAllocMultiCVar((State *) s, 3);
-    cvar_m(res)->vars[0] = fl_make_native_closure(s, fl_gmatch_iter);
+    cvar_m(res)->vars[0] = fl_make_native_iter_closure(s, fl_gmatch_iter);
     cvar_m(res)->vars[1] = st;
     cvar_m(res)->vars[2] = flcc_nil();
     return res;
@@ -1277,14 +1277,13 @@ static CVar fl_str_join(VarClosure *cl, CVar args) {
     if (!m || m->count < 1 || m->vars[0].type_ != VAR_TABLE || !cvar_t(m->vars[0])) {
         FakeluaThrowError((State *) s, "bad argument #1 to 'string.join' (table expected)");
     }
-    VarTable *t = cvar_t(m->vars[0]);
-    const char *sep = "";
-    int sep_len = 0;
-    if (m->count >= 2 && m->vars[1].type_ != VAR_NIL) {
-        VarString *sv = fl_check_str(s, m->vars[1], "join");
-        sep = sv->data_;
-        sep_len = sv->size_;
+    if (m->count < 2) {
+        FakeluaThrowError((State *) s, "bad argument #2 to 'string.join' (string expected)");
     }
+    VarTable *t = cvar_t(m->vars[0]);
+    VarString *sv = fl_check_str(s, m->vars[1], "join");
+    const char *sep = sv->data_;
+    int sep_len = sv->size_;
     int64_t n = fl_table_rawlen(t);
     StrBuf sb;
     sb.init();
@@ -1400,6 +1399,54 @@ static CVar fl_str_icontains(VarClosure *cl, CVar args) {
     return flcc_bool(false);
 }
 
+static CVar fl_str_dump(VarClosure *cl, CVar args) {
+    (void) cl; FakeluaState *s = g_active_state; VarMulti *m = cvar_m(args);
+    if (!m || m->count < 1 || m->vars[0].type_ != VAR_CLOSURE || !cvar_cl(m->vars[0])) {
+        FakeluaThrowError((State *) s, "bad argument #1 to 'string.dump' (function expected)");
+    }
+    VarClosure *fn = cvar_cl(m->vars[0]);
+    StrBuf payload;
+    payload.init_cap(64);
+    payload.append_n("\x1bLua", 4);
+    payload.push_char((char) fn->upvalue_count);
+    payload.push_char((char) fn->expected_arg_count);
+    payload.push_char(fn->is_vararg ? 1 : 0);
+
+    for (int i = 0; i < fn->upvalue_count; ++i) {
+        if (fn->upvalues[i]) {
+            CVar uv = *fn->upvalues[i];
+            payload.push_char((char) uv.type_);
+            if (uv.type_ == VAR_INT) {
+                int64_t v = cvar_i(uv);
+                payload.append_n((const char *) &v, 8);
+            } else if (uv.type_ == VAR_FLOAT) {
+                double v = cvar_f(uv);
+                payload.append_n((const char *) &v, 8);
+            } else if (uv.type_ == VAR_BOOL) {
+                payload.push_char(cvar_b(uv) ? 1 : 0);
+            } else if (uv.type_ == VAR_STRING) {
+                VarString *vs = cvar_s(uv);
+                uint32_t slen = vs ? (uint32_t) vs->size_ : 0u;
+                payload.append_n((const char *) &slen, 4);
+                if (vs && slen > 0) payload.append_n(vs->data_, (size_t) slen);
+            } else if (uv.type_ != VAR_NIL) {
+                payload.destroy();
+                FakeluaThrowError((State *) s, "string.dump: cannot dump upvalue of non-scalar type");
+            }
+        } else {
+            payload.push_char((char) VAR_NIL);
+        }
+    }
+
+    if (fn->func_ptr == (void *) 0 && (uintptr_t) fn->code_str > 5) {
+        payload.append(fn->code_str);
+    }
+
+    CVar res = flcc_string(s, payload.data, (int) payload.len);
+    payload.destroy();
+    return res;
+}
+
 void fl_register_lib_string(FakeluaState *s) {
     CVar t = flcc_get_global(s, "string");
     if (t.type_ != VAR_TABLE) t = fl_table_new(s);
@@ -1416,6 +1463,7 @@ void fl_register_lib_string(FakeluaState *s) {
     fl_table_rawset(s, st, fl_make_cstr(s, "gmatch"), fl_make_native_closure(s, fl_str_gmatch));
     fl_table_rawset(s, st, fl_make_cstr(s, "gsub"), fl_make_native_closure(s, fl_str_gsub));
     fl_table_rawset(s, st, fl_make_cstr(s, "format"), fl_make_native_closure(s, fl_str_format));
+    fl_table_rawset(s, st, fl_make_cstr(s, "dump"), fl_make_native_closure(s, fl_str_dump));
     fl_table_rawset(s, st, fl_make_cstr(s, "pack"), fl_make_native_closure(s, fl_str_pack));
     fl_table_rawset(s, st, fl_make_cstr(s, "unpack"), fl_make_native_closure(s, fl_str_unpack));
     fl_table_rawset(s, st, fl_make_cstr(s, "packsize"), fl_make_native_closure(s, fl_str_packsize));

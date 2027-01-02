@@ -497,7 +497,7 @@ public:
             int li = this->add_local(child, fn->params[i], boxed);
             if (boxed) {
                 child->body.append("CVar *"); child->body.append(child->locals[li].c_name);
-                child->body.append(" = FlAllocUpvalueBox(_S, false); FlStoreUpvalueBox(_S, ");
+                child->body.append(" = FlAllocUpvalueBox(_S, FlInConstInit()); FlStoreUpvalueBox(_S, ");
                 child->body.append(child->locals[li].c_name); child->body.append(", __arg_");
                 child->body.append_int(i); child->body.append(");\n");
             } else {
@@ -509,7 +509,7 @@ public:
             // Box the vararg pack so nested non-vararg functions can capture the outer '...'.
             int vli = this->add_local(child, "...", true);
             child->body.append("CVar *"); child->body.append(child->locals[vli].c_name);
-            child->body.append(" = FlAllocUpvalueBox(_S, false); FlStoreUpvalueBox(_S, ");
+            child->body.append(" = FlAllocUpvalueBox(_S, FlInConstInit()); FlStoreUpvalueBox(_S, ");
             child->body.append(child->locals[vli].c_name); child->body.append(", __fl_vararg);\n");
         }
         this->emit_block(fn->body, false);
@@ -655,7 +655,7 @@ public:
                 if (st->name_attrs && st->name_attrs[i] == 2) this->cur->locals[li].is_close = true;
                 if (boxed) {
                     b->append("CVar *"); b->append(this->cur->locals[li].c_name);
-                    b->append(" = FlAllocUpvalueBox(_S, false); FlStoreUpvalueBox(_S, ");
+                    b->append(" = FlAllocUpvalueBox(_S, FlInConstInit()); FlStoreUpvalueBox(_S, ");
                     b->append(this->cur->locals[li].c_name); b->append(", ");
                     b->append(rhs_arr); b->append("["); b->append_int(i); b->append("]);\n");
                 } else {
@@ -718,7 +718,7 @@ public:
                 int li = this->add_local(this->cur, st->str, boxed);
                 if (boxed) {
                     b->append("CVar *"); b->append(this->cur->locals[li].c_name);
-                    b->append(" = FlAllocUpvalueBox(_S, false);\n");
+                    b->append(" = FlAllocUpvalueBox(_S, FlInConstInit());\n");
                 } else {
                     b->append("CVar "); b->append(this->cur->locals[li].c_name);
                     b->append(" = (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
@@ -868,7 +868,7 @@ public:
             bool boxed = this->name_in_nested_func_block(st->body, st->str, false);
             int li = this->add_local(this->cur, st->str, boxed);
             if (boxed) {
-                b->append("    CVar *"); b->append(this->cur->locals[li].c_name); b->append(" = FlAllocUpvalueBox(_S, false);\n");
+                b->append("    CVar *"); b->append(this->cur->locals[li].c_name); b->append(" = FlAllocUpvalueBox(_S, FlInConstInit());\n");
                 b->append("    FlStoreUpvalueBox(_S, "); b->append(this->cur->locals[li].c_name); b->append(", ");
                 b->append(is_int_v); b->append(" ? (CVar){.type_ = VAR_INT, .flag_ = 0, .data_.i = "); b->append(ci_v);
                 b->append("} : (CVar){.type_ = VAR_FLOAT, .flag_ = 0, .data_.f = "); b->append(cf_v); b->append("});\n");
@@ -913,7 +913,7 @@ public:
                 int li = this->add_local(this->cur, st->names[i], boxed);
                 if (boxed) {
                     b->append("    CVar *"); b->append(this->cur->locals[li].c_name);
-                    b->append(" = FlAllocUpvalueBox(_S, false); FlStoreUpvalueBox(_S, ");
+                    b->append(" = FlAllocUpvalueBox(_S, FlInConstInit()); FlStoreUpvalueBox(_S, ");
                     b->append(this->cur->locals[li].c_name); b->append(", "); b->append(vals_arr); b->append("["); b->append_int(i); b->append("]);\n");
                 } else {
                     b->append("    CVar "); b->append(this->cur->locals[li].c_name);
@@ -1031,6 +1031,216 @@ public:
         }
     }
 
+    bool name_in_expr_list(AstExpr **list, int count, const char *name) {
+        if (!list || count <= 0) return false;
+        for (int i = 0; i < count; ++i) {
+            if (this->name_in_nested_func_expr(list[i], name, true)) return true;
+        }
+        return false;
+    }
+
+    bool top_stmt_defines_local(AstStmt *st, const char *name) {
+        if (!st || !name) return false;
+        if (st->kind == STMT_LOCAL) {
+            for (int i = 0; i < st->name_count; ++i) {
+                if (st->names[i] && strcmp(st->names[i], name) == 0) return true;
+            }
+        } else if (st->kind == STMT_FUNC && st->is_local && st->str) {
+            if (strcmp(st->str, name) == 0) return true;
+        }
+        return false;
+    }
+
+    void emit_top_level_block(AstBlock *root) {
+        if (!root) return;
+        StrBuf *b = &this->cur->body;
+        int n = root->count;
+
+        // Pass 0: pick up package declaration first so hoisted global functions register under the right package
+        for (int i = 0; i < n; ++i) {
+            AstStmt *st = root->stmts[i];
+            if (st->kind == STMT_PACKAGE && st->str) {
+                snprintf(this->pkg_name, sizeof(this->pkg_name), "%s", st->str);
+            }
+        }
+
+        // Pre-scan labels at top level
+        int saved_lbls = this->cur->lbl_count;
+        for (int i = 0; i < n; ++i) {
+            if (root->stmts[i]->kind == STMT_LABEL && this->cur->lbl_count < 64) {
+                int idx = this->cur->lbl_count++;
+                snprintf(this->cur->lbl_names[idx], 64, "%s", root->stmts[i]->str);
+                this->cur->lbl_ids[idx] = this->alloc_lbl_id();
+                this->cur->lbl_depths[idx] = this->cur->scope_depth;
+            }
+        }
+
+        int *pre_local_func_li = (int *) malloc((size_t) (n > 0 ? n : 1) * sizeof(int));
+        bool *hoisted_global_fn = (bool *) calloc((size_t) (n > 0 ? n : 1), sizeof(bool));
+        for (int i = 0; i < n; ++i) pre_local_func_li[i] = -1;
+
+        // Pass 1: Pre-declare top-level local functions for same-file mutual recursion / forward visibility
+        for (int i = 0; i < n; ++i) {
+            AstStmt *st = root->stmts[i];
+            if (st->kind == STMT_FUNC && st->is_local && st->str) {
+                bool earlier_def = false;
+                for (int j = 0; j < i; ++j) {
+                    if (this->top_stmt_defines_local(root->stmts[j], st->str)) { earlier_def = true; break; }
+                }
+                if (!earlier_def) {
+                    int li = this->add_local(this->cur, st->str, true);
+                    b->append("CVar *"); b->append(this->cur->locals[li].c_name);
+                    b->append(" = FlAllocUpvalueBox(_S, FlInConstInit());\n");
+                    pre_local_func_li[i] = li;
+                }
+            }
+        }
+
+        // Pass 2: Identify top-level global functions referenced by an earlier top-level statement
+        bool any_hoisted = false;
+        for (int i = 0; i < n; ++i) {
+            AstStmt *st = root->stmts[i];
+            if (st->kind == STMT_FUNC && !st->is_local && st->func_target && st->func_target->kind == EXPR_IDENT && st->func_target->sval) {
+                AstBlock prefix;
+                prefix.stmts = root->stmts;
+                prefix.count = i;
+                prefix.cap = i;
+                if (this->name_in_nested_func_block(&prefix, st->func_target->sval, true)) {
+                    hoisted_global_fn[i] = true;
+                    any_hoisted = true;
+                }
+            }
+        }
+
+        // Pass 3: If any global function is hoisted, pre-declare preceding STMT_LOCAL vars captured by it
+        int *pre_local_stmt_idx = (int *) 0;
+        int *pre_local_var_idx = (int *) 0;
+        int *pre_local_li = (int *) 0;
+        int pre_local_count = 0;
+        int pre_local_cap = 0;
+
+        if (any_hoisted) {
+            for (int i = 0; i < n; ++i) {
+                AstStmt *st = root->stmts[i];
+                if (st->kind != STMT_LOCAL) continue;
+                for (int k = 0; k < st->name_count; ++k) {
+                    const char *vname = st->names[k];
+                    if (!vname) continue;
+                    // Do not pre-declare if shadowed or referenced in its own RHS (e.g. local print = print)
+                    if (this->name_in_expr_list(st->rhs, st->rhs_count, vname)) continue;
+                    bool earlier_def = false;
+                    for (int j = 0; j < i; ++j) {
+                        if (this->top_stmt_defines_local(root->stmts[j], vname)) { earlier_def = true; break; }
+                    }
+                    if (earlier_def) continue;
+                    bool captured_by_hoisted = false;
+                    for (int f = i + 1; f < n; ++f) {
+                        if (hoisted_global_fn[f] && this->name_in_nested_func_expr(root->stmts[f]->func_expr, vname, false)) {
+                            captured_by_hoisted = true;
+                            break;
+                        }
+                    }
+                    if (captured_by_hoisted) {
+                        int li = this->add_local(this->cur, vname, true);
+                        if (st->name_attrs && st->name_attrs[k] == 1) this->cur->locals[li].is_const = true;
+                        if (st->name_attrs && st->name_attrs[k] == 2) this->cur->locals[li].is_close = true;
+                        b->append("CVar *"); b->append(this->cur->locals[li].c_name);
+                        b->append(" = FlAllocUpvalueBox(_S, FlInConstInit());\n");
+                        if (pre_local_count >= pre_local_cap) {
+                            pre_local_cap = pre_local_cap ? pre_local_cap * 2 : 8;
+                            pre_local_stmt_idx = (int *) realloc(pre_local_stmt_idx, (size_t) pre_local_cap * sizeof(int));
+                            pre_local_var_idx = (int *) realloc(pre_local_var_idx, (size_t) pre_local_cap * sizeof(int));
+                            pre_local_li = (int *) realloc(pre_local_li, (size_t) pre_local_cap * sizeof(int));
+                        }
+                        pre_local_stmt_idx[pre_local_count] = i;
+                        pre_local_var_idx[pre_local_count] = k;
+                        pre_local_li[pre_local_count] = li;
+                        pre_local_count++;
+                    }
+                }
+            }
+
+            // Emit hoisted global functions now
+            for (int i = 0; i < n; ++i) {
+                if (!hoisted_global_fn[i]) continue;
+                AstStmt *st = root->stmts[i];
+                char fv[32];
+                this->emit_expr_single(st->func_expr, fv, sizeof(fv));
+                if (this->pkg_name[0] != 0) {
+                    b->append("FakeluaSetPkgFunc(_S, ");
+                    b->append_c_escaped(this->pkg_name, strlen(this->pkg_name));
+                    b->append(", ");
+                    b->append_c_escaped(st->func_target->sval, (size_t) st->func_target->slen);
+                    b->append(", "); b->append(fv); b->append(");\n");
+                } else {
+                    this->emit_store_target(st->func_target, fv);
+                }
+            }
+        }
+
+        // Pass 4: Emit all top-level statements in order
+        for (int i = 0; i < n; ++i) {
+            AstStmt *st = root->stmts[i];
+            if (hoisted_global_fn[i]) continue;
+            if (st->kind == STMT_FUNC && st->is_local && pre_local_func_li[i] >= 0) {
+                char fv[32];
+                this->emit_expr_single(st->func_expr, fv, sizeof(fv));
+                b->append("FlStoreUpvalueBox(_S, ");
+                b->append(this->cur->locals[pre_local_func_li[i]].c_name);
+                b->append(", "); b->append(fv); b->append(");\n");
+                continue;
+            }
+            if (st->kind == STMT_LOCAL && pre_local_count > 0) {
+                bool any_pre = false;
+                for (int p = 0; p < pre_local_count; ++p) {
+                    if (pre_local_stmt_idx[p] == i) { any_pre = true; break; }
+                }
+                if (any_pre) {
+                    char rhs_arr[32];
+                    snprintf(rhs_arr, sizeof(rhs_arr), "_lr%d", this->alloc_var_id());
+                    this->emit_rhs_expand(st->rhs, st->rhs_count, st->name_count, rhs_arr);
+                    AstBlock tail;
+                    tail.stmts = root->stmts + i + 1;
+                    tail.count = root->count - (i + 1);
+                    tail.cap = tail.count;
+                    for (int k = 0; k < st->name_count; ++k) {
+                        int found_li = -1;
+                        for (int p = 0; p < pre_local_count; ++p) {
+                            if (pre_local_stmt_idx[p] == i && pre_local_var_idx[p] == k) { found_li = pre_local_li[p]; break; }
+                        }
+                        if (found_li >= 0) {
+                            b->append("FlStoreUpvalueBox(_S, "); b->append(this->cur->locals[found_li].c_name);
+                            b->append(", "); b->append(rhs_arr); b->append("["); b->append_int(k); b->append("]);\n");
+                        } else {
+                            bool boxed = this->name_in_nested_func_block(&tail, st->names[k], false);
+                            int li = this->add_local(this->cur, st->names[k], boxed);
+                            if (st->name_attrs && st->name_attrs[k] == 1) this->cur->locals[li].is_const = true;
+                            if (st->name_attrs && st->name_attrs[k] == 2) this->cur->locals[li].is_close = true;
+                            if (boxed) {
+                                b->append("CVar *"); b->append(this->cur->locals[li].c_name);
+                                b->append(" = FlAllocUpvalueBox(_S, FlInConstInit()); FlStoreUpvalueBox(_S, ");
+                                b->append(this->cur->locals[li].c_name); b->append(", ");
+                                b->append(rhs_arr); b->append("["); b->append_int(k); b->append("]);\n");
+                            } else {
+                                b->append("CVar "); b->append(this->cur->locals[li].c_name);
+                                b->append(" = "); b->append(rhs_arr); b->append("["); b->append_int(k); b->append("];\n");
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            this->emit_stmt(st, root, i);
+        }
+
+        this->cur->lbl_count = saved_lbls;
+        free(pre_local_func_li);
+        free(hoisted_global_fn);
+        if (pre_local_stmt_idx) free(pre_local_stmt_idx);
+        if (pre_local_var_idx) free(pre_local_var_idx);
+        if (pre_local_li) free(pre_local_li);
+    }
+
 
     void emit_runtime_preamble(StrBuf *out) {
         out->append_n((const char *) kRtStdHosted_data, (size_t) kRtStdHosted_len);
@@ -1117,7 +1327,7 @@ public:
         chunk->body.init_cap(4096);
         snprintf(chunk->c_func_name, sizeof(chunk->c_func_name), "%s_chunk_main", this->fn_prefix);
         this->cur = chunk;
-        this->emit_block(root, false);
+        this->emit_top_level_block(root);
         chunk->body.append("__fakelua_init_flag__ = true;\n");
         chunk->body.append("return (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
         this->cur = (CgFuncCtx *) 0;
@@ -1212,7 +1422,7 @@ public:
         chunk->body.init_cap(4096);
         strcpy(chunk->c_func_name, "__flcc_chunk_entry");
         this->cur = chunk;
-        this->emit_block(root, false);
+        this->emit_top_level_block(root);
         chunk->body.append("__fakelua_init_flag__ = true;\n");
         chunk->body.append("return (CVar){.type_ = VAR_NIL, .flag_ = 0, .data_.i = 0};\n");
         this->cur = (CgFuncCtx *) 0;
