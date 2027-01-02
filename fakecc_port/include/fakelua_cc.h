@@ -41,7 +41,14 @@ typedef CVar (*FakeluaCFunc)(VarClosure *cl, CVar args_multi);
 FakeluaState *flcc_new_state(void);
 void flcc_close_state(FakeluaState *s);
 
-/* Compilation (GCC JIT backend) */
+/* Execution backend selection (matches C++ fakelua JITType numbering) */
+#define FLCC_JIT_GCC    1
+#define FLCC_JIT_INTERP 2
+
+void flcc_set_jit_type(FakeluaState *s, int jit_type);
+int  flcc_get_jit_type(FakeluaState *s);
+
+/* Compilation (dispatches to active backend: GCC JIT or Interpreter) */
 int flcc_compile_string(FakeluaState *s, const char *code, const char *chunk_name, bool dump_c);
 int flcc_compile_file(FakeluaState *s, const char *path, bool dump_c);
 int flcc_compile_aot(FakeluaState *s, int file_count, const char **files, const char *out_exe);

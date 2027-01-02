@@ -120,15 +120,19 @@ static CVar fl_bi_loadfile(VarClosure *cl, CVar args) {
     }
     const char *path = fl_cvar_cstr(s, m->vars[0], (int *) 0);
     void *saved_entry = s->entry_fn;
+    CVar saved_interp_cl = s->entry_interp_cl;
     int rc = flcc_compile_file(s, path, false);
     void *new_entry = s->entry_fn;
+    CVar new_interp_cl = s->entry_interp_cl;
     s->entry_fn = saved_entry;
-    if (rc != 0 || !new_entry) {
+    s->entry_interp_cl = saved_interp_cl;
+    if (rc != 0 || (s->jit_ctx == 2 ? (new_interp_cl.type_ != VAR_CLOSURE) : !new_entry)) {
         CVar res = FakeluaAllocMultiCVar((State *) s, 2);
         cvar_m(res)->vars[0] = flcc_nil();
         cvar_m(res)->vars[1] = fl_make_cstr(s, s->last_error);
         return res;
     }
+    if (s->jit_ctx == 2) return new_interp_cl;
     return fl_make_chunk_closure(s, new_entry);
 }
 

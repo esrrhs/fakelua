@@ -94,6 +94,7 @@ LIB_SRCS=(
     "$SCRIPT_DIR/src/parser.cpp"
     "$SCRIPT_DIR/src/c_gen.cpp"
     "$SCRIPT_DIR/src/gcc_jit.cpp"
+  "$SCRIPT_DIR/src/interpreter.cpp"
 )
 
 OPT_LEVEL="${OPT_LEVEL:--O2}"

@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$PORT_DIR/.." && pwd)"
 CPP_FLUA="${CPP_FLUA:-$REPO_ROOT/build/bin/flua}"
+JIT_TYPE="${JIT_TYPE:-1}"
 CC_FLUA="$PORT_DIR/build/flua"
 
 if [ ! -x "$CPP_FLUA" ]; then
@@ -30,12 +31,12 @@ run_parity() {
     local cpp_out="$TMP/${name}.cpp.out"
     local cc_out="$TMP/${name}.cc.out"
 
-    if ! "$CPP_FLUA" "$file" --once --jit_type=1 > "$cpp_out" 2>"$TMP/${name}.cpp.err"; then
+    if ! "$CPP_FLUA" "$file" --once --jit_type=$JIT_TYPE > "$cpp_out" 2>"$TMP/${name}.cpp.err"; then
         echo "[FAIL] $name (C++ flua failed: $(head -n 2 "$TMP/${name}.cpp.err"))"
         FAIL=$((FAIL + 1))
         return
     fi
-    if ! "$CC_FLUA" "$file" --once > "$cc_out" 2>"$TMP/${name}.cc.err"; then
+    if ! "$CC_FLUA" "$file" --once --jit_type=$JIT_TYPE > "$cc_out" 2>"$TMP/${name}.cc.err"; then
         echo "[FAIL] $name (fakecc_port flua failed: $(head -n 2 "$TMP/${name}.cc.err"))"
         FAIL=$((FAIL + 1))
         return

@@ -659,7 +659,7 @@ FakeLua 内置完整的纯 Lua 自举编译前端与编译驱动（`selfhost/src
 
 ## FakeCC 移植版
 
-[`fakecc_port/`](fakecc_port/README.md) 是使用与 [FakeCC](https://github.com/esrrhs/fakecc) 兼容的 `.cpp` 方言编写的 FakeLua 移植版。它复用 FakeLua 的 C 运行时源码，并通过 GCC JIT 后端将 Lua 脚本编译为原生代码。
+[`fakecc_port/`](fakecc_port/README.md) 是使用与 [FakeCC](https://github.com/esrrhs/fakecc) 兼容的 `.cpp` 方言编写的 FakeLua 移植版。它复用 FakeLua 的 C 运行时源码，同时支持 GCC JIT 后端（`--jit_type=1`）与进程内寄存器字节码解释器后端（`--jit_type=2`）。
 
 - **库支持**：完整的 Lua 5.4 标准库，以及 `fakecc_port/src/libs/` 中的全部 23 个扩展模块，可选的系统库按需加载。
 - **使用接口**：`fakecc_port/build/flua` 命令行宿主、提前编译（`--aot_out`），以及提供 C 嵌入 API 的 `libfakelua_cc.a` 静态库。

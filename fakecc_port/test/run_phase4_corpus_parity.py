@@ -97,10 +97,10 @@ def build_wrapper(rel_path: str, src: str, work_dir: str, idx: int):
     return out_file, mode, uniq_fns
 
 
-def run_bin(binary: str, script_path: str, cwd: str, timeout: float):
+def run_bin(binary: str, script_path: str, cwd: str, timeout: float, jit_type: int = 1):
     try:
         p = subprocess.run(
-            [binary, script_path, "--once", "--jit_type=1"],
+            [binary, script_path, "--once", f"--jit_type={jit_type}"],
             cwd=cwd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -183,6 +183,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--timeout", type=float, default=8.0)
+    ap.add_argument("--jit-type", type=int, default=1, help="1=GCC JIT, 2=Interpreter")
     ap.add_argument("--filter", type=str, default="", help="only run paths containing substring")
     ap.add_argument("--show-failures", type=int, default=30)
     args = ap.parse_args()

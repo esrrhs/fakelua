@@ -681,7 +681,7 @@ See [selfhost/README.md](selfhost/README.md) for CLI options, packaging layout, 
 
 ## FakeCC Port
 
-[`fakecc_port/`](fakecc_port/README.md) is a port of FakeLua written in the [FakeCC](https://github.com/esrrhs/fakecc)-compatible `.cpp` dialect. It reuses FakeLua's C runtime sources and compiles Lua scripts to native code through a GCC JIT backend.
+[`fakecc_port/`](fakecc_port/README.md) is a port of FakeLua written in the [FakeCC](https://github.com/esrrhs/fakecc)-compatible `.cpp` dialect. It reuses FakeLua's C runtime sources and supports both a GCC JIT backend (`--jit_type=1`) and an in-process register bytecode interpreter backend (`--jit_type=2`).
 
 - **Libraries**: full Lua 5.4 standard library plus all 23 extension modules in `fakecc_port/src/libs/`, with optional system libraries loaded on demand.
 - **Interfaces**: the `fakecc_port/build/flua` command-line host, ahead-of-time compilation (`--aot_out`), and the `libfakelua_cc.a` static library with a C embedding API.

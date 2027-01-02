@@ -138,9 +138,13 @@ static void fl_keep_hash_tombstones(StrBuf *u) {
 
 int flcc_compile_string(FakeluaState *s, const char *code, const char *chunk_name, bool dump_c) {
     if (!s || !code) return -1;
+    if (s->jit_ctx == 2 && !dump_c) {
+        return fl_interp_compile_string(s, code, chunk_name);
+    }
     if (!chunk_name) chunk_name = "<string>";
     s->last_error[0] = 0;
     s->entry_fn = (void *) 0;
+    s->entry_interp_cl = flcc_nil();
     s->current_package[0] = 0;
 
     Lexer lex;
@@ -279,7 +283,9 @@ int flcc_compile_file(FakeluaState *s, const char *path, bool dump_c) {
 }
 
 int flcc_run_chunk(FakeluaState *s, CVar *out_ret) {
-    if (!s || !s->entry_fn) return -1;
+    if (!s) return -1;
+    bool use_interp = (s->jit_ctx == 2 && s->entry_interp_cl.type_ == VAR_CLOSURE);
+    if (!use_interp && !s->entry_fn) return -1;
     FakeluaState *prev = g_active_state;
     g_active_state = s;
 
@@ -288,8 +294,13 @@ int flcc_run_chunk(FakeluaState *s, CVar *out_ret) {
     ef->saved_loc = s->active_loc;
 
     if (_setjmp(ef->jb) == 0) {
-        FlEntryFn fn = (FlEntryFn) s->entry_fn;
-        CVar ret = fn((VarClosure *) 0);
+        CVar ret = flcc_nil();
+        if (use_interp) {
+            ret = fl_interp_call_closure(s, cvar_cl(s->entry_interp_cl), 0, (const CVar *) 0);
+        } else {
+            FlEntryFn fn = (FlEntryFn) s->entry_fn;
+            ret = fn((VarClosure *) 0);
+        }
         s->err_depth--;
         g_active_state = prev;
         if (out_ret) *out_ret = ret;

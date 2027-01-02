@@ -26,8 +26,8 @@ FAIL=0
 run_parity() {
     local name="$1"
     local file="$2"
-    if "$CPP_FLUA" --once --jit_type=1 "$file" > "$TMP/${name}.cpp.out" 2>"$TMP/${name}.cpp.err" &&
-       "$CC_FLUA"  --once --jit_type=1 "$file" > "$TMP/${name}.cc.out"  2>"$TMP/${name}.cc.err" &&
+    if "$CPP_FLUA" --once --jit_type=$JIT_TYPE "$file" > "$TMP/${name}.cpp.out" 2>"$TMP/${name}.cpp.err" &&
+       "$CC_FLUA"  --once --jit_type=$JIT_TYPE "$file" > "$TMP/${name}.cc.out"  2>"$TMP/${name}.cc.err" &&
        diff -u "$TMP/${name}.cpp.out" "$TMP/${name}.cc.out" > "$TMP/${name}.diff"; then
         echo "  [PASS] $name (byte-for-byte parity vs C++ flua)"
         PASS=$((PASS + 1))
@@ -43,7 +43,7 @@ run_parity() {
 run_cc_only() {
     local name="$1"
     local file="$2"
-    if "$CC_FLUA" --once --jit_type=1 "$file" > "$TMP/${name}.cc.out" 2>"$TMP/${name}.cc.err"; then
+    if "$CC_FLUA" --once --jit_type=$JIT_TYPE "$file" > "$TMP/${name}.cc.out" 2>"$TMP/${name}.cc.err"; then
         echo "  [PASS] $name"
         PASS=$((PASS + 1))
     else
@@ -462,7 +462,7 @@ end
 function update() return 0 end
 function fini() return 0 end
 """)
-subprocess.run([cc_flua, "--once", "--jit_type=1", p], check=True)
+subprocess.run([cc_flua, "--once", "--jit_type=" + __import__("os").environ.get("JIT_TYPE", "1"), p], check=True)
 httpd.shutdown()
 PYEOF
 echo "  [PASS] 21_22_23_http_redis_mysql (live HTTP + live Redis RESP2 + mysql/mysql_pool)"
